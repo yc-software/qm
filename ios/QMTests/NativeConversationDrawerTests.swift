@@ -48,9 +48,7 @@ final class NativeConversationDrawerTests: XCTestCase {
         .background(Marker(view: sidebarMarker))
       } detail: {
         NavigationStack {
-          ChatView(
-            model: model, showsConversations: state.open,
-            onShowConversations: { state.open = true })
+          ChatView(model: model)
         }
         .background(Marker(view: detailMarker))
       }
@@ -59,7 +57,7 @@ final class NativeConversationDrawerTests: XCTestCase {
     }
   }
 
-  func testDrawerKeepsChatMountedAndLeavesAVisibleStrip() async throws {
+  func testListCoversTheScreenAndKeepsChatMounted() async throws {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [ForegroundSyncProtocol.self]
     let client = APIClient(
@@ -77,23 +75,15 @@ final class NativeConversationDrawerTests: XCTestCase {
       Harness(state: state, sidebarMarker: sidebar, detailMarker: detail, model: model)
     ) { window in
       let openFrame = detail.convert(detail.bounds, to: window)
-      XCTAssertGreaterThan(openFrame.minX, window.bounds.width / 2)
-      XCTAssertLessThan(openFrame.minX, window.bounds.width - 44)
-      XCTAssertEqual(openFrame.width, window.bounds.width, accuracy: 1)
-      let image = capture(window, name: "Conversation drawer")
-      for y in [
-        window.safeAreaInsets.top / 2, window.bounds.height - window.safeAreaInsets.bottom / 2,
-      ] {
-        XCTAssertGreaterThan(
-          try contrast(image, in: CGRect(x: openFrame.minX, y: y, width: 32, height: 1)), 0.04,
-          "The drawer outline must remain visible in the top and bottom safe areas")
-      }
+      XCTAssertEqual(openFrame.minX, window.bounds.width, accuracy: 1)
+      XCTAssertEqual(sidebar.bounds.width, window.bounds.width, accuracy: 1)
+      capture(window, named: "Conversation list")
       state.open = false
       try await settle(window)
       XCTAssertEqual(detail.convert(detail.bounds, to: window).minX, 0, accuracy: 1)
       XCTAssertTrue(detail.window === window)
       XCTAssertEqual(model.draft, "Please review the plan")
-      capture(window, name: "New conversation")
+      capture(window, named: "New conversation")
       state.open = true
       state.page = true
       try await settle(window)
@@ -122,7 +112,7 @@ final class NativeConversationDrawerTests: XCTestCase {
     }
     .environment(\.scenePhase, .background)
     try await withWindow(drawer) { window in
-      let image = capture(window, name: "Closed drawer covers underlying sidebar")
+      let image = capture(window, named: "Closed drawer covers underlying sidebar")
       for y in [1, window.bounds.midY, window.bounds.height - 1] {
         XCTAssertGreaterThan(
           try greenComponent(image, at: CGPoint(x: window.bounds.width / 4, y: y)), 0.95,
@@ -131,120 +121,20 @@ final class NativeConversationDrawerTests: XCTestCase {
     }
   }
 
-  func testBottomSearchFiltersConversations() async throws {
-    let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
-    let model = AppModel(defaults: defaults, configuredURL: "https://sidebar.example.test")
-    model.identity = Identity(user: "test", companyName: nil, displayName: "Test")
-    model.conversations = ["Review the launch plan", "Prepare meeting notes"].enumerated().map {
-      Conversation(
-        id: "conversation-\($0.offset)", scopeId: "personal:test",
-        threadRef: "web:test:\($0.offset)", surface: "web", title: $0.element)
-    }
-    try await withWindow(
-      RootView(model: model).environment(\.scenePhase, .background).tint(QMTheme.ink)
-    ) { window in
-      let search = try XCTUnwrap(
-        descendants(window).compactMap { $0 as? UITextField }.first {
-          $0.placeholder == "Find a conversation"
-        })
-      let collection = try XCTUnwrap(
-        descendants(window).compactMap { $0 as? UICollectionView }.first)
-      let count = collection.numberOfItems(inSection: 0)
-      XCTAssertGreaterThan(
-        search.convert(search.bounds, to: window).midY, window.bounds.height * 0.8)
-      capture(window, name: "Conversation search and account")
-      search.text = "launch"
-      search.sendActions(for: .editingChanged)
-      try await settle(window)
-      XCTAssertEqual(collection.numberOfItems(inSection: 0), count - 1)
-      search.text = ""
-      search.sendActions(for: .editingChanged)
-      try await settle(window)
-      XCTAssertEqual(collection.numberOfItems(inSection: 0), count)
-      window.overrideUserInterfaceStyle = .dark
-      try await settle(window)
-      capture(window, name: "Conversation search and account dark")
-    }
-  }
-
-  func testSearchFindsProjectConversationsAndRowsAreCompact() async throws {
-    let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
-    let model = AppModel(defaults: defaults, configuredURL: "https://sidebar.example.test")
-    model.identity = Identity(user: "test", companyName: nil, displayName: "Test")
-    model.contexts = [
-      WorkspaceContext(
-        scopeId: "group:billing", kind: "group", name: "Billing migration", isPrivate: nil,
-        sessionCount: 1, project: nil)
-    ]
-    model.conversations = [
-      Conversation(
-        id: "project", scopeId: "group:billing", threadRef: "web:project", surface: "web",
-        title: "Audit handlers"),
-      Conversation(
-        id: "personal", scopeId: "personal:test", threadRef: "web:personal", surface: "web",
-        title: "Prepare notes"),
-    ]
-    try await withWindow(RootView(model: model).environment(\.scenePhase, .background)) { window in
-      let search = try XCTUnwrap(
-        descendants(window).compactMap { $0 as? UITextField }.first {
-          $0.placeholder == "Find a conversation"
-        })
-      let collection = try XCTUnwrap(
-        descendants(window).compactMap { $0 as? UICollectionView }.first)
-      XCTAssertEqual(collection.numberOfItems(inSection: 0), 4)
-      let row = try XCTUnwrap(collection.cellForItem(at: IndexPath(item: 1, section: 0)))
-      XCTAssertLessThanOrEqual(row.bounds.height, 44)
-      search.text = "Billing"
-      search.sendActions(for: .editingChanged)
-      try await settle(window)
-      XCTAssertEqual(collection.numberOfItems(inSection: 0), 2)
-      search.text = "no match"
-      search.sendActions(for: .editingChanged)
-      try await settle(window)
-      for _ in 0..<12 where collection.numberOfSections == 0 { try await settle(window) }
-      XCTAssertEqual(collection.numberOfItems(inSection: 0), 1)
-    }
-  }
-
-  func testWorkspaceRendersAllPermittedDestinationsInThreeGroups() async throws {
+  func testWorkspaceGroupsAllPermittedDestinationsInThreeSections() {
     let identity = Identity(
       user: "test", companyName: nil, displayName: "Test", permissions: ["inbox", "loops"])
-    let client = APIClient(baseURL: URL(string: "https://workspace.example.test")!)
-    try await withWindow(NavigationStack { BrowseView(identity: identity, client: client) }) {
-      window in
-      let collection = try XCTUnwrap(
-        descendants(window).compactMap { $0 as? UICollectionView }.first)
-      XCTAssertEqual(collection.numberOfSections, 3)
-      XCTAssertEqual(
-        (0..<collection.numberOfSections).map { collection.numberOfItems(inSection: $0) },
-        [5, 3, 5])
-      capture(window, name: "Your Workspace")
-      window.overrideUserInterfaceStyle = .dark
-      try await settle(window)
-      capture(window, name: "Your Workspace dark")
-    }
+    XCTAssertEqual(
+      WorkspaceDestination.sections(for: identity).map(\.destinations.count), [5, 3, 5])
   }
 
   private func withWindow<Content: View>(
     _ content: Content, action: (UIWindow) async throws -> Void
   ) async throws {
-    for _ in 0..<100 where UIApplication.shared.connectedScenes.isEmpty {
-      try await Task.sleep(for: .milliseconds(50))
+    try await hosting(UIHostingController(rootView: content)) { window in
+      try await settle(window)
+      try await action(window)
     }
-    let scene = try XCTUnwrap(
-      UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-    let previous = scene.keyWindow
-    let window = UIWindow(windowScene: scene)
-    window.overrideUserInterfaceStyle = .light
-    window.rootViewController = UIHostingController(rootView: content)
-    window.makeKeyAndVisible()
-    defer {
-      window.isHidden = true
-      window.rootViewController = nil
-      previous?.makeKey()
-    }
-    try await settle(window)
-    try await action(window)
   }
 
   // The drawer settles on a spring whose tail outlasts its nominal duration.
@@ -253,27 +143,9 @@ final class NativeConversationDrawerTests: XCTestCase {
     window.layoutIfNeeded()
   }
 
-  @discardableResult
-  private func capture(_ window: UIWindow, name: String) -> UIImage {
-    let image = UIGraphicsImageRenderer(size: window.bounds.size).image { _ in
-      window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-    }
-    let attachment = XCTAttachment(image: image)
-    attachment.name = name
-    attachment.lifetime = .keepAlways
-    add(attachment)
-    return image
-  }
-
   private func greenComponent(_ image: UIImage, at point: CGPoint) throws -> Double {
     let pixel = try pixels(image, in: CGRect(origin: point, size: CGSize(width: 1, height: 1)))
     return Double(pixel[1]) / 255
-  }
-
-  private func contrast(_ image: UIImage, in rect: CGRect) throws -> Double {
-    let values = try pixels(image, in: rect)
-    let red = stride(from: 0, to: values.count, by: 4).map { Double(values[$0]) / 255 }
-    return try XCTUnwrap(red.max()) - XCTUnwrap(red.min())
   }
 
   private func pixels(_ image: UIImage, in rect: CGRect) throws -> [UInt8] {
@@ -290,9 +162,5 @@ final class NativeConversationDrawerTests: XCTestCase {
       context.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
     }
     return pixels
-  }
-
-  private func descendants(_ view: UIView) -> [UIView] {
-    view.subviews.flatMap { [$0] + descendants($0) }
   }
 }

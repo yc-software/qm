@@ -10,11 +10,30 @@
 4. **Agent UX = human UX.** Tools, errors, hints and prompts are the agent's interface, so they get the same care as the web UI. Spend every context token on purpose.
 5. **Delete before you add.** Via negativa. This codebase is already way too flabby. Always try the solution that simplifies or removes code before adding anything.
 
+## Deployment shapes
+
+QM has no single production, and no setting tells core which kind of deployment it is running in: a shape is only the sum of ordinary settings. Code reads those settings one at a time, with one exception: it must not ask how many tenants exist. A single-organization install is a deployment with one tenant. `bootTenant()` (`src/tenants/boot.ts`), which answers only when `tenants` holds exactly one row, is legacy and gets no new callers: CI's tenant ratchet lets their count only fall. Four shapes exist, and a change to `main` lands on all of them.
+
+| Shape               | Takes this repository as                                                                        | Runs on                                                                                     |
+| ------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| **Package**         | a `@yc-software/qm` npm release and the image digests it pins                                   | the operator's own AWS or Fly account, or one Docker host                                   |
+| **Platform-hosted** | the head of a Git branch, built by the platform on each `qm up`                                 | a platform that runs the services, Postgres, object storage and sandboxes (target `render`) |
+| **Source-built**    | a source checkout or [source fork](../README.md#customize-your-instance), built by its operator | the same targets as a package deployment, or Kubernetes (the Helm chart, Porter)            |
+| **Multi-tenant**    | the same code; each organization is a row in `tenants`                                          | only sandbox backends that keep tenants apart                                               |
+
+Package deployments get `main` only when a release is cut by hand and the operator upgrades, so they cross many commits at once, and a new required setting breaks each one whose operator has not set it. Source-built deployments build a commit of `main` their operator picks, released or not, so every commit on `main` must be fit to run, not only those that become a release. A per-organization value read only from env, or state keyed by org or by process, works for one organization and is wrong with many tenants: key it by tenant ([tenant tokens](./tenant-tokens.md)).
+
+## Core and optional
+
+Every deployment has core (the API, turn workers, the scheduler and the front door that serves sign-in and the web UI), Postgres, the Pi harness, a sandbox backend and the built-in skills. Anything else may be off, or absent, in a given deployment, and code must work without it. Its routes, tools and skills usually ship in every build regardless, so finding one in the source says nothing about whether a deployment has it.
+
+The ones most often assumed: Slack; app connections, which work only where a Composio key exists; a [model gateway](./model-gateway.md), or any one model id; S3, without which files stay on local disk; any one sandbox or deploy provider; an external sign-in provider; the egress proxy and content screening. The smallest deployment `qm init` scaffolds (target `docker`) is web UI only: email sign-in from the built-in broker, one model provider key, local disk.
+
 ## Subsystems, most central first
 
 **Agent turns.** The system revolves around durable execution against a central write-ahead log: the session's item log, stored in the `items` table. To execute an agent turn, a worker claims a queued run from the run queue; that run claim is the session's only turn lock and fences the turn's writes. The _orchestrator_ assembles context and drives a harness, which fulfills tool calls, and the result is committed to the item log. The system should be robust to interruption at any time, end to end, and scale to swarms that are millions of agents strong.
 
-**Delegation.** Subagents are ring 0: open, message, wake, interrupt, stop, wait and tree status sit on the per-turn hot path and meet the same bar as the turn loop. The contract: an interrupt stops only its target's current run and delivers its text as the target's next turn; a parent agent's interrupt and the user's Stop button leave the stopped session's subagents running, and their results still wake it; a user's stop of everything (a typed stop, or the explicit whole-tree stop), a goal cancel or the swarm also stops the stopped run's descendants; a child that is not read-only can wake its parent at any depth, and a finished child wakes its parent; a writable top-level conversation's message wakes another idle top-level conversation in its context, which runs on the recipient's own context, and peer wakes stop after eight in a row; a turn that ends while its own subagents still work reports progress, not a final answer; liveness is the latest tool step, not the turn end; a child shares its parent's sandbox unless told to use its own directory or sandbox; tool result text states what happened and never recommends a destructive action.
+**Delegation.** Subagents are ring 0: open, message, wake, interrupt, stop, wait and tree status sit on the per-turn hot path and meet the same bar as the turn loop. The contract: an interrupt stops only its target's current run and delivers its text as the target's next turn; a parent agent's interrupt and the user's Stop button leave the stopped session's subagents running, and their results still wake it; a user's stop of everything (a typed stop, or the explicit whole-tree stop), a goal cancel or the swarm also stops the stopped run's descendants; a child that is not read-only can wake its parent at any depth, and a finished child wakes its parent; a writable top-level conversation's message wakes another idle top-level conversation in its context, which runs on the recipient's own context, and peer wakes stop after eight in a row; a main chat's message sent in a turn the person's own message started reaches the target as that person's request, and tool approvals there still apply; a turn that ends while its own subagents still work reports progress, not a final answer; liveness is the latest tool step, not the turn end; a child shares its parent's sandbox unless told to use its own directory or sandbox; tool result text states what happened and never recommends a destructive action.
 
 **Models.** Agents have a single tool catalog; their turns are fulfilled by Pi, which calls into the model catalog, the canonical source for model varieties, effort levels, speed multipliers, and their prices. A particular selection of those variables fulfilling a turn is called the _runtime_.
 
@@ -26,7 +45,7 @@
 
 **Context.** Primarily, this is system prompt, memory, guidance, and skills. Current model rule following is weak and prone to fail. System prompt is used for general orientation of the agent to the QM harness environment, not strict instructions or checks – these belong _locally_ – closer in context-distance to where the agent’s attention actually is. By default, memory is an append-only per-scope notebook recalled with vector search matching on every turn. Given that org memory is an unsolved problem, we allow hooks for swappable implementations of this. Guidance is intended for a per-scope's standing orders; and skills are implemented typically.
 
-**Background work.** Crons, loops, and webhooks run with their owner's permissions: the owner typed the standing instructions, so a fire carries the same authority a turn they typed would. What a fire lacks is a person at the keyboard, and that is the only distinction the platform keeps (approval prompts, interactive UI, registering new webhooks, changing the org through the admin API). Whoever rewrites a shared cron's task becomes its owner, only its owner can change a webhook's task, and a task an automated turn wrote runs without its owner's authority until the owner rewrites it, so the words that carry a person's authority are always that person's own. Prompt-injection exposure is handled where the content enters — screening, egress policy, audience rules — not by withholding the owner's authority from the clock.
+**Background work.** Every turn acts with the authority of the person whose instructions it carries, whether they typed it or it comes from a cron, loop or webhook fire, a subagent or a background job. Where a step needs a person's sign-off (an approval-gated tool, changing the org through the admin API, registering a webhook), the platform raises an approval card to that person wherever they will see it, and approving the card runs that exact step. Whoever rewrites a shared cron's task becomes its owner, and only its owner can change a webhook's task, so the words that carry a person's authority are always that person's own. Audience (who will see a turn's output) narrows that authority once, where the turn's token is minted: a turn whose audience includes anyone external carries no person's authority, so a check for person authority needs no separate audience check. Prompt-injection exposure is handled where the content enters (screening, egress policy, audience rules).
 
 **Surfaces.** There is one source of truth, which are the tokens sent to the model provider’s GPUs for inference. Everything else is a projection of that: Slack and the web UI read the same sessions and present them the way each host expects.
 
@@ -79,7 +98,7 @@ Giving the same behavior or fact multiple independent implementations or sources
 - **[qm#993](https://github.com/yc-software/qm/pull/993)** (2026-09-08): Chat search queried both the dedicated search index and legacy entry history for every visible conversation, causing timeouts. _Status:_ wound back in [qm#993](https://github.com/yc-software/qm/pull/993).
 - **[qm#488](https://github.com/yc-software/qm/pull/488)** (2026-08-13): Web-UI /api router had ~50 hand-copied body-parse/relay/path-decode fragments that drifted (some returned 400 instead of 413). _Status:_ wound back in [qm#488](https://github.com/yc-software/qm/pull/488).
 
-### Hand-rolling (always reviewed, 5 examples)
+### Hand-rolling (always reviewed, reviewed on Sonnet, 5 examples)
 
 Reimplementing a capability that an existing SDK, library, or supported API already provides. Custom protocols and plumbing make us own edge cases that the maintained integration already handles; use that integration when it meets the requirements.
 
@@ -89,7 +108,7 @@ Reimplementing a capability that an existing SDK, library, or supported API alre
 - **[qm#1419](https://github.com/yc-software/qm/pull/1419)** (2026-09-22): Sprites backend used raw REST fetches; moved to Sprites SDK 0.2.3 (WebSocket exec, filesystem APIs, checkpoints); sibling PRs #1420-#1422 aligned Modal/E2B/Smolmachines with provider docs. _Status:_ wound back in [qm#1419](https://github.com/yc-software/qm/pull/1419).
 - **[qm#1407](https://github.com/yc-software/qm/pull/1407)** (2026-09-22): Internal Fly transports piped data through `fly ssh console` (broke on Windows PTY); replaced with Machines exec API stdin. _Status:_ wound back in [qm#1407](https://github.com/yc-software/qm/pull/1407).
 
-### Non-durability (always reviewed, 5 examples)
+### Non-durability (always reviewed, reviewed on Sonnet, 6 examples)
 
 This is a distributed system that needs work to endure through deploys and crashes without hiccups. A common agent mistake has been to store data in process memory. Postgres is effectively the core's filesystem -- think of core memory as a cache at best.
 
@@ -98,6 +117,7 @@ This is a distributed system that needs work to endure through deploys and crash
 - **Pending Slack approvals:** Run/Deny cards depended on `pendingSlackAgentRequests`, a `Map` in the Slack process. Deploys erased outstanding requests; clicks routed to another instance could report that the request had expired and leave the originating status stuck. The fix persisted the requests and approval linkage in Postgres with atomic claims. _Status:_ fixed; the Map removal and durable replacement are in [qm#963](https://github.com/yc-software/qm/pull/963).
 - **Completed runs with missing replies:** A run was durably marked complete, but enqueueing its delivery depended on an in-process `onTerminal` callback. A crash between completion and enqueue left finished work with no delivery. The fix scans persisted terminal runs and reconstructs missing deliveries. _Status:_ fixed in [qm#2053](https://github.com/yc-software/qm/pull/2053).
 - **Webhook work already in flight:** `runOnce` guarded running webhook work with a process-local `inflight` Set, while the receiver's durable idempotency check recognized only committed fires. A retry routed to another instance during a long turn could start the same work again. _Status:_ still present on main; [qm#1943](https://github.com/yc-software/qm/pull/1943) proposes shared Postgres claims and includes a two-instance regression test.
+- **Progress notes a resumed turn forgot:** a web reply marks the progress notes it replaces so the transcript folds them into its work block. The orchestrator built that list from `emittedEntries`, an array of what the current process had appended. When a long turn was interrupted (a deploy or crash) and a worker resumed it, the array started empty, so the final reply only replaced notes written after the last resume and the earlier ones stayed on screen as separate blocks. The notes were already in Postgres under the run's id. _Status:_ fixed; the resumed attempt now reads the run's stored items.
 
 ### Config-matrix expansion (always reviewed, 10 examples)
 
@@ -147,7 +167,7 @@ QM is for organizations in general. YC's usage guides development but architectu
 - **[qm#1008](https://github.com/yc-software/qm/pull/1008)** (2026-09-09): A 29-file 'software factory' loop (Linear auto-triage, forge ship contract) built for YC's own workflow was ported into public src/loops/factory before it had ever run end to end. _Status:_ wound back in [qm#1026](https://github.com/yc-software/qm/pull/1026).
 - **[qm#530](https://github.com/yc-software/qm/pull/530)** (2026-08-15): Assistant and org names were fixed across prompts, manifests, auth and UI; made deployment-configurable with neutral defaults. _Status:_ wound back in [qm#530](https://github.com/yc-software/qm/pull/530).
 
-### Regex (3 examples)
+### Regex (reviewed on Sonnet, 3 examples)
 
 Some people, when confronted with a _**problem**_, think “I know, I'll use _**regular expressions**_.” Now they have _**two problems**_.
 
@@ -164,7 +184,7 @@ Publishing organization-specific information in the public repository through co
 - **[qm#1315](https://github.com/yc-software/qm/pull/1315)** (2026-09-16): The generic web UI onboarding says 'the agent harness we use to run YC' and 'your YC partner in a box', and the welcome ideas cite 'YC Deal' and 'the YC investor database'.
 - **[qm#1504](https://github.com/yc-software/qm/pull/1504)** (2026-09-22): Public docs/test fixtures had org-specific rollout guidance and identity examples plus 92 tracked screenshots (8.1 MB); scrubbed and AGENTS.md now bans committed screenshots. _Status:_ wound back in [qm#1504](https://github.com/yc-software/qm/pull/1504) (partially; YC welcome copy remains).
 
-### Discarded error evidence (3 examples)
+### Discarded error evidence (reviewed on Sonnet, 3 examples)
 
 Replacing or swallowing a failure so the evidence needed to diagnose it disappears.
 
@@ -179,7 +199,7 @@ Inventing a small cap (a count, length, byte size, page size, timeout or retry b
 - **Decision questions** (2026-10-14): The server rejected decision-rule questions longer than 500 characters though the editor accepted longer text. _Status:_ removed in [qm#2338](https://github.com/yc-software/qm/pull/2338).
 - **Swarm settings and subagent runs** (2026-10-09): Swarms carried invented maximums (256 agents, 16 KB of context, 30 s waits) and were removed in [qm#2141](https://github.com/yc-software/qm/pull/2141). The same day the subagent tree run cap was raised from 10 to 50 in [qm#2169](https://github.com/yc-software/qm/pull/2169), trading one made-up number for another. `SUBAGENT_TREE_RUN_CAP` had no documented reason, and refused new subagents and wakes once a conversation tree had 50 runs in flight. _Status:_ removed in [qm#3002](https://github.com/yc-software/qm/pull/3002).
 - **Unprompted-reply judge:** `renderDetectPrompt` passes only the first 2,000 characters of the system prompt to the model deciding whether to chime in. Organization instructions come first, so a long org block silently cuts off the conversation's own instructions, including any about when to chime in. _Status:_ still present on main.
-- **Approval summaries:** `redactCommand` both redacts secrets and cuts its output to 500 characters, and approval cards are built from it, so a person can approve a call whose arguments they were shown only in part, with no marker. _Status:_ still present on main.
+- **Approval summaries:** `redactCommand` both redacts secrets and cuts its output to 500 characters, and approval cards are built from it, so a person can approve a call whose arguments they were shown only in part, with no marker. _Status:_ removed in [qm#5272](https://github.com/yc-software/qm/pull/5272).
 - **Slack context and inbox snippets:** Every message from `/v1/surface-context` is clipped to 600 characters, the agent's built-in route to Slack history beyond the injected window. Inbox items cut snippets to 500 characters while the sync task tells the agent to send the full text, "never shortened". _Status:_ still present on main.
 
 ### Explaining-away UI (1 example)
@@ -194,6 +214,12 @@ Gating behaviour on a category (origin, kind, role, surface) without listing wha
 
 - **Automation origin in the mid-turn router** (2026-11-03): [qm#2907](https://github.com/yc-software/qm/pull/2907) moved "a person's message never steers into a live automation turn", written for cron posts in shared Slack channels, into the one router for every surface. Automation origin also covers webhooks, job watches, loops, swarms, Slack ambient wakes, orphan-steer replays, and messages handed over from other conversations, so web steers into those turns were refused. _Status:_ [qm#3109](https://github.com/yc-software/qm/pull/3109) applies the gate only to messages that did not explicitly ask to steer.
 
+### Unrelated changes (always reviewed, 1 example)
+
+Every hunk should serve the purpose the PR's title names. A change noticed along the way, however good, goes in its own PR: reviewers judge it as part of a change it does not belong to, the squash commit's title hides it from history, and reverting either change takes the other with it. Naming it in the description does not make it related. Read the diff hunk by hunk against the title and move out each hunk the change does not need.
+
+- **Behaviour change in a wording pass** (2026-12-08): [qm#4451](https://github.com/yc-software/qm/pull/4451), "Drop all-caps boosters from prompts", also deleted "switching your own model/runtime if needed" from the subagents tool description. That line had no capitals; removing it changes when the agent switches models. The description gave a sound reason, and lens reviewers judged the edit under the booster cleanup. _Status:_ merged with it.
+
 ### Historylessness (always reviewed, 5 examples)
 
 Growing the codebase to keep every path it ever took alive. The canonical case: a conditional that string-matches IDs or prefixes because older rows lack a typed field. Trust the typed field; rows without it get no special handling, and if they matter, migrate them once. The same goes for compatibility shims, dual reads and writes, and old endpoints or data shapes kept beside their replacement. Make the breaking change and let people adapt; agents can usually smooth over the breakage for existing users. If keeping an old shape truly seems necessary, ask the user rather than building it. The codebase represents the system at its current best, without sedimentary layers of how it got there.
@@ -206,14 +232,15 @@ Growing the codebase to keep every path it ever took alive. The canonical case: 
 
 ### Over-testing (checked by CI)
 
-A PR's net test lines (added minus removed) must not exceed the source lines it adds. Remove or reshape existing tests to stay within that. Test lines are lines in files under a `test`, `tests` or `*Tests` directory or with `.test.` in the name; every other file except lockfiles and Markdown is source.
+A PR's net test lines (added minus removed) must not exceed the source lines it adds. Remove or reshape existing tests to stay within that. Test lines are lines in files under a `test`, `tests` or `*Tests` directory or with `.test.` in the name; every other file except lockfiles and Markdown is source. Tests a security patch adds for code or scenarios that had none are not over-testing: on a PR labeled `security`, a reviewer may Accept this lens when every excess test line covers such a gap. Repairing tests that already exist is not over-testing either: on a PR that changes no source file and renames no file, a reviewer may Accept this lens when every excess test line fixes an existing test and none adds a test case or covers behavior that had no test. CI checks only the label or the changed files; the reviewer judges the test lines.
 
-### Prod-like QA (2 examples)
+### Prod-like QA (3 examples)
 
-QA every behavior change in a prod-like setting on the real system it touches before merge. Mocks and unit tests don't count; a missing credential is a blocker to solve or report, not a reason to merge. "The real system" means the provider and path production uses, not a convenient local stand-in; a production path the reviewer can name as untested is a reason to request changes, not a footnote to an accept.
+QA every behavior change in a prod-like setting on the real system it touches before merge. Mocks and unit tests don't count; a missing credential is a blocker to solve or report, not a reason to merge. "The real system" means the provider and path production uses, not a convenient local stand-in; a production path the reviewer can name as untested is a reason to request changes, not a footnote to an accept. For Slack-facing behavior, a run in a real development Slack workspace or a simulated Slack environment such as the Arga Slack twin satisfies this lens, provided it drives the real core and Slack plugin; a behavior that depends on something the simulator does not reproduce still needs a real workspace.
 
 - **Shipped changes for a provider without testing on that provider** (2026-10-12): [qm#2226](https://github.com/yc-software/qm/pull/2226) changed how the Fly deploy provider starts and supervises apps, and merged with only mocked unit tests for Fly. The agent had no working Fly token and shipped anyway.
 - **QA on a local provider for a change that ships on another** (2026-11-05): [qm#3137](https://github.com/yc-software/qm/pull/3137) added WebSocket upgrades to the app gateway. Its live QA ran a Vite dev server on the local Docker deploy provider, while published apps in production run on AWS microVMs, which core dials over TLS with proxy-auth headers. A separate probe exercised the AWS ingress directly, bypassing core. The Prod-like QA reviewer, given the author's summary rather than the raw evidence, named the untested AWS dial as a gap and accepted anyway. _Status:_ overridden to Request changes; the PR was then QA'd on a real AWS microVM and the lens accepted.
+- **Stopping at boot for a security dependency patch:** For a PR limited to the dependency version and lockfile changes needed to fix a High or Critical advisory, cite the advisory and verify the resolved version is fixed. An isolated production build and boot from the PR head plus smoke tests of every affected production path on the real providers meet this bar. For example, `scripts/smoke-core-image.sh` builds and boots core and checks the front door. If the dependency also handles file uploads, exercise an upload through core to the production storage provider in an isolated test account.
 
 ### Performance (18 examples)
 

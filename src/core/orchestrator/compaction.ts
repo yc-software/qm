@@ -1,7 +1,8 @@
 import type { ScopeId, Session } from "../../types.ts";
 import { parseScopeId } from "../../types.ts";
-import type { SessionWriter } from "../../sessions/session-store.ts";
+import type { EnvironmentLabels, SessionWriter } from "../../sessions/session-store.ts";
 import { contextSummary } from "../../sessions/session-store.ts";
+import { compactionScreeningCarry } from "./prompt-blocks.ts";
 import {
   COMPACT_HARD_FRACTION,
   COMPACT_KEEP_PERCENT,
@@ -37,6 +38,8 @@ interface Summarized {
   throughSeq: number;
   mode?: "recent";
   savedSummary?: string;
+  environmentLabels?: EnvironmentLabels;
+  lastUserAt?: number;
 }
 
 interface CompactionInput {
@@ -94,9 +97,10 @@ export function createCompaction(deps: OrchestratorDeps): CompactionContext {
     );
     return summary ? [summary, ...kept] : kept;
   };
-  const isManagedGroupScope = (scope: string): boolean => {
+  const summarizerFor = (scope: string) => {
     const parsed = parseScopeId(scope);
-    return parsed.kind === "group" && deps.managedGroups?.recognizes(parsed.ref) === true;
+    if (parsed.kind === "group" && deps.managedGroups?.recognizes(parsed.ref)) return undefined;
+    return deps.agent.compactHistory?.bind(deps.agent);
   };
 
   async function summarizeForCompaction(
@@ -104,8 +108,8 @@ export function createCompaction(deps: OrchestratorDeps): CompactionContext {
     settings: CompactionSettings,
     onFailure?: (reason: string) => void,
   ): Promise<Summarized | null> {
-    if (isManagedGroupScope(input.scopeId)) return null;
-    if (!deps.agent.compactHistory) return null;
+    const compactHistory = summarizerFor(input.scopeId);
+    if (!compactHistory) return null;
     const maxContextTokens = historyBudgetFor(input, settings);
     const keepFraction = keepRecentTokenFraction(settings);
     const reuseBudgetTokens = Math.floor(maxContextTokens * keepFraction);
@@ -115,7 +119,7 @@ export function createCompaction(deps: OrchestratorDeps): CompactionContext {
     input.cancel?.throwIfAborted();
     let text: string;
     try {
-      const raw = await deps.agent.compactHistory({
+      const raw = await compactHistory({
         ...input.route,
         scopeLabel: input.scopeId as ScopeId,
         session: input.session,
@@ -146,6 +150,7 @@ export function createCompaction(deps: OrchestratorDeps): CompactionContext {
     return {
       text,
       throughSeq: compactionThroughSeq(plan.toSummarize),
+      ...compactionScreeningCarry(plan.toSummarize),
     };
   }
 
@@ -154,12 +159,17 @@ export function createCompaction(deps: OrchestratorDeps): CompactionContext {
     writer: SessionWriter;
     summarized: Summarized;
   }): Promise<Item> {
-    const { text, throughSeq, mode, savedSummary } = input.summarized;
+    const { text, throughSeq, mode, savedSummary, environmentLabels, lastUserAt } = input.summarized;
     const summary = await deps.sessions.append(input.writer, {
       kind: "ContextCompaction",
       text,
       throughSeq,
-      body: { ...(mode ? { mode } : {}), ...(savedSummary ? { savedSummary } : {}) },
+      body: {
+        ...(mode ? { mode } : {}),
+        ...(savedSummary ? { savedSummary } : {}),
+        ...(environmentLabels ? { environmentLabels } : {}),
+        ...(lastUserAt !== undefined ? { lastUserAt } : {}),
+      },
     });
     return summary;
   }
@@ -170,20 +180,16 @@ export function createCompaction(deps: OrchestratorDeps): CompactionContext {
     if (!overBudgetFraction(input.visibleHistory, maxContextTokens, COMPACT_HARD_FRACTION)) {
       return input.visibleHistory;
     }
+    if (!summarizerFor(input.scopeId)) return boundRecent(input.visibleHistory, maxContextTokens);
     let failure: string | undefined;
     const summarized = await summarizeForCompaction(input, settings, (reason) => {
       failure = reason;
     });
     if (summarized) {
       const summary = await writeCompaction({ ...input, summarized });
-      const recent = input.visibleHistory.filter(
-        (entry) => entry.seq > summarized.throughSeq && !contextSummary(entry),
-      );
-      return boundRecent([summary, ...recent], maxContextTokens);
+      return boundRecent(forModelContext([...input.visibleHistory, summary]), maxContextTokens);
     }
-    return !deps.agent.compactHistory || isManagedGroupScope(input.scopeId)
-      ? boundRecent(input.visibleHistory, maxContextTokens)
-      : compactRecent({ ...input, settings }, failure);
+    return compactRecent({ ...input, settings }, failure);
   }
 
   async function compactRecent(input: CompactionInput, failure?: string): Promise<Item[]> {
@@ -224,7 +230,12 @@ export function createCompaction(deps: OrchestratorDeps): CompactionContext {
       (seq, item) => Math.max(seq, item.kind === "ContextCompaction" ? (item.throughSeq ?? -1) : -1),
       -1,
     );
-    const throughSeq = Math.max(boundary, compactionThroughSeq([...(prior ? [prior] : []), ...rest.slice(0, start)]));
+    const dropped = [...(prior ? [prior] : []), ...rest.slice(0, start)];
+    const throughSeq = Math.max(boundary, compactionThroughSeq(dropped));
+    const carriedItems = [
+      ...dropped,
+      ...window.items.filter((item) => item.kind === "ContextCompaction" || item.seq <= throughSeq),
+    ];
     input.cancel?.throwIfAborted();
     const summary = await writeCompaction({
       ...input,
@@ -233,9 +244,10 @@ export function createCompaction(deps: OrchestratorDeps): CompactionContext {
         throughSeq,
         mode: "recent",
         ...(savedSummary ? { savedSummary } : {}),
+        ...compactionScreeningCarry(carriedItems),
       },
     });
-    return [summary, ...recent];
+    return forModelContext([summary, ...recent]);
   }
 
   const WRITE_WAIT_MS = 60_000;
@@ -288,8 +300,7 @@ export function createCompaction(deps: OrchestratorDeps): CompactionContext {
           settings,
         );
         if (!summarized) return;
-        if (deps.runs && !(await waitForNoRunningRun(deps.runs, session.threadRef, WRITE_WAIT_MS, input.runLeaseToken)))
-          return;
+        if (!(await waitForNoRunningRun(deps.runs, session.threadRef, WRITE_WAIT_MS, input.runLeaseToken))) return;
         const since = await deps.sessions.getItems(input.sessionId, { sinceSeq: snapshotSeq + 1 });
         if (!since.some((item) => item.kind === "ContextCompaction" && item.throughSeq !== null)) {
           await writeCompaction({ session, writer: { sessionId: input.sessionId }, summarized });

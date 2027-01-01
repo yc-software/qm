@@ -1,6 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { desktopClientForTurn, introducesUser } from "../src/core/turn-origin.ts";
+import {
+  answersPersonInChat,
+  desktopClientForTurn,
+  introducesUser,
+  mayDriveDesktop,
+  personSpokeTurn,
+  runStarter,
+  sessionTurnOrigin,
+} from "../src/core/turn-origin.ts";
 
 test("desktop execution requires a human web turn with a live desktop binding", () => {
   const human = { origin: { kind: "human" as const }, surface: "web", desktopClientId: "desktop-turn" };
@@ -31,4 +39,72 @@ test("only a person's own message introduces them to the roster", () => {
     false,
     "someone from another Slack workspace is not one of ours",
   );
+});
+
+test("only messages a person sent may drive their desktop, from any client", () => {
+  assert.equal(mayDriveDesktop({ origin: { kind: "human" } }), true);
+  for (const kind of ["direct", "ambient", "automation"] as const)
+    assert.equal(mayDriveDesktop({ origin: { kind } }), false);
+  for (const patch of [{ botActor: true }, { proactiveOpener: true }, { surfaceOrigin: { audience: "external" } }])
+    assert.equal(mayDriveDesktop({ origin: { kind: "human" }, ...patch } as never), false);
+});
+
+test("a session message from a fire does not carry the fire marker", () => {
+  assert.deepEqual(sessionTurnOrigin({ kind: "automation", fire: true }, "hi"), {
+    kind: "automation",
+    screenData: "hi",
+  });
+});
+
+test("a session message does not carry the id of the message its sender was answering", () => {
+  for (const kind of ["human", "ambient", "direct"] as const)
+    assert.deepEqual(sessionTurnOrigin({ kind, id: "first" }, "hi"), { kind });
+});
+
+test("a run says whether a person, its parent session or another session started it", () => {
+  assert.equal(runStarter({ origin: { kind: "human" } }, false), "person");
+  assert.equal(
+    runStarter({ origin: { kind: "human" }, sessionSenderId: "parent", delegatingRunId: "r1" }, true),
+    "subagent",
+  );
+  assert.equal(
+    runStarter({ origin: { kind: "human" }, sessionSenderId: "child", delegatingRunId: "r0" }, false),
+    "wake",
+  );
+  assert.equal(runStarter({ origin: { kind: "automation" } }, false), undefined);
+});
+
+test("a turn names its sender only when a person spoke it themselves", () => {
+  assert.equal(personSpokeTurn({ origin: { kind: "human" } }, "dm"), true);
+  assert.equal(personSpokeTurn({ origin: { kind: "human" } }, "group"), true);
+  assert.equal(
+    personSpokeTurn({ origin: { kind: "ambient", live: true } }, "channel"),
+    true,
+    "a live reply QM follows",
+  );
+  assert.equal(personSpokeTurn({ origin: { kind: "ambient", live: true } }, "dm"), false);
+  assert.equal(personSpokeTurn({ origin: { kind: "ambient" } }, "channel"), false);
+  for (const kind of ["direct", "automation"] as const)
+    assert.equal(personSpokeTurn({ origin: { kind } }, "group"), false);
+  assert.equal(personSpokeTurn({ origin: { kind: "human" }, sessionSenderId: "s1" }, "group"), false);
+  assert.equal(personSpokeTurn({ origin: { kind: "human" }, delegatingRunId: "r1" }, "group"), false);
+});
+
+test("only a person's own web or Slack message can answer a merge question", () => {
+  const reply = { origin: { kind: "human" as const }, surface: "slack" };
+  const typed = { envelopeWrapped: true, displayText: "yes", typedOn: { desktopApp: false as const } };
+  assert.equal(answersPersonInChat({ ...reply, ...typed }, "channel"), true);
+  assert.equal(answersPersonInChat({ ...reply, origin: { kind: "ambient", live: true } }, "channel"), true);
+  for (const patch of [
+    { origin: { kind: "automation" as const } },
+    { surface: "teams" },
+    { botActor: true },
+    { approval: { id: "a", decision: "approve" } },
+    { proactiveOpener: true },
+    { ...typed, displayText: undefined },
+    { ...typed, typedOn: undefined },
+    { ...typed, sessionSenderId: "s1" },
+    { delegatingRunId: "r1" },
+  ])
+    assert.equal(answersPersonInChat({ ...reply, ...patch } as never, "dm"), false, JSON.stringify(patch));
 });

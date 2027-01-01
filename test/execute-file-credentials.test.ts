@@ -100,7 +100,12 @@ async function fixture(t: TestContext) {
                 files: materialized.files,
                 save: (updated: CredentialFile[]) =>
                   keychain.updateFiles({ ...materialized, writeback: true }, updated),
-                source: { credentialId: materialized.credentialId, ownerId: owner, service: "aws", writeback: true },
+                source: {
+                  credentialId: materialized.credentialId,
+                  ownerId: owner,
+                  service: "aws",
+                  writeback: true,
+                },
               },
             };
           },
@@ -369,8 +374,12 @@ test("refreshes made through a use grant never change the owner's saved login", 
 
 test("an execution sweeps only stale credential directories", async (t) => {
   const f = await fixture(t);
-  const stale = await prepareExecutionFiles(f.sandbox, f.handle, [{ files: files("stale"), save: async () => [] }]);
-  const live = await prepareExecutionFiles(f.sandbox, f.handle, [{ files: files("live"), save: async () => [] }]);
+  const stale = await prepareExecutionFiles(f.sandbox, f.handle, [
+    { files: files("stale"), save: async () => ({ overruled: [] }) },
+  ]);
+  const live = await prepareExecutionFiles(f.sandbox, f.handle, [
+    { files: files("live"), save: async () => ({ overruled: [] }) },
+  ]);
   const staleDir = stale.env.HOME!.replace(/\/home$/, "");
   await f.sandbox.run(f.handle, `touch -d '3 hours ago' ${staleDir}`);
   await f.context().execute("true", { credentials: ["aws"] });
@@ -498,13 +507,21 @@ test("background credentials stay staged until the job exits, then refreshes are
 test("background start output masks the command's credential values", async (t) => {
   const f = await fixture(t);
   const bg = background(f);
-  const started = await bg.ctx().backgroundStart('echo "early $API_TOKEN"; sleep 0.3', {
+  const started = await bg.ctx().backgroundStart('echo "early $API_TOKEN"; echo $API_TOKEN | base64; sleep 0.3', {
     purpose: "Print a token",
     credentials: ["token"],
   });
   assert.match(started.output, /early <redacted:credential>/);
   assert.ok(!started.output.includes(SECRET_TOKEN));
+  assert.ok(!started.output.includes(btoa(SECRET_TOKEN)));
   assert.ok(!JSON.stringify(await bg.registry.get(started.processId)).includes(SECRET_TOKEN));
+  bg.sandbox.startProcess = async (_h, _c, o) => {
+    throw new Error(`cannot start 'export API_TOKEN=${o?.env?.API_TOKEN}': argument list too long`);
+  };
+  await assert.rejects(
+    bg.ctx().backgroundStart("true", { purpose: "Run a job", credentials: ["token"] }),
+    /API_TOKEN=<redacted:credential>': argument list too long/,
+  );
 });
 
 test("a failed background writeback keeps the refresh for a later retry", async (t) => {
@@ -588,6 +605,22 @@ test("a background job that changed nothing leaves other commands' saves alone",
   await bg.waitForExit(started.processId);
   await ctx.backgroundPoll(started.processId);
   assert.equal(await savedValue(f), "saved-meanwhile");
+});
+
+test("a command saves a whole re-login, new files included", async (t) => {
+  const f = await fixture(t);
+  const m = await f.keychain.materializeOwnById(owner, f.credential.id, scope);
+  if (m.kind !== "file") throw new Error("Expected files");
+  const save = (updated: CredentialFile[]) => f.keychain.updateFiles({ ...m, writeback: true }, updated);
+  const result = await f
+    .context({
+      commandCredentials: [{ handle: "aws", resolve: async () => ({ env: [], files: { files: m.files, save } }) }],
+    })
+    .execute('printf new > "$HOME/.aws/config"; printf changed > "$HOME/.aws/sso/cache/session.json"', {
+      credentials: ["aws"],
+    });
+  assert.equal(result.stderr, "");
+  assert.deepEqual(await savedFiles(f), { ".aws/config": "new", ".aws/sso/cache/session.json": "changed" });
 });
 
 test("a command whose change loses a conflict says so on stderr", async (t) => {

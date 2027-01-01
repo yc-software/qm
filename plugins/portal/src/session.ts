@@ -1,30 +1,17 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
+import { open } from "../../chassis/src/sealed.ts";
 import { isTenantId } from "../../chassis/src/tenant.ts";
 
 export function deriveKey(secret: string, label: string): Buffer {
   return createHmac("sha256", secret).update(label).digest();
 }
 
-export function seal(payload: unknown, key: Buffer): string {
-  const body = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
-  const sig = createHmac("sha256", key).update(body).digest("base64url");
-  return `${body}.${sig}`;
+export function handoffCookiePrefix(secure: boolean): string {
+  return secure ? "__Host-portal_handoff_" : "portal_handoff_";
 }
 
-export function open(token: string | null | undefined, key: Buffer): Record<string, unknown> | null {
-  if (!token) return null;
-  const dot = token.indexOf(".");
-  if (dot <= 0 || dot === token.length - 1) return null;
-  const body = token.slice(0, dot);
-  const got = Buffer.from(token.slice(dot + 1));
-  const expected = Buffer.from(createHmac("sha256", key).update(body).digest("base64url"));
-  if (got.length !== expected.length || !timingSafeEqual(got, expected)) return null;
-  try {
-    const parsed = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as unknown;
-    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
-  } catch {
-    return null;
-  }
+export function appSessionKey(secret: string, host: string): Buffer {
+  return deriveKey(secret, `portal.app-session.v1:${host}`);
 }
 
 export function sessionLifetime(env: NodeJS.ProcessEnv = process.env): { ttl: number; max: number } {
@@ -59,7 +46,6 @@ export interface TmpClaims {
   nonce: string;
   pkceVerifier: string;
   returnTo: string;
-  workspace?: string;
   iat: number;
   exp: number;
 }
@@ -118,8 +104,7 @@ export function openTmp(token: string | null, key: Buffer, now: number): TmpClai
     typeof p.state !== "string" ||
     typeof p.nonce !== "string" ||
     typeof p.pkceVerifier !== "string" ||
-    typeof p.exp !== "number" ||
-    (p.workspace !== undefined && typeof p.workspace !== "string")
+    typeof p.exp !== "number"
   )
     return null;
   if (now >= p.exp * 1000) return null;
@@ -170,12 +155,11 @@ function sessionClears(path: string, secure: boolean, domain?: string): string[]
 }
 
 export function readCookie(header: string | undefined, name: string): string | null {
-  if (!header) return null;
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const m = header.match(new RegExp(`(?:^|;\\s*)${escaped}=([^;]+)`));
-  if (!m) return null;
+  const key = `${name}=`;
+  const part = header?.split(";").find((p) => p.trimStart().startsWith(key) && p.trimStart().length > key.length);
+  if (!part) return null;
   try {
-    return decodeURIComponent(m[1] ?? "");
+    return decodeURIComponent(part.trimStart().slice(key.length));
   } catch {
     return null;
   }
@@ -200,12 +184,6 @@ export function withoutCookies(header: string | undefined, names: ReadonlySet<st
 
 export function randomToken(bytes = 32): string {
   return randomBytes(bytes).toString("hex");
-}
-
-export function safeEqual(a: string, b: string): boolean {
-  const x = Buffer.from(a);
-  const y = Buffer.from(b);
-  return x.length === y.length && timingSafeEqual(x, y);
 }
 
 function sanitizeAppsReturnTo(value: string, appsDomain: string): string | null {

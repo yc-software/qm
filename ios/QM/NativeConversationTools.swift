@@ -3,6 +3,7 @@ import SwiftUI
 struct NativeConversationTools: View {
   @Bindable var model: ChatModel
   @State private var sharing = false
+  @State private var choosingModel = false
   @State private var fork: Conversation?
   @State private var cut = "all"
   var body: some View {
@@ -57,11 +58,7 @@ struct NativeConversationTools: View {
         NavigationLink("Apps") {
           NativeAppsView(client: model.client, user: model.user, scope: model.conversation.scopeId)
         }
-        NavigationLink("Model and effort") {
-          RuntimeControlsView(
-            client: model.client, scopeID: model.conversation.scopeId,
-            selected: model.runtimeSelection, onSelect: model.selectRuntime)
-        }
+        Button("Model and effort") { choosingModel = true }
       }
       Section("Activity") {
         NavigationLink("Background work") {
@@ -72,6 +69,7 @@ struct NativeConversationTools: View {
     }
     .navigationTitle("Conversation tools").navigationBarTitleDisplayMode(.inline)
     .scrollContentBackground(.hidden).background(QMTheme.paper)
+    .modelPicker(isPresented: $choosingModel, model: model)
     .sheet(isPresented: $sharing) {
       NativeConversationShare(client: model.client, conversation: model.conversation)
     }
@@ -201,16 +199,13 @@ struct NativeBackground: Decodable {
     let processId: String
     let command: String
     let startedAt: Double
-    let expiresAt: Double
     var id: String { processId }
   }
   struct Watch: Decodable, Identifiable {
     let id: String
-    let processId: String
     let command: String
     let pattern: String?
     let instructions: String?
-    let expiresAt: Double
   }
   struct Cron: Decodable, Identifiable {
     let id: String
@@ -367,12 +362,11 @@ struct NativeForkPoint: Identifiable {
       items.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
     var userSeqs: [Int] = []
     for entry in items {
-      let payload = entry
-      guard entry.presentationRole == "user", payload.isHidden != true,
+      guard entry.presentationRole == "user", entry.isHidden != true,
         let sequence = entry.seq
       else { continue }
-      let hasText = payload.text.map { !$0.isEmpty } ?? false
-      let hasAttachments = payload.body?.attachments.map { !$0.isEmpty } ?? false
+      let hasText = entry.text.map { !$0.isEmpty } ?? false
+      let hasAttachments = entry.body?.attachments.map { !$0.isEmpty } ?? false
       if hasText || hasAttachments { userSeqs.append(sequence) }
     }
 

@@ -4,7 +4,7 @@ import type { DurableMap } from "../persistence/durable-map.ts";
 import type { PackConfig } from "./normalize.ts";
 import type { ClaimedRow } from "../tenants/claim.ts";
 
-type PackKind = "git";
+export type PackKind = "git" | "mcp";
 type SyncMode = "pinned" | "tracked";
 type TrustTier = "internal" | "third-party";
 
@@ -14,6 +14,10 @@ interface ImportRecord {
   status: "ok" | "error";
   error?: string;
   counts?: Record<string, number>;
+}
+
+export function failedImport(pack: SkillPack, error: string): ImportRecord {
+  return { at: Date.now(), commit: pack.ref, status: "error", error };
 }
 
 export interface SkillPack {

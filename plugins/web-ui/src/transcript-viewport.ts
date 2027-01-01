@@ -1,3 +1,5 @@
+import { messageEntrySeqs } from "./message-link.ts";
+
 const READING_BLOCKS = "qm-markdown :is(p, h1, h2, h3, h4, h5, h6, pre, li, table, blockquote)";
 
 interface ReadingAnchor {
@@ -167,23 +169,26 @@ export function createTranscriptViewport(options: { pinPrompt?: () => boolean } 
   function onClick(event: MouseEvent): void {
     const target = event.target as HTMLElement | null;
     if (target?.nodeType !== 1) return;
-    const disclosure = target.closest<HTMLElement>(".thinking-row > summary");
-    if (disclosure && stack?.contains(disclosure) && scroller) {
-      cancelFollow();
-      anchor = {
-        element: disclosure,
-        text: "",
-        row: rowKey(disclosure),
-        offset: disclosure.getBoundingClientRect().top - viewportTop(),
-      };
-      return;
-    }
+    const disclosure = target.closest("a, button")
+      ? null
+      : target.closest<HTMLElement>(":is(.thinking-row, .work-fold, .stopped-work, .tool-expandable) > summary");
+    if (disclosure) return hold(disclosure);
     const toggle = target.closest<HTMLButtonElement>(".pin-toggle");
     if (!toggle || !prompt?.contains(toggle)) return;
     cancelFollow();
     expanded = !expanded;
     if (!expanded && content) content.scrollTop = 0;
     syncSticky();
+  }
+
+  function hold(element?: HTMLElement): void {
+    if (!scroller || !stack) return;
+    if (element && !stack.contains(element)) return;
+    cancelFollow();
+    lastTop = scroller.scrollTop;
+    if (element)
+      anchor = { element, text: "", row: rowKey(element), offset: element.getBoundingClientRect().top - viewportTop() };
+    else captureAnchor();
   }
 
   function distanceToBottom(): number {
@@ -373,7 +378,7 @@ export function createTranscriptViewport(options: { pinPrompt?: () => boolean } 
   }
 
   function earlierButton(): HTMLButtonElement | null {
-    return scroller?.querySelector<HTMLButtonElement>(".earlier-messages-btn:not(:disabled)") ?? null;
+    return scroller?.querySelector<HTMLButtonElement>(".earlier-messages-btn:not(:disabled, [data-manual])") ?? null;
   }
 
   function loadEarlier(): void {
@@ -490,9 +495,9 @@ export function createTranscriptViewport(options: { pinPrompt?: () => boolean } 
         observer = new ResizeObserver((entries = []) => {
           if (entries.some((entry) => entry.target === scroller) || contentChanged()) remeasure = true;
           restoreAnchor();
-          if (catchUpScroll() && following) holdHeight();
-          syncSticky();
-          follow();
+          catchUpScroll();
+          if (following && contentUpdates.size === 0) pin();
+          else syncSticky();
           fillViewport();
         });
         if (scroller) observer.observe(scroller);
@@ -538,6 +543,16 @@ export function createTranscriptViewport(options: { pinPrompt?: () => boolean } 
     fillViewport();
   }
 
+  function pin(): void {
+    if (!scroller) return;
+    if (frame !== null) cancelAnimationFrame(frame);
+    frame = null;
+    releaseHeight();
+    if (distanceToBottom() > 0) scroller.scrollTop = scroller.scrollHeight;
+    lastTop = scroller.scrollTop;
+    syncSticky();
+  }
+
   function follow(force = false): void {
     if (force) {
       setFollowing(true);
@@ -545,7 +560,9 @@ export function createTranscriptViewport(options: { pinPrompt?: () => boolean } 
       if (frame !== null) cancelAnimationFrame(frame);
       frame = null;
     }
-    if (!scroller || !following || contentUpdates.size > 0 || frame !== null) return;
+    if (!scroller || !following || contentUpdates.size > 0) return;
+    if (force) pin();
+    if (frame !== null) return;
     const element = scroller;
     const priorTop = element.scrollTop;
     frame = requestAnimationFrame(() => {
@@ -553,10 +570,7 @@ export function createTranscriptViewport(options: { pinPrompt?: () => boolean } 
       if (element !== scroller || !element.isConnected || !following || contentUpdates.size > 0) return;
       if (element.scrollTop < priorTop && element.scrollHeight - element.clientHeight - element.scrollTop > 1)
         return cancelFollow();
-      releaseHeight();
-      element.scrollTop = element.scrollHeight;
-      lastTop = scroller?.scrollTop ?? 0;
-      syncSticky();
+      pin();
     });
   }
 
@@ -564,5 +578,26 @@ export function createTranscriptViewport(options: { pinPrompt?: () => boolean } 
     if (scroller) sync(scroller);
   }
 
-  return { sync, refresh, follow, cancelFollow, beforeRender, afterRender, dispose };
+  let openingTurn: number | undefined;
+
+  function open(messages: readonly { role: string }[]): void {
+    const prompt = messages.findLast((message) => message.role === "user");
+    openingTurn = prompt && messageEntrySeqs(prompt)[0];
+  }
+
+  function start(messages: readonly { role: string }[]): number {
+    if (openingTurn === undefined) return 0;
+    return Math.max(
+      0,
+      messages.findLastIndex((m) => m.role === "user" && messageEntrySeqs(m)[0] === openingTurn),
+    );
+  }
+
+  function reveal(seq: number): boolean {
+    if (openingTurn === undefined || seq >= openingTurn) return false;
+    openingTurn = undefined;
+    return true;
+  }
+
+  return { open, start, reveal, sync, refresh, follow, cancelFollow, hold, beforeRender, afterRender, dispose };
 }

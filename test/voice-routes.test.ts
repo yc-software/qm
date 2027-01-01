@@ -12,6 +12,11 @@ import type { App } from "../src/api/app-types.ts";
 import type { ServerDeps } from "../src/api/deps.ts";
 import { signedHeaders } from "../plugins/chassis/src/core-client.ts";
 import { browserImpersonationCookie, browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
+import { testCore } from "./support/build-app.ts";
+import type { PersistedUiState, UiStateStore } from "../src/surfaces/ui-state.ts";
+import { LIVE_VOICES } from "../src/voice/voice.ts";
+import { scopeId } from "../src/types.ts";
+import { VOICE_PROMPTS } from "../plugins/chassis/src/voice-prompts.ts";
 
 const testTmp = await mkdtemp(join(tmpdir(), "dictation-route-test-"));
 process.env.TMPDIR = testTmp;
@@ -22,6 +27,7 @@ async function serve(deps: Partial<ServerDeps>): Promise<string> {
   const server = createServer(
     {} as App,
     {
+      ...testCore(),
       signingSecret: "voice-route-signing-secret-0123456789",
       replayDedupe: { claim: async () => true },
       ...browserSessionDeps,
@@ -37,7 +43,28 @@ async function serve(deps: Partial<ServerDeps>): Promise<string> {
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
 
-const base = await serve({ openaiApiKey: "voice-test-key" });
+const uiStateRows = new Map<string, PersistedUiState>();
+const uiState = {
+  get: async (id: string) => uiStateRows.get(id) ?? null,
+  update: async (id: string, fn: (value: PersistedUiState) => PersistedUiState) => {
+    const existing = uiStateRows.get(id);
+    if (!existing) return null;
+    uiStateRows.set(id, fn(existing));
+    return uiStateRows.get(id)!;
+  },
+  insertIfAbsent: async (id: string, value: PersistedUiState) => {
+    if (uiStateRows.has(id)) return false;
+    uiStateRows.set(id, value);
+    return true;
+  },
+} as unknown as UiStateStore;
+const base = await serve({
+  openaiApiKey: "voice-test-key",
+  uiState,
+  featureFlags: {
+    enabled: async (key: string, id: string) => key === "web_voice" && id === scopeId("personal", "alice"),
+  } as unknown as ServerDeps["featureFlags"],
+});
 const keyless = await serve({});
 const origin = browserSessionDeps.portalUrl;
 const identity = (user = "alice") => ({ cookie: browserSessionCookie(user) });
@@ -329,6 +356,63 @@ test("disconnecting a dictation request cancels its provider request", async (t)
   await Promise.all([rejected, cancelled.promise]);
 });
 
+test("desktop control requires web_voice and negotiates Realtime without chat context", async (t) => {
+  routeOpenAIToStub(t);
+  const connect = (headers = voiceHeaders) =>
+    fetch(`${base}/api/voice/control`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ sdp: "v=0\r\no=offer", briefing: "private" }),
+    });
+  assert.equal((await connect({ ...voiceHeaders, ...impersonating })).status, 404);
+  const native = { ...voiceHeaders, ...identity("bob"), "x-qm-client": "ios" };
+  assert.equal((await connect(native)).status, 404);
+  assert.equal((await connect({ ...voiceHeaders, origin: "https://elsewhere.example" })).status, 403);
+  openai = async (req, res) => {
+    assert.equal(req.url, "/v1/realtime/calls");
+    assert.equal(req.headers["openai-safety-identifier"]?.length, 64);
+    assert.equal(req.headers.authorization, "Bearer voice-test-key");
+    const parts = [];
+    for await (const chunk of req) parts.push(chunk);
+    const form = await new Response(Buffer.concat(parts), {
+      headers: { "content-type": req.headers["content-type"]! },
+    }).formData();
+    assert.equal(form.get("sdp"), "v=0\r\no=offer");
+    const session = JSON.parse(String(form.get("session")));
+    assert.equal(session.model, "gpt-realtime-2.1");
+    assert.equal(session.audio.input.turn_detection.create_response, false);
+    assert.equal(JSON.stringify(session).includes("private"), false);
+    res.end("v=0\r\no=answer");
+  };
+  const result = await connect();
+  assert.equal(result.status, 201);
+  assert.deepEqual(await result.json(), { sdp: "v=0\r\no=answer" });
+  const logged: string[] = [];
+  t.mock.method(console, "error", (line: unknown) => void logged.push(String(line)));
+  openai = reply(
+    400,
+    {
+      error: { type: "invalid_request_error", code: "invalid_sdp", param: "sdp", message: "a=ice-pwd:private-example" },
+    },
+    { "x-request-id": "req_offer" },
+  );
+  const rejected = await connect();
+  assert.equal(rejected.status, 502);
+  assert.deepEqual(await rejected.json(), {
+    error: "voice_rejected",
+    message: "OpenAI rejected the request. Retrying will not help.",
+  });
+  const log = logged.join("\n");
+  for (const detail of ["req_offer", "invalid_request_error", "invalid_sdp", "bodySha256", "redacted"])
+    assert.ok(log.includes(detail));
+  assert.ok(!log.includes("private-example"));
+  openai = reply(400, { error: { code: "missing_required_parameter", param: "session.model" } });
+  assert.equal((await connect()).status, 502);
+  assert.ok(logged.some((line) => line.includes("missing_required_parameter") && line.includes("session.model")));
+  openai = reply(200, {});
+  assert.equal((await connect()).status, 503);
+});
+
 test("provider network failures log their cause chain", async (t) => {
   const actualFetch = globalThis.fetch;
   t.mock.method(globalThis, "fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
@@ -361,7 +445,13 @@ test("voice sessions authenticate and refuse foreign origins and impersonation b
     assert.equal(response.status, expected, JSON.stringify(requestHeaders));
   }
   const capability = await fetch(`${base}/api/voice`, { headers: identity("bob") });
-  assert.deepEqual(await capability.json(), { enabled: true, model: "gpt-live-1" });
+  assert.deepEqual(await capability.json(), {
+    enabled: true,
+    model: "gpt-live-1",
+    voice: "marin",
+    voices: LIVE_VOICES,
+    prompts: VOICE_PROMPTS,
+  });
   assert.equal(capability.headers.get("cache-control"), "no-store");
 });
 
@@ -378,7 +468,7 @@ test("voice rejects invalid and oversized offers", async () => {
   assert.equal(large.status, 413);
 });
 
-test("voice relays only a sanitized SDP result and never a provider key", async (t) => {
+test("native voice works without web_voice and relays only a sanitized SDP result", async (t) => {
   const actualFetch = globalThis.fetch;
   let providerCalls = 0;
   t.mock.method(globalThis, "fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
@@ -390,13 +480,39 @@ test("voice relays only a sanitized SDP result and never a provider key", async 
       api_key: "must-not-leak",
     });
   });
-  const response = await fetch(`${base}/api/voice/sessions`, { method: "POST", headers: voiceHeaders, body: offer });
+  const response = await fetch(`${base}/api/voice/sessions`, {
+    method: "POST",
+    headers: { ...voiceHeaders, ...identity("bob"), "x-qm-client": "ios" },
+    body: offer,
+  });
   assert.equal(response.status, 201);
   assert.equal(providerCalls, 1);
   assert.deepEqual(await response.json(), {
     session: { id: "live_route" },
     transport: { type: "webrtc", sdp: "v=0\r\no=answer" },
   });
+});
+
+test("without a key, a federated credential enables voice and signs its provider requests", async (t) => {
+  const federated = await serve({ openaiFederatedCredential: async () => "federated-token", uiState });
+  const actualFetch = globalThis.fetch;
+  let authorization: string | null = null;
+  t.mock.method(globalThis, "fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    if (String(input) !== "https://api.openai.com/v1/live/sessions") return actualFetch(input, init);
+    authorization = new Headers(init?.headers).get("authorization");
+    return Response.json({ session: { id: "live_federated" }, transport: { type: "webrtc", sdp: "v=0\r\no=answer" } });
+  });
+  assert.deepEqual(await (await fetch(`${federated}/api/dictation`, { headers: identity() })).json(), {
+    enabled: true,
+    provider: "OpenAI",
+  });
+  const response = await fetch(`${federated}/api/voice/sessions`, {
+    method: "POST",
+    headers: voiceHeaders,
+    body: offer,
+  });
+  assert.equal(response.status, 201);
+  assert.equal(authorization, "Bearer federated-token");
 });
 
 test("a signed caller's voice body is buffered and covered by its signature", async () => {
@@ -406,4 +522,47 @@ test("a signed caller's voice body is buffered and covered by its signature", as
   assert.equal(forged.status, 401);
   const matching = await fetch(`${base}${path}`, { method: "POST", headers: signed(offer), body: offer });
   assert.deepEqual([matching.status, await matching.json()], [400, { error: "invalid_offer" }]);
+});
+
+test("a chosen voice is validated, remembered per person, and used for new sessions", async (t) => {
+  const put = (user: string, body: unknown, extra: Record<string, string> = {}) =>
+    fetch(`${base}/api/voice`, {
+      method: "PUT",
+      headers: { ...identity(user), "content-type": "application/json", origin, ...extra },
+      body: JSON.stringify(body),
+    });
+  for (const body of [{}, { voice: "nova" }, { voice: 3 }, { voice: "__proto__" }]) {
+    const response = await put("carol", body);
+    assert.deepEqual([response.status, await response.json()], [400, { error: "invalid_voice" }], JSON.stringify(body));
+  }
+  assert.equal((await put("carol", { voice: "vesper" }, { origin: "https://evil.test" })).status, 403);
+  assert.equal((await put("carol", { voice: "vesper" }, impersonating)).status, 404);
+  const chosen = await put("carol", { voice: "vesper" });
+  assert.deepEqual([chosen.status, await chosen.json()], [200, { voice: "vesper" }]);
+  const settings = (await (await fetch(`${base}/api/voice`, { headers: identity("carol") })).json()) as {
+    voice: string;
+  };
+  assert.equal(settings.voice, "vesper");
+  const other = (await (await fetch(`${base}/api/voice`, { headers: identity("dave") })).json()) as { voice: string };
+  assert.equal(other.voice, "marin");
+
+  const actualFetch = globalThis.fetch;
+  const voices: unknown[] = [];
+  t.mock.method(globalThis, "fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    if (String(input) !== "https://api.openai.com/v1/live/sessions") return actualFetch(input, init);
+    voices.push(
+      (JSON.parse(String(init?.body)) as { session: { audio: { output?: { voice?: string } } } }).session.audio.output
+        ?.voice,
+    );
+    return Response.json({ session: { id: "live_voice" }, transport: { type: "webrtc", sdp: "v=0\r\no=answer" } });
+  });
+  for (const user of ["carol", "dave"]) {
+    const response = await fetch(`${base}/api/voice/sessions`, {
+      method: "POST",
+      headers: { ...voiceHeaders, ...identity(user) },
+      body: offer,
+    });
+    assert.equal(response.status, 201);
+  }
+  assert.deepEqual(voices, ["vesper", "marin"]);
 });

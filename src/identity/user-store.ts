@@ -1,17 +1,18 @@
 import type { PoolClient } from "pg";
-import { createPgPool, withPgTransaction, type PgMigrationDefinition } from "../persistence/pg-pool.ts";
-import { DIRECTORY_MIGRATIONS } from "../directory/postgres-directory-store.ts";
-import { SESSION_MIGRATIONS } from "../sessions/session-schema.ts";
-import { authoredUserTurn, msOf, TENANT } from "../sessions/items.ts";
+import { createPgPool, withPgTransaction } from "../persistence/pg-pool.ts";
+import { authoredUserTurn, msOf, tsOf } from "../sessions/items.ts";
 import { foldPrincipalId } from "../directory/person.ts";
 import { orgId } from "../config.ts";
 import type { DirectoryMember } from "../directory/directory-store.ts";
 import { APP_IS_NOT_A_PERSON, PrincipalLinkError } from "./principal-links.ts";
-import { PERSONA_MIGRATIONS } from "../personas/persona-schema.ts";
-import { PERSONA_TENANCY } from "../personas/persona-tenancy.ts";
-import { fold, tenantedUsers, ts, USERS_SCHEMA } from "./user-tenancy.ts";
-
-export { fold };
+import { fold } from "./user-tenancy.ts";
+import { isUuid } from "../../plugins/chassis/src/uuid.ts";
+import { foundingUserId } from "../directory/person-refs.ts";
+import { movePersonalScope } from "./personal-scopes.ts";
+import { scopeId } from "../types.ts";
+import type { Tenant } from "../tenants/context.ts";
+import { markBotWork, unlessSlackListsAPerson } from "../triggers/trigger-store.ts";
+import { holdBotLoopShips } from "../loops/loop-store.ts";
 
 type UserSource = "turn" | "invite" | "admin";
 type UserKind = "person" | "app";
@@ -29,12 +30,16 @@ export interface UserRecord {
 }
 
 export interface UserLink {
+  userId: string;
   principalId: string;
   canonicalId: string;
   evidence: string;
   linkedBy: string;
   createdAt: number;
+  origin?: UserLinkOrigin;
 }
+
+export type UserLinkOrigin = "discord-settings";
 
 export interface UserActivity {
   userId: string | null;
@@ -48,8 +53,12 @@ export interface UserActivity {
 
 export interface UserLinkStore {
   links(): Promise<UserLink[]>;
-  link(link: UserLink): Promise<UserLink>;
+  ensure(aliases: readonly string[]): Promise<Map<string, string>>;
+  link(link: Omit<UserLink, "userId">): Promise<UserLink>;
   unlink(aliasId: string): Promise<UserLink | null>;
+  linksFor(tenant: Tenant, aliasIds: readonly string[]): Promise<UserLink[]>;
+  linksWithOrigin(tenant: Tenant, origin: UserLinkOrigin): Promise<UserLink[]>;
+  relink(tenant: Tenant, unlink: readonly string[], link: readonly Omit<UserLink, "userId">[]): Promise<UserLink[]>;
 }
 
 interface SeenPerson {
@@ -62,7 +71,7 @@ export interface UserStore extends UserLinkStore {
   list(): Promise<UserRecord[]>;
   get(idOrAlias: string): Promise<UserRecord | null>;
   resolve(aliases: readonly string[]): Promise<Map<string, UserRecord>>;
-  activity(): Promise<UserActivity[]>;
+  activity(tenant: Tenant, opts?: { days?: boolean }): Promise<UserActivity[]>;
   record(person: SeenPerson): Promise<boolean>;
   markOffboarded(id: string, by: string): Promise<UserRecord>;
   markReactivated(id: string): Promise<UserRecord | null>;
@@ -87,186 +96,12 @@ export function cleanDisplayName(raw: unknown): string | undefined {
 
 const userOf = (expr: string): string => `(SELECT l.user_id FROM user_links l WHERE l.alias_id = ${expr})`;
 
-const ensureUsers = (aliases: string): string => `
-  INSERT INTO users(primary_alias)
-    SELECT DISTINCT s.a FROM (${aliases}) AS s(a)
-     WHERE coalesce(s.a, '') <> '' AND NOT EXISTS (SELECT 1 FROM user_links l WHERE l.alias_id = s.a)
-  ON CONFLICT (primary_alias) DO NOTHING;
-  INSERT INTO user_links(alias_id, user_id, evidence, created_at)
-    SELECT u.primary_alias, u.id, 'primary', now() FROM users u
-     WHERE NOT EXISTS (SELECT 1 FROM user_links l WHERE l.alias_id = u.primary_alias);`;
-
-const knownPerson = (expr: string): string =>
-  `(EXISTS (SELECT 1 FROM user_links k WHERE k.alias_id = ${expr}) OR ${expr} IN (SELECT alias FROM admins)
-    OR ${expr} LIKE '%@%' OR ${expr} LIKE 'oidc:%')`;
-
-const TURN_AUTHORS = `
-  CREATE TEMP TABLE turn_authors ON COMMIT DROP AS
-  SELECT ${fold("e.author")} AS author, MIN(e.created_at) AS at
-    FROM items e
-    JOIN sessions s ON s.id = e.session_id
-   WHERE e.author IS NOT NULL AND e.author NOT LIKE 'system:%'
-     AND e.kind IN ('UserMessage', 'SteeringMessage')
-     AND NOT (e.body @> '{"overheard":true}')
-     AND s.origin = 'conversation' AND s.parent_session_id IS NULL
-     AND coalesce(s.spawn_meta::jsonb -> 'surfaceOrigin' ->> 'audience', '') <> 'external'
-     AND coalesce(s.spawn_meta::jsonb -> 'origin' ->> 'kind', '') <> 'automation'
-   GROUP BY 1;`;
-
-const seenAs = (rows: string, source: string): string => `
-  UPDATE users u SET first_seen_at = s.at, source = '${source}'
-    FROM (SELECT ${userOf("r.alias")} AS id, MIN(r.at) AS at FROM (${rows}) AS r(alias, at) GROUP BY 1) s
-   WHERE u.id = s.id AND (u.first_seen_at IS NULL OR s.at < u.first_seen_at);`;
-
-export const USER_MIGRATIONS: PgMigrationDefinition[] = [
-  {
-    id: "users/v2/0001-uuid-users",
-    statements: [
-      `DO $$
-       BEGIN
-         CREATE TEMP TABLE staged_users(alias TEXT, kind TEXT, first_seen_at TIMESTAMPTZ, source TEXT,
-                                        offboarded_at TIMESTAMPTZ, offboarded_by TEXT) ON COMMIT DROP;
-         CREATE TEMP TABLE staged_links(alias TEXT, canonical TEXT, evidence TEXT, linked_by TEXT,
-                                        created_at TIMESTAMPTZ) ON COMMIT DROP;
-         IF EXISTS (SELECT 1 FROM information_schema.columns
-                     WHERE table_schema = current_schema() AND table_name = 'users'
-                       AND column_name = 'id' AND data_type = 'text') THEN
-           INSERT INTO staged_users
-             SELECT j->>'id', coalesce(j->>'kind', 'person'), (j->>'first_seen_at')::timestamptz, j->>'source',
-                    (j->>'offboarded_at')::timestamptz, j->>'offboarded_by'
-               FROM (SELECT to_jsonb(u) AS j FROM users u) x;
-           IF to_regclass('user_links') IS NOT NULL THEN
-             INSERT INTO staged_links
-               SELECT j->>'alias_id', j->>'user_id', j->>'evidence', j->>'linked_by', (j->>'created_at')::timestamptz
-                 FROM (SELECT to_jsonb(l) AS j FROM user_links l) x;
-             DROP TABLE user_links;
-           END IF;
-           DROP TABLE users;
-         END IF;
-         IF to_regclass('principal_links') IS NOT NULL THEN
-           INSERT INTO staged_links
-             SELECT ${fold("id")}, ${fold("json->>'canonicalId'")}, coalesce(json->>'evidence', ''),
-                    coalesce(json->>'linkedBy', ''),
-                    to_timestamp(coalesce((json->>'createdAt')::double precision, 0) / 1000)
-               FROM principal_links;
-           DROP TABLE principal_links;
-           IF to_regclass('durable_map_versions') IS NOT NULL THEN
-             DELETE FROM durable_map_versions WHERE tbl = 'principal_links';
-           END IF;
-         END IF;
-
-         ${USERS_SCHEMA}
-
-         DELETE FROM staged_links WHERE coalesce(alias, '') = '' OR coalesce(canonical, '') = '' OR alias = canonical;
-         ${ensureUsers("SELECT canonical FROM staged_links")}
-         INSERT INTO user_links(alias_id, user_id, evidence, created_at)
-           SELECT DISTINCT ON (s.alias) s.alias, ${userOf("s.canonical")}, s.evidence, s.created_at
-             FROM staged_links s
-            ORDER BY s.alias, s.created_at
-         ON CONFLICT (alias_id) DO NOTHING;
-
-         ${ensureUsers("SELECT alias FROM staged_users")}
-         UPDATE users u SET kind = 'app' FROM staged_users s WHERE u.id = ${userOf("s.alias")} AND s.kind = 'app';
-         ${seenAs("SELECT alias, first_seen_at FROM staged_users WHERE first_seen_at IS NOT NULL AND source = 'turn'", "turn")}
-         ${seenAs("SELECT alias, first_seen_at FROM staged_users WHERE first_seen_at IS NOT NULL AND source = 'invite'", "invite")}
-         ${seenAs("SELECT alias, first_seen_at FROM staged_users WHERE first_seen_at IS NOT NULL AND source = 'admin'", "admin")}
-         CREATE TEMP TABLE admins(alias TEXT) ON COMMIT DROP;
-         IF to_regclass('admin_grants') IS NOT NULL THEN
-           INSERT INTO admins SELECT ${fold("principal_id")} FROM admin_grants;
-         END IF;
-         UPDATE staged_links SET linked_by = ${fold("linked_by")};
-         UPDATE staged_users SET offboarded_by = ${fold("offboarded_by")};
-         ${ensureUsers(`SELECT linked_by FROM staged_links WHERE ${knownPerson("staged_links.linked_by")}`)}
-         ${ensureUsers(`SELECT offboarded_by FROM staged_users WHERE offboarded_at IS NOT NULL AND ${knownPerson("staged_users.offboarded_by")}`)}
-         UPDATE user_links l SET linked_by = ${userOf("s.linked_by")},
-                evidence = CASE WHEN ${userOf("s.linked_by")} IS NULL
-                                THEN l.evidence || ' (linked by ' || s.linked_by || ')' ELSE l.evidence END
-           FROM staged_links s
-          WHERE s.alias = l.alias_id AND l.evidence <> 'primary' AND coalesce(s.linked_by, '') NOT IN ('', 'migration');
-         UPDATE users u SET offboarded_at = s.offboarded_at, offboarded_by = ${userOf("s.offboarded_by")}
-           FROM staged_users s
-          WHERE u.id = ${userOf("s.alias")} AND s.offboarded_at IS NOT NULL
-            AND (u.offboarded_at IS NULL OR s.offboarded_at < u.offboarded_at);
-       END $$`,
-    ],
-  },
-  {
-    id: "users/v2/0002-history",
-    statements: [
-      `DO $$
-       BEGIN
-         IF to_regclass('items') IS NULL OR to_regclass('sessions') IS NULL THEN RETURN; END IF;
-         ${TURN_AUTHORS}
-         IF to_regclass('directory_members') IS NOT NULL THEN
-           CREATE TEMP TABLE slack_authors ON COMMIT DROP AS
-           SELECT DISTINCT ON (a.author) a.author, ${fold("d.principal_id")} AS person
-             FROM turn_authors a
-             JOIN directory_members d ON d.slack_id = a.author AND ${fold("d.principal_id")} <> a.author
-            WHERE NOT EXISTS (SELECT 1 FROM user_links l WHERE l.alias_id = a.author)
-            ORDER BY a.author, d.principal_id;
-           ${ensureUsers("SELECT person FROM slack_authors")}
-           INSERT INTO user_links(alias_id, user_id, evidence, created_at)
-             SELECT author, ${userOf("person")}, 'slack directory: slack_id→principal_id', now() FROM slack_authors
-           ON CONFLICT (alias_id) DO NOTHING;
-         END IF;
-         ${ensureUsers("SELECT author FROM turn_authors")}
-         ${seenAs("SELECT author, at FROM turn_authors", "turn")}
-       END $$`,
-    ],
-  },
-  {
-    id: "users/v2/0003-grants-and-invites",
-    statements: [
-      `DO $$
-       BEGIN
-         IF to_regclass('admin_grants') IS NOT NULL THEN
-           CREATE TEMP TABLE granted ON COMMIT DROP AS
-             SELECT ${fold("principal_id")} AS alias,
-                    CASE WHEN coalesce(created_at, 0) > 0 THEN ${ts("created_at")} ELSE now() END AS at
-               FROM admin_grants;
-           ${ensureUsers("SELECT alias FROM granted")}
-           UPDATE users u SET first_seen_at = s.at, source = 'admin'
-             FROM (SELECT ${userOf("alias")} AS id, MIN(at) AS at FROM granted GROUP BY 1) s
-            WHERE u.id = s.id AND u.first_seen_at IS NULL;
-         END IF;
-         IF to_regclass('external_members') IS NOT NULL THEN
-           CREATE TEMP TABLE invited ON COMMIT DROP AS
-             SELECT ${fold("json->>'email'")} AS alias, ${ts("(json->>'createdAt')::bigint")} AS at
-               FROM external_members
-              WHERE json->>'kind' = 'teammate' AND coalesce(json->>'email', '') <> '';
-           ${ensureUsers("SELECT alias FROM invited")}
-           UPDATE users u SET first_seen_at = s.at, source = 'invite'
-             FROM (SELECT ${userOf("alias")} AS id, MIN(at) AS at FROM invited GROUP BY 1) s
-            WHERE u.id = s.id AND u.first_seen_at IS NULL;
-         END IF;
-       END $$`,
-    ],
-  },
-  ...PERSONA_MIGRATIONS,
-];
-
-const TENANTED = tenantedUsers(USER_MIGRATIONS.filter((migration) => !PERSONA_MIGRATIONS.includes(migration)));
-
-export const USER_SCHEMA_MIGRATIONS: PgMigrationDefinition[] = [
-  ...TENANTED.before,
-  ...USER_MIGRATIONS,
-  ...TENANTED.after,
-  ...PERSONA_TENANCY,
-  {
-    id: "users/v2/0006-display-name",
-    statements: [
-      `ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name TEXT
-         CHECK (display_name IS NULL OR (display_name <> '' AND char_length(display_name) <= ${DISPLAY_NAME_MAX}))`,
-    ],
-  },
-].sort((a, b) => Number(a.id > b.id) - Number(a.id < b.id));
-
 const COLUMNS = `u.id, u.primary_alias, u.kind,
   ARRAY(SELECT a.alias_id FROM user_links a WHERE a.user_id = u.id
          ORDER BY a.alias_id = u.primary_alias DESC, a.created_at, a.alias_id) AS aliases, ${msOf("u.first_seen_at")} AS first_seen_at, u.source,
   ${msOf("u.offboarded_at")} AS offboarded_at,
   (SELECT b.primary_alias FROM users b WHERE b.id = u.offboarded_by) AS offboarded_by, u.display_name`;
-const LINK_SELECT = `SELECT l.alias_id, u.primary_alias AS canonical_id, l.evidence,
+const LINK_SELECT = `SELECT l.user_id, l.alias_id, u.primary_alias AS canonical_id, l.evidence, l.origin,
     coalesce((SELECT b.primary_alias FROM users b WHERE b.id = l.linked_by), '') AS linked_by,
     ${msOf("l.created_at")} AS created_at
   FROM user_links l JOIN users u ON u.id = l.user_id`;
@@ -286,39 +121,50 @@ function toRecord(r: Record<string, unknown>): UserRecord {
 
 function toLink(r: Record<string, unknown>): UserLink {
   return {
+    userId: r.user_id as string,
     principalId: r.alias_id as string,
     canonicalId: r.canonical_id as string,
     evidence: r.evidence as string,
     linkedBy: r.linked_by as string,
     createdAt: Number(r.created_at),
+    ...(r.origin ? { origin: r.origin as UserLinkOrigin } : {}),
   };
 }
 
-const ACTIVITY = `
-  WITH daily AS (
-    SELECT ${fold("e.author")} AS alias, (${msOf("e.created_at")} / 86400000)::bigint AS day, COUNT(*) AS turns,
-           ${msOf("MAX(e.created_at)")} AS last_at
-      FROM items e
-     WHERE e.tenant_id = ${TENANT} AND ${authoredUserTurn("e")}
-     GROUP BY 1, 2
-  ), turns AS (
-    SELECT coalesce(l.user_id::text, d.alias) AS who, d.day, SUM(d.turns) AS turns, MAX(d.last_at) AS last_at
-      FROM daily d LEFT JOIN user_links l ON l.alias_id = d.alias
-     GROUP BY 1, 2
-  ), per AS (
-    SELECT who, SUM(turns) AS turns, MAX(last_at) AS last_at, array_agg(day ORDER BY day) AS days
-      FROM turns GROUP BY who
+const withUser = (source: string, principal: string) =>
+  `SELECT s.*, l.user_id, coalesce(l.user_id::text, ${fold(`s.${principal}`)}) AS who
+     FROM ${source} s LEFT JOIN user_links l ON l.tenant_id = $1 AND l.alias_id = ${fold(`s.${principal}`)}`;
+
+const activitySql = (days: boolean) => `
+  WITH counts AS (
+    SELECT principal_id, COUNT(*) AS sessions FROM participants WHERE tenant_id = $1 GROUP BY principal_id
   ), member AS (
-    SELECT coalesce(l.user_id::text, ${fold("p.principal_id")}) AS who, l.user_id, COUNT(DISTINCT p.session_id) AS sessions
-      FROM participants p LEFT JOIN user_links l ON l.alias_id = ${fold("p.principal_id")}
-     WHERE coalesce(btrim(p.principal_id), '') <> ''
-     GROUP BY 1, 2
+    SELECT who, user_id, array_agg(principal_id) AS aliases, MAX(sessions) AS sessions
+      FROM (${withUser("counts", "principal_id")}) x
+     WHERE btrim(principal_id) <> ''
+     GROUP BY who, user_id
+  ), daily AS (
+    SELECT author, ${days ? "day" : "NULL::date AS day"}, turns FROM daily_user_turns WHERE tenant_id = $1 AND turns > 0
+  ), latest AS MATERIALIZED (
+    SELECT a.author, (SELECT e.created_at FROM items e
+      WHERE e.tenant_id = $1 AND e.author = a.author AND ${authoredUserTurn("e")}
+      ORDER BY e.created_at DESC LIMIT 1) AS last_at
+    FROM (SELECT DISTINCT author FROM daily) a
+  ), per AS (
+    SELECT who, user_id, SUM(turns) AS turns, MAX(last_at) AS last_at,
+           array_agg(DISTINCT day - DATE '1970-01-01' ORDER BY day - DATE '1970-01-01')
+             FILTER (WHERE day IS NOT NULL) AS days
+      FROM (${withUser("(SELECT * FROM daily JOIN latest USING (author))", "author")}) d
+     GROUP BY who, user_id
   )
-  SELECT m.user_id, coalesce(u.primary_alias, m.who) AS principal_id, coalesce(u.kind, 'person') AS kind,
-         m.sessions, coalesce(per.turns, 0) AS turns, per.last_at, per.days
-    FROM member m
-    LEFT JOIN users u ON u.id = m.user_id
-    LEFT JOIN per ON per.who = m.who`;
+  SELECT pe.user_id, coalesce(u.primary_alias, pe.who) AS principal_id, coalesce(u.kind, 'person') AS kind,
+         CASE WHEN cardinality(pe.aliases) = 1 THEN pe.sessions ELSE
+           (SELECT COUNT(*) FROM (SELECT DISTINCT p.session_id FROM participants p
+             WHERE p.tenant_id = $1 AND p.principal_id = ANY(pe.aliases)) shared) END AS sessions,
+         coalesce(per.turns, 0) AS turns, ${msOf("per.last_at")} AS last_at, per.days
+    FROM member pe
+    LEFT JOIN users u ON u.tenant_id = $1 AND u.id = pe.user_id
+    LEFT JOIN per ON per.who = pe.who AND per.user_id IS NOT DISTINCT FROM pe.user_id`;
 
 function toActivity(r: Record<string, unknown>): UserActivity {
   return {
@@ -339,35 +185,71 @@ const onClient =
   async (text, params) =>
     (await client.query(text, params)).rows;
 
-async function findUser(q: Query, alias: string): Promise<string | undefined> {
-  return (await q(`SELECT user_id FROM user_links WHERE alias_id = $1`, [alias]))[0]?.user_id as string | undefined;
+async function linkedUsers(q: Query, aliases: readonly string[]): Promise<Map<string, string>> {
+  const rows = await q(`SELECT alias_id, user_id FROM user_links WHERE alias_id = ANY($1::text[])`, [aliases]);
+  return new Map(rows.map((row) => [row.alias_id as string, row.user_id as string]));
+}
+
+async function ensureUsersIn(client: PoolClient, aliases: readonly string[]): Promise<Map<string, string>> {
+  const q = onClient(client);
+  return createMissingIn(q, aliases, await linkedUsers(q, aliases));
+}
+
+async function createMissingIn(q: Query, aliases: readonly string[], users: Map<string, string>) {
+  const missing = [...new Set(aliases)].filter((alias) => !users.has(alias)).sort();
+  if (!missing.length) return users;
+  await q(`LOCK TABLE user_links IN ROW EXCLUSIVE MODE`);
+  const insert = async (wanted: string[], id: (alias: string) => string | null) =>
+    (await q(
+      `INSERT INTO users(id, primary_alias)
+       SELECT coalesce(s.id, gen_random_uuid()), s.alias FROM unnest($1::text[], $2::uuid[]) AS s(alias, id)
+       ON CONFLICT DO NOTHING RETURNING id, primary_alias`,
+      [wanted, wanted.map(id)],
+    )) as { id: string; primary_alias: string }[];
+  const founded = await insert(missing, foundingUserId);
+  const foundedAliases = new Set(founded.map((row) => row.primary_alias));
+  const retry = missing.filter((alias) => !foundedAliases.has(alias));
+  const created = retry.length ? [...founded, ...(await insert(retry, () => null))] : founded;
+  if (created.length) {
+    const linkedRows = await q(
+      `INSERT INTO user_links(alias_id, user_id, evidence, created_at)
+       SELECT s.alias, s.id, 'primary', now() FROM unnest($1::text[], $2::uuid[]) AS s(alias, id)
+       ON CONFLICT (tenant_id, alias_id) DO NOTHING RETURNING alias_id`,
+      [created.map((row) => row.primary_alias), created.map((row) => row.id)],
+    );
+    const linked = new Set(linkedRows.map((row) => row.alias_id as string));
+    const lost = created.filter((row) => !linked.has(row.primary_alias));
+    if (lost.length) await q(`DELETE FROM users WHERE id = ANY($1::uuid[])`, [lost.map((row) => row.id)]);
+    for (const row of created) if (linked.has(row.primary_alias)) users.set(row.primary_alias, row.id);
+  }
+  const unresolved = missing.filter((alias) => !users.has(alias));
+  if (unresolved.length) for (const [alias, user] of await linkedUsers(q, unresolved)) users.set(alias, user);
+  const absent = missing.find((alias) => !users.has(alias));
+  if (absent) throw new Error(`users: could not resolve or create a user for ${absent}`);
+  return users;
 }
 
 export async function ensureUserIn(client: PoolClient, alias: string): Promise<string> {
-  const q = onClient(client);
-  const found = await findUser(q, alias);
-  if (found) return found;
-  const created = (
-    await q(
-      `INSERT INTO users(primary_alias) VALUES ($1) ON CONFLICT (tenant_id, primary_alias) DO NOTHING RETURNING id`,
-      [alias],
-    )
-  )[0]?.id as string | undefined;
-  if (created) {
-    const linked = await q(
-      `INSERT INTO user_links(alias_id, user_id, evidence, created_at) VALUES ($1, $2, 'primary', now())
-       ON CONFLICT (tenant_id, alias_id) DO NOTHING RETURNING alias_id`,
-      [alias, created],
-    );
-    if (linked.length) return created;
-    await q(`DELETE FROM users WHERE id = $1`, [created]);
-  }
-  const winner = await findUser(q, alias);
-  if (!winner) throw new Error(`users: could not resolve or create a user for ${alias}`);
-  return winner;
+  return (await ensureUsersIn(client, [alias])).get(alias)!;
 }
 
-const MARK_APPS = `UPDATE users SET kind = 'app' WHERE kind <> 'app' AND primary_alias = ANY($1::text[]) RETURNING id`;
+const MARKED = "string_to_array(current_setting('qm.marked_apps'), ',')::uuid[]";
+const BOT_WORK = [markBotWork(unlessSlackListsAPerson("l"), MARKED), holdBotLoopShips("system", MARKED)];
+
+async function markBotWorkOf(client: PoolClient, apps: readonly Record<string, unknown>[]): Promise<void> {
+  if (!apps.length) return;
+  await client.query(`SELECT set_config('qm.marked_apps', $1, true)`, [apps.map((app) => app.id).join(",")]);
+  for (const statement of BOT_WORK) await client.query(statement);
+}
+
+async function markAppsIn(client: PoolClient, aliases: readonly string[]): Promise<number> {
+  const { rows } = await client.query(
+    `UPDATE users SET kind = 'app' WHERE kind <> 'app' AND primary_alias = ANY($1::text[]) RETURNING id`,
+    [aliases],
+  );
+  await markBotWorkOf(client, rows);
+  return rows.length;
+}
 
 async function findBotSignIns(q: Query, aliases: readonly string[]): Promise<string[]> {
   const rows = await q(
@@ -382,7 +264,7 @@ async function findBotSignIns(q: Query, aliases: readonly string[]): Promise<str
   return rows.map((r) => r.alias as string);
 }
 
-async function linkInTransaction(client: PoolClient, link: UserLink): Promise<UserLink> {
+async function linkInTransaction(client: PoolClient, link: Omit<UserLink, "userId">): Promise<UserLink> {
   const q = onClient(client);
   await q(`LOCK TABLE user_links IN SHARE ROW EXCLUSIVE MODE`);
   if ((await findBotSignIns(q, [link.principalId, link.canonicalId])).length)
@@ -418,26 +300,29 @@ async function linkInTransaction(client: PoolClient, link: UserLink): Promise<Us
     await q(`UPDATE persona_access SET granted_by = $1 WHERE granted_by = $2`, [target, source]);
     await q(`UPDATE persona_versions SET edited_by = $1 WHERE edited_by = $2`, [target, source]);
     await q(`DELETE FROM users WHERE id = $1`, [source]);
+    await movePersonalScope(client, source, scopeId("personal", target));
   }
   const linkedBy = link.linkedBy ? await ensureUserIn(client, foldPrincipalId(link.linkedBy)) : null;
   await q(
-    `INSERT INTO user_links(alias_id, user_id, evidence, linked_by, created_at) VALUES ($1, $2, $3, $4, ${ts("$5")})`,
-    [link.principalId, target, link.evidence, linkedBy, link.createdAt],
+    `INSERT INTO user_links(alias_id, user_id, evidence, linked_by, created_at, origin) VALUES ($1, $2, $3, $4, ${tsOf("$5")}, $6)`,
+    [link.principalId, target, link.evidence, linkedBy, link.createdAt, link.origin ?? null],
   );
+  const joined = (await q(`SELECT id, kind FROM users WHERE id = $1 FOR SHARE`, [target]))[0]!;
+  if (joined.kind === "app") await markBotWorkOf(client, [joined]);
   return toLink((await q(`${LINK_SELECT} WHERE l.alias_id = $1`, [link.principalId]))[0]!);
 }
 
 export function createPostgresUserStore(connectionString: string): UserStore {
-  const pg = createPgPool(connectionString, [
-    ...DIRECTORY_MIGRATIONS,
-    ...SESSION_MIGRATIONS,
-    ...USER_SCHEMA_MIGRATIONS,
-  ]);
+  const pg = createPgPool(connectionString);
   const { q } = pg;
   const transaction = async <T>(fn: (client: PoolClient) => Promise<T>): Promise<T> =>
     withPgTransaction(await pg.pool(), fn);
-  const ensureUser = async (alias: string): Promise<string> =>
-    (await findUser(q, alias)) ?? transaction((client) => ensureUserIn(client, alias));
+  const ensureUsers = async (aliases: readonly string[]): Promise<Map<string, string>> => {
+    const users = await linkedUsers(q, aliases);
+    if (aliases.every((alias) => users.has(alias))) return users;
+    return transaction((client) => createMissingIn(onClient(client), aliases, users));
+  };
+  const ensureUser = async (alias: string): Promise<string> => (await ensureUsers([alias])).get(alias)!;
   return {
     async list() {
       const rows = await q(
@@ -456,23 +341,26 @@ export function createPostgresUserStore(connectionString: string): UserStore {
     async resolve(aliases) {
       const wanted = [...new Set(aliases.filter((a) => foldPrincipalId(a)))];
       if (!wanted.length) return new Map();
+      const folded = wanted.map(foldPrincipalId);
+      const uuids = folded.map((id) => (isUuid(id) ? id : null));
       const rows = await q(
-        `SELECT s.alias AS requested, ${COLUMNS}
-           FROM unnest($1::text[], $2::text[]) AS s(alias, folded)
-           JOIN user_links l ON l.alias_id = s.folded
-           JOIN users u ON u.id = l.user_id`,
-        [wanted, wanted.map(foldPrincipalId)],
+        `SELECT DISTINCT ON (s.alias) s.alias AS requested, ${COLUMNS}
+           FROM unnest($1::text[], $2::text[], $3::uuid[]) AS s(alias, folded, uid)
+           LEFT JOIN user_links l ON l.alias_id = s.folded
+           JOIN users u ON u.id = coalesce(l.user_id, s.uid)
+          ORDER BY s.alias, (l.user_id IS NOT NULL) DESC`,
+        [wanted, folded, uuids],
       );
       return new Map(rows.map((r) => [r.requested as string, toRecord(r)]));
     },
-    async activity() {
-      return (await q(ACTIVITY)).map(toActivity);
+    async activity(tenant, opts) {
+      return (await pg.forTenant(tenant).q(activitySql(opts?.days ?? true), [tenant.id])).map(toActivity);
     },
     async record({ id, source, at }) {
       const alias = foldPrincipalId(id);
-      const seen = `UPDATE users u SET first_seen_at = ${ts("$2")}, source = $3
+      const seen = `UPDATE users u SET first_seen_at = ${tsOf("$2")}, source = $3
                      WHERE u.id = $1 AND u.first_seen_at IS NULL RETURNING u.id`;
-      const known = await findUser(q, alias);
+      const known = (await linkedUsers(q, [alias])).get(alias);
       if (known) return (await q(seen, [known, at, source])).length > 0;
       return transaction(async (client) => {
         const user = await ensureUserIn(client, alias);
@@ -492,7 +380,7 @@ export function createPostgresUserStore(connectionString: string): UserStore {
     },
     async markApps(ids) {
       if (!ids.length) return 0;
-      return (await q(MARK_APPS, [ids.map((id) => foldPrincipalId(id))])).length;
+      return transaction((client) => markAppsIn(client, ids.map(foldPrincipalId)));
     },
     async applyDirectoryBots(members) {
       const signIns = (isBot: boolean | undefined) =>
@@ -506,7 +394,7 @@ export function createPostgresUserStore(connectionString: string): UserStore {
              SELECT l.alias_id, l.user_id, l.evidence, l.linked_by FROM user_links l JOIN users u ON u.id = l.user_id
               WHERE l.alias_id = ANY($1::text[]) AND u.primary_alias <> l.alias_id
            ), created AS (
-             INSERT INTO users(primary_alias, kind) SELECT alias_id, 'app' FROM moving RETURNING id, primary_alias
+             INSERT INTO users(primary_alias) SELECT alias_id FROM moving RETURNING id, primary_alias
            ), moved AS (
              UPDATE user_links l SET user_id = c.id, evidence = 'primary', linked_by = NULL
                FROM moving m JOIN created c ON c.primary_alias = m.alias_id
@@ -521,7 +409,7 @@ export function createPostgresUserStore(connectionString: string): UserStore {
              FROM moved GROUP BY from_user`,
           [bots, Date.now()],
         );
-        await client.query(MARK_APPS, [bots]);
+        await markAppsIn(client, bots);
         await client.query(
           `WITH app_sign_ins AS (
              SELECT l.user_id, l.alias_id, l.evidence, l.alias_id = u.primary_alias AS is_primary,
@@ -569,11 +457,36 @@ export function createPostgresUserStore(connectionString: string): UserStore {
       );
       return rows[0] ? toRecord(rows[0]) : null;
     },
+    ensure: ensureUsers,
     async links() {
-      return (await q(`${LINK_SELECT} WHERE l.alias_id <> u.primary_alias`)).map(toLink);
+      return (await q(LINK_SELECT)).map(toLink);
     },
     async link(link) {
       return transaction((client) => linkInTransaction(client, link));
+    },
+    async linksFor(tenant, aliasIds) {
+      const rows = await pg
+        .forTenant(tenant)
+        .q(`${LINK_SELECT} WHERE l.tenant_id = $1 AND l.alias_id = ANY($2::text[])`, [tenant.id, aliasIds]);
+      return rows.map(toLink);
+    },
+    async linksWithOrigin(tenant, origin) {
+      const rows = await pg
+        .forTenant(tenant)
+        .q(`${LINK_SELECT} WHERE l.tenant_id = $1 AND l.origin = $2`, [tenant.id, origin]);
+      return rows.map(toLink);
+    },
+    async relink(tenant, unlink, link) {
+      return pg.forTenant(tenant).transaction(async (client) => {
+        await client.query(
+          `DELETE FROM user_links l USING users u
+            WHERE l.tenant_id = $1 AND l.alias_id = ANY($2::text[]) AND u.id = l.user_id AND l.alias_id <> u.primary_alias`,
+          [tenant.id, unlink],
+        );
+        const stored: UserLink[] = [];
+        for (const row of link) stored.push(await linkInTransaction(client, row));
+        return stored;
+      });
     },
     async unlink(aliasId) {
       return transaction(async (client) => {

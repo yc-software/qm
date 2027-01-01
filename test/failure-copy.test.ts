@@ -1,8 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { standaloneFailureText, userFacingFailureClause } from "../src/core/failure-copy.ts";
 import { SECURITY_QUARANTINE_REFUSAL_TEXT } from "../plugins/chassis/src/security-quarantine.ts";
-import { GENERIC_FAILURE_TEXT, userFacingFailureText } from "../plugins/chassis/src/failure-copy.ts";
+import {
+  GENERIC_FAILURE_TEXT,
+  standaloneFailureText,
+  userFacingFailureClause,
+  userFacingFailureText,
+} from "../plugins/chassis/src/failure-copy.ts";
 
 test("the shared failure policy renders quarantine canned, refused reasons verbatim, everything else generic", () => {
   const quarantine = {
@@ -38,6 +42,12 @@ test("the shared failure policy renders quarantine canned, refused reasons verba
   assert.equal(
     userFacingFailureText(blocked),
     "I couldn't finish that: the model provider blocked the reply (Provider finish_reason: content_filter).",
+  );
+
+  const keyRefused = { status: "failed", errorCode: "account", reason: "Billing account is not in good standing" };
+  assert.equal(
+    userFacingFailureText(keyRefused),
+    "I couldn't finish that: the model provider refused the model key (Billing account is not in good standing); whoever owns that key needs to fix its billing or access, or replace it.",
   );
 
   assert.equal(userFacingFailureText({ status: "refused" }), GENERIC_FAILURE_TEXT);

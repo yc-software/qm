@@ -13,6 +13,8 @@ import pg from "pg";
 import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
 import { RUN_WAIT_FALLBACK_MS } from "../src/runs/run-store.ts";
 import { testMigratedDatabaseUrl } from "./support/test-database.ts";
+import { createRunWaiter } from "../src/surfaces/run-wait.ts";
+import { createTurnStream } from "../src/runs/turn-stream.ts";
 
 const turnRequest = (): TurnRequest => ({
   surface: "test",
@@ -114,4 +116,29 @@ test("a synchronous turn still finishes when the completion notification never a
     await raw.end();
     await built.runtime.stop();
   }
+});
+
+test("a surface run waiter stops reading its run once the runtime shuts down", async () => {
+  const built = buildApp(testConfig({ backgroundWorkEnabled: false }));
+  const queued = await built.app.turn({ ...turnRequest(), async: true });
+  const shutdown = new AbortController();
+  let reads = 0;
+  const waitRun = createRunWaiter({
+    runs: {
+      get: (id) => ((reads += 1), built.runs.get(id)),
+      watchSession: (id) => built.runs.watchSession(id),
+    },
+    turnStream: createTurnStream(),
+    getRun: (id) => built.app.getRun(id),
+    shutdown: () => shutdown.signal,
+  });
+  let settled = false;
+  void waitRun(queued.runId!).finally(() => (settled = true));
+  await sleep(200);
+  shutdown.abort();
+  await sleep(100);
+  const readsAtShutdown = reads;
+  await sleep(1_500);
+  assert.equal(reads, readsAtShutdown);
+  assert.equal(settled, false);
 });

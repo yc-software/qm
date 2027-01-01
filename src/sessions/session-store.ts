@@ -1,11 +1,17 @@
 import { createHash } from "node:crypto";
+import type { MessageSource } from "../../plugins/chassis/src/client-surface.ts";
 import type { TenantLookup } from "../tenants/lookup.ts";
 import type { Tenant } from "../tenants/context.ts";
+import type { PoolClient } from "../persistence/pg-pool.ts";
 import type { ScopeId, Session, SessionType, SpawnMeta } from "../types.ts";
 import type { GoalRecord } from "../agent/goal.ts";
-import { isUserItem, type Item, type NewItem } from "./items.ts";
+import type { ModelBilling } from "../model/model-route.ts";
+import type { FoundMeeting, Meeting, MeetingSearch, NewMeeting } from "./session-meetings.ts";
+import { isUserItem, placedSeq, ROOM_SOURCES_FIELD, type Item, type NewItem } from "./items.ts";
+import { plainMentions } from "./mention-text.ts";
 
 export const LLM_CAPTURE_RETENTION_MS = 30 * 24 * 60 * 60_000;
+export const EPHEMERAL_SESSION_TTL_MS = 24 * 60 * 60_000;
 
 export function promptEnvelopeBody(envelope: unknown): { hash: string; body: string } | null {
   if (envelope == null) return null;
@@ -43,7 +49,6 @@ export interface StoreOptions {
 interface ParticipantViewPatch {
   title?: string | null;
   archived?: boolean;
-  pinned?: boolean;
   color?: string | null;
   readAt?: number;
 }
@@ -62,9 +67,28 @@ export interface SessionPin extends NewSessionPin {
 
 export const isWebThread = (threadRef: string): boolean => threadRef.startsWith("web:");
 
+export interface ComputerToolCall {
+  sessionId: string;
+  title: string | null;
+  at: number;
+  tool: string;
+  command: string | null;
+  action: string | null;
+  path: string | null;
+  purpose: string | null;
+  code: number | null;
+  timedOut: boolean;
+  result: string | null;
+  isError: boolean;
+}
+
 export interface GetItemsOptions {
+  sinceClear?: boolean;
   seqs?: readonly number[];
-  messagesOnly?: boolean;
+  targetSeqs?: readonly number[];
+  createdThrough?: number;
+  messagesOnly?: boolean | "user" | "assistant" | "chat";
+  resultsFor?: readonly string[];
   transcript?: boolean;
   turnId?: string;
   sinceSeq?: number;
@@ -104,6 +128,8 @@ export interface SpendRow {
   scopeId: ScopeId;
   origin: SessionOrigin;
   cronId: string | null;
+  billing: ModelBilling | null;
+  provider: string | null;
   calls: number;
   costUsd: number;
   input: number;
@@ -124,6 +150,8 @@ export interface LlmCallUsage {
 export interface LlmTransportMeta {
   modelId?: string;
   headers?: Record<string, string>;
+  billing?: ModelBilling;
+  provider?: string;
 }
 
 export interface LlmRequestRecord {
@@ -200,10 +228,12 @@ export interface ParticipantPageQuery {
   before?: { activity: number; id: string };
   archived?: boolean;
   pinned?: boolean;
+  meeting?: boolean;
   surface?: string;
   scopeId?: ScopeId;
   titleQuery?: string;
   sessionIds?: readonly string[];
+  bot?: string;
 }
 
 export interface ParticipantPage {
@@ -221,6 +251,7 @@ export interface SessionDescendant {
   id: string;
   rootId: string;
   threadRef: string;
+  parentId: string;
 }
 
 export interface ParticipantScope {
@@ -230,6 +261,12 @@ export interface ParticipantScope {
   lastActivityAt: number | null;
 }
 
+export interface SessionSearchRoom {
+  scopeId: ScopeId;
+  sessionId?: string;
+  otherSessions: "none" | "surface";
+}
+
 export interface EntrySearchHit extends Pick<Session, "scopeId" | "title" | "channelName" | "surface" | "archived"> {
   sessionId: string;
   seq: number;
@@ -237,6 +274,8 @@ export interface EntrySearchHit extends Pick<Session, "scopeId" | "title" | "cha
   author?: string;
   text: string;
   createdAt: number;
+  score: number;
+  chatMatches: number;
 }
 
 export interface SessionSummary {
@@ -245,6 +284,7 @@ export interface SessionSummary {
   origin: SessionOrigin;
   scopeId: ScopeId;
   threadRef: string;
+  source?: MessageSource;
   turns: number;
   messages: number;
   lastActivity: number;
@@ -254,63 +294,96 @@ export interface SessionSummary {
 }
 
 export function userMessagePreview(text: string, maxLen = 160): string {
+  const plain = plainMentions(text);
   const kept =
-    text
+    plain
       .split("\n\n")
       .filter((p) => !/^\s*\[/.test(p))
       .join("\n\n")
-      .trim() || text.trim();
+      .trim() || plain.trim();
   const oneLine = kept.replace(/\s+/g, " ").trim();
   return oneLine.length > maxLen ? oneLine.slice(0, maxLen - 1) + "…" : oneLine;
 }
 
 export const ENTRY_STRING_BUDGET = 2_000;
+export const ENTRY_CHAR_BUDGET = 16_000;
 
-export type TranscriptItem = Item & { truncated?: true };
+export type TranscriptItem = Item & { truncated?: true; replacesSeq?: number };
 
 const MESSAGE_MODEL_CONTEXT: ReadonlySet<string> = new Set([
   "environment",
   "environmentSnapshot",
+  "conversationHeader",
   "appSource",
   "rosterSnapshot",
+  "screenedLabels",
+  "environmentLabels",
   "memoryRecall",
   "memoryRecallOutcomes",
+  ROOM_SOURCES_FIELD,
 ]);
 const MODEL_ONLY_FIELDS: Partial<Record<Item["kind"], ReadonlySet<string>>> = {
   UserMessage: MESSAGE_MODEL_CONTEXT,
   SteeringMessage: MESSAGE_MODEL_CONTEXT,
+  AgentMessage: new Set(["screenedLabels"]),
+  ContextCompaction: new Set(["environmentLabels", "lastUserAt"]),
+  ToolResult: new Set([ROOM_SOURCES_FIELD]),
   Reasoning: new Set(["thinkingSignature"]),
 };
 const WALK_DEPTH = 8;
 
-function shortenStrings(value: unknown, depth: number): { value: unknown; truncated: boolean } {
+function shortenStrings(
+  value: unknown,
+  depth: number,
+  budget: { left: number },
+): { value: unknown; truncated: boolean } {
   if (typeof value === "string") {
-    return value.length > ENTRY_STRING_BUDGET
-      ? { value: value.slice(0, ENTRY_STRING_BUDGET), truncated: true }
-      : { value, truncated: false };
+    const keep = Math.max(0, Math.min(ENTRY_STRING_BUDGET, budget.left));
+    budget.left -= Math.min(value.length, keep) + 2;
+    return value.length > keep ? { value: value.slice(0, keep), truncated: true } : { value, truncated: false };
   }
-  if (value === null || typeof value !== "object") return { value, truncated: false };
+  if (value === null || typeof value !== "object") {
+    budget.left -= 8;
+    return { value, truncated: false };
+  }
   if (depth >= WALK_DEPTH) {
-    return payloadBytes(value, depth) > ENTRY_STRING_BUDGET
-      ? { value: null, truncated: true }
-      : { value, truncated: false };
+    const bytes = payloadBytes(value, depth);
+    if (bytes > Math.min(ENTRY_STRING_BUDGET, budget.left)) return { value: null, truncated: true };
+    budget.left -= bytes;
+    return { value, truncated: false };
   }
   let truncated = false;
+  budget.left -= 2;
   if (Array.isArray(value)) {
-    const next = value.map((item) => {
-      const walked = shortenStrings(item, depth + 1);
+    const next: unknown[] = [];
+    for (const item of value) {
+      if (budget.left <= 0) {
+        truncated = true;
+        break;
+      }
+      const walked = shortenStrings(item, depth + 1, budget);
       truncated ||= walked.truncated;
-      return walked.value;
-    });
+      next.push(walked.value);
+    }
     return truncated ? { value: next, truncated } : { value, truncated };
   }
   const next: Record<string, unknown> = {};
-  for (const [key, item] of Object.entries(value)) {
-    const walked = shortenStrings(item, depth + 1);
+  for (const [key, item] of Object.entries(value).sort(([, a], [, b]) => walkRank(a) - walkRank(b))) {
+    if (budget.left <= 0) {
+      truncated = true;
+      break;
+    }
+    budget.left -= key.length + 4;
+    const walked = shortenStrings(item, depth + 1, budget);
     truncated ||= walked.truncated;
     next[key] = walked.value;
   }
   return truncated ? { value: next, truncated } : { value, truncated };
+}
+
+function walkRank(value: unknown): number {
+  if (typeof value === "string") return 1;
+  return value !== null && typeof value === "object" ? 2 : 0;
 }
 
 function withoutModelContext(item: Item, fields: ReadonlySet<string>): TranscriptItem {
@@ -324,16 +397,17 @@ function withoutModelContext(item: Item, fields: ReadonlySet<string>): Transcrip
 
 function projectItem(item: Item): TranscriptItem {
   const modelOnly = MODEL_ONLY_FIELDS[item.kind];
-  if (modelOnly) return withoutModelContext(item, modelOnly);
+  const base = modelOnly ? withoutModelContext(item, modelOnly) : item;
   if (
-    (item.kind !== "ToolCall" && item.kind !== "ToolResult") ||
-    (item.kind === "ToolCall" && item.body.action === "post")
+    (base.kind !== "ToolCall" && base.kind !== "ToolResult") ||
+    (base.kind === "ToolCall" && base.body.action === "post")
   )
-    return item;
-  const body = shortenStrings(item.body, 0);
-  const text = shortenStrings(item.text, 0);
-  if (!body.truncated && !text.truncated) return item;
-  return { ...item, body: body.value as Record<string, unknown>, text: text.value as string | null, truncated: true };
+    return base;
+  const budget = { left: ENTRY_CHAR_BUDGET };
+  const text = shortenStrings(base.text, 0, budget);
+  const body = shortenStrings(base.body, 0, budget);
+  if (!body.truncated && !text.truncated) return base;
+  return { ...base, body: body.value as Record<string, unknown>, text: text.value as string | null, truncated: true };
 }
 
 function payloadBytes(value: unknown, depth: number): number {
@@ -359,10 +433,7 @@ export function windowedTranscript(
   items: Item[],
   window?: { tailTurns?: number; sinceSeq?: number; beforeSeq?: number },
 ): { items: TranscriptItem[]; earlier: number } {
-  if (window?.beforeSeq !== undefined) {
-    const at = items.findIndex((e) => e.seq >= window.beforeSeq!);
-    items = items.slice(0, at < 0 ? items.length : at);
-  }
+  if (window?.beforeSeq !== undefined) items = items.filter((e) => placedSeq(e) < window.beforeSeq!);
   let cut = 0;
   if (window?.sinceSeq !== undefined) {
     const at = items.findIndex((e) => e.seq >= window.sinceSeq!);
@@ -387,27 +458,56 @@ export class DuplicateCallError extends Error {
   }
 }
 
+export interface ScreenedLabels {
+  speakers?: Array<{ id: string; name: string }>;
+  credentials?: Array<{ id: string; label: string }>;
+}
+
+export interface EnvironmentLabels {
+  speakers?: Array<{ id: string; name: string }>;
+  credentials?: Array<{ id: string; ownerId: string; label: string }>;
+}
+
+export interface SessionScreeningState {
+  speakers: Array<{ id: string; name: string }>;
+  credentials: Array<{ id: string; ownerId: string; label: string }>;
+  screened?: ScreenedLabels;
+  lastUserAt?: number;
+}
+
 interface SessionFacts {
   surfaceBinding?: Session["surfaceBinding"];
   context?: SpawnMeta;
+  ephemeral?: true;
+  fireAndForget?: true;
 }
 
 export interface SessionStore {
   tenantLookup: TenantLookup;
+  openMeeting(tenant: Tenant, meeting: NewMeeting): Promise<Meeting>;
+  getMeeting(tenant: Tenant, id: string): Promise<Meeting | null>;
+  meetingRan(tenant: Tenant, id: string, step: "start" | "stop", runId: string): Promise<void>;
+  meetingSeen(tenant: Tenant, id: string, at: number): Promise<boolean>;
+  claimCheckIn(tenant: Tenant, id: string, slot: number): Promise<boolean>;
+  endMeeting(tenant: Tenant, id: string, endedAt: number): Promise<number>;
+  saveMeetingNotes(tenant: Tenant, id: string, person: string, notes: string): Promise<void>;
+  searchMeetings(tenant: Tenant, person: string | null, search: MeetingSearch): Promise<FoundMeeting[]>;
   getOrCreateByThread(
     threadRef: string,
     type: SessionType,
     scopeId: ScopeId,
     channelName?: string,
     surface?: string,
-    clientTools?: Session["clientTools"],
     facts?: SessionFacts,
   ): Promise<Session>;
+  ensureWebHomes(
+    homes: readonly { threadRef: string; scopeId: ScopeId; principalId: string }[],
+  ): Promise<Map<string, string>>;
   getByThread(threadRef: string): Promise<Session | null>;
   get(sessionId: string): Promise<Session | null>;
   getMany(refs: { ids: readonly string[]; threadRefs: readonly string[] }): Promise<Session[]>;
   userItemSeqs(
-    ranges: readonly { sessionId: string; sinceSeq: number }[],
+    ranges: readonly { sessionId: string; sinceSeq: number; throughSeq?: number }[],
   ): Promise<Array<{ sessionId: string; seq: number }>>;
 
   updateTitle(sessionId: string, title: string): Promise<void>;
@@ -415,12 +515,12 @@ export interface SessionStore {
   setSpawnMeta(sessionId: string, meta: SpawnMeta): Promise<void>;
   setRuntime(sessionId: string, runtime: NonNullable<Session["runtime"]>): Promise<void>;
   setPersona(sessionId: string, personaId: string | null): Promise<void>;
-  threadsWithPersona(personaId: string, threadRefs: readonly string[]): Promise<Set<string>>;
+  personasOfThreads(threadRefs: readonly string[]): Promise<Map<string, Set<string>>>;
   endedInFailure(sessionIds: readonly string[]): Promise<Set<string>>;
   childrenOf(parentSessionId: string): Promise<Session[]>;
   sideChatsOf(sessionId: string, principalId?: string): Promise<Session[]>;
   forkOrigin(tenant: Tenant, sessionId: string): Promise<Session | null>;
-  expandSideChat(sessionId: string): Promise<void>;
+  updateSideChat(sessionId: string, patch: Partial<NonNullable<Session["sideChat"]>>): Promise<void>;
   updateForkProvenance(
     sessionId: string,
     provenance: {
@@ -430,14 +530,24 @@ export interface SessionStore {
     },
   ): Promise<void>;
 
-  append(writer: SessionWriter, item: NewItem): Promise<Item>;
+  append(writer: SessionWriter, item: NewItem, client?: PoolClient): Promise<Item>;
   appendMany(writer: SessionWriter, items: readonly NewItem[]): Promise<Item[]>;
+  appendEdit(writer: SessionWriter, edit: NewItem<"Retraction">, replaces: number): Promise<Item | null>;
+  appendCopies(writer: SessionWriter, items: readonly Item[]): Promise<Item[]>;
   getItems(sessionId: string, opts?: GetItemsOptions): Promise<Item[]>;
+  turnRoomSources(tenant: Tenant, sessionId: string, turnId: string): Promise<ScopeId[]>;
   appendDelivery(writer: SessionWriter, item: NewItem): Promise<boolean>;
   countItemsBefore(sessionId: string, beforeSeq: number, principalId?: string): Promise<number>;
   getContextWindow(sessionId: string): Promise<ContextWindow>;
+  latestRosterItem(sessionId: string): Promise<Item | undefined>;
+  screeningState(tenant: Tenant, sessionId: string, includeSpeakers: boolean): Promise<SessionScreeningState>;
   getItem(sessionId: string, seq: number): Promise<Item | undefined>;
   latestItemSeq(sessionId: string): Promise<number>;
+  appendClear(
+    tenant: Tenant,
+    writer: SessionWriter,
+    clear: { text: string; busy: () => Promise<boolean>; carry: () => Promise<Record<string, unknown>> },
+  ): Promise<"cleared" | "busy">;
   latestToolSteps(turnIds: readonly string[]): Promise<Map<string, ToolStep>>;
   goals(sessionIds: readonly string[]): Promise<Map<string, GoalRecord>>;
   setGoal(writer: SessionWriter, goal: GoalRecord, notices?: readonly NewItem[]): Promise<void>;
@@ -448,20 +558,47 @@ export interface SessionStore {
   purgeLlmCaptures?(cutoff: number, opts?: { deadline?: number; stop?: () => boolean }): Promise<number>;
 
   addParticipant(sessionId: string, principalId: string, title?: string): Promise<void>;
+  addParticipants(sessionIds: readonly string[], principalIds: readonly string[]): Promise<void>;
   removeParticipant(sessionId: string, principalId: string): Promise<void>;
-  listByParticipant(principalId: string, opts?: { limit?: number; botActor?: boolean }): Promise<Session[]>;
+  removeParticipants(sessionIds: readonly string[], principalIds: readonly string[], tenant?: Tenant): Promise<void>;
+  listByParticipant(
+    principalId: string,
+    opts?: { limit?: number; botActor?: boolean; scopeId?: ScopeId; shared?: boolean },
+  ): Promise<Session[]>;
   participantScopes(principalId: string): Promise<ParticipantScope[]>;
   listParticipantPage(principalId: string, query: ParticipantPageQuery): Promise<ParticipantPage>;
+  botOverviewIds(tenant: Tenant, principalId: string, query: { surface?: string }): Promise<string[]>;
   descendantsOf(rootIds: readonly string[]): Promise<SessionDescendant[]>;
   inheritedOrigin(session: Pick<Session, "id" | "parentSessionId">): Promise<SessionOrigin>;
-  listDescendantsForParticipant(rootId: string, principalId: string, limit: number): Promise<Session[]>;
-  getForParticipant(sessionId: string, principalId: string): Promise<Session | null>;
+  listDescendantsForParticipant(principalId: string, ids: readonly string[]): Promise<Session[]>;
+  getForParticipant(sessionId: string, principalId: string, opts?: { shared?: boolean }): Promise<Session | null>;
+  getForParticipants(pairs: readonly { principalId: string; sessionId: string }[]): Promise<Array<Session | null>>;
   sameScopeAncestors(threadRefs: readonly string[]): Promise<Session[]>;
 
-  deleteSession(sessionId: string): Promise<void>;
+  dependentsOf(tenant: Tenant, sessionId: string): Promise<Array<Pick<Session, "id" | "threadRef">>>;
+  deleteSession(sessionId: string): Promise<boolean>;
+  deleteSessions(
+    sessionIds: readonly string[],
+    opts?: { scopeId?: ScopeId },
+  ): Promise<{ outcome: "deleted" | "in_flight" | "not_found"; deleted: number }>;
+  markEphemeralExpired(tenant: Tenant, sessionId: string): Promise<void>;
   deleteSessionIfEmpty(sessionId: string): Promise<boolean>;
+  claimExpiredEphemeral(
+    cutoff: number,
+    limit?: number,
+    afterId?: string,
+  ): Promise<Array<{ tenantId: string; id: string }>>;
 
   updateParticipantView(sessionId: string, principalId: string, patch: ParticipantViewPatch): Promise<void>;
+
+  pinSession(tenant: Tenant, scopeId: ScopeId, sessionId: string, pinnedBy: string): Promise<boolean>;
+  unpinSession(tenant: Tenant, scopeId: ScopeId, sessionId: string): Promise<boolean>;
+  listPinnedSessions(
+    tenant: Tenant,
+    scopes: readonly ScopeId[],
+    principalId: string,
+    opts?: { shared?: boolean; botActor?: boolean; limit?: number },
+  ): Promise<Map<ScopeId, Session[]>>;
 
   addPin(sessionId: string, pin: NewSessionPin, maxPins?: number): Promise<SessionPin | null>;
   listPins(sessionId: string): Promise<SessionPin[]>;
@@ -469,16 +606,48 @@ export interface SessionStore {
 
   latestVisiblePromptAt(sessionId: string, principalId: string): Promise<number | undefined>;
   visibleItems(sessionId: string, principalId: string, opts?: GetItemsOptions): Promise<Item[]>;
+  visibleItemsMany(
+    sessionIds: readonly string[],
+    principalId: string,
+    limit: number,
+    opts?: Pick<GetItemsOptions, "transcript">,
+  ): Promise<Map<string, Item[]>>;
 
-  searchEntries(principalId: string, query: string, limit?: number, botActor?: boolean): Promise<EntrySearchHit[]>;
+  recentPrompts(
+    tenant: Tenant,
+    principalIds: readonly string[],
+    limit: number,
+  ): Promise<{ text: string; repliedTo: string | null }[]>;
 
-  searchSessionTitles(principalId: string, query: string, limit?: number, botActor?: boolean): Promise<Session[]>;
+  searchEntries(
+    principalId: string,
+    query: string,
+    limit?: number,
+    botActor?: boolean,
+    room?: SessionSearchRoom,
+    shared?: boolean,
+    signal?: AbortSignal,
+  ): Promise<EntrySearchHit[]>;
+
+  searchSessionTitles(
+    principalId: string,
+    query: string,
+    limit?: number,
+    botActor?: boolean,
+    room?: SessionSearchRoom,
+    shared?: boolean,
+    signal?: AbortSignal,
+  ): Promise<Session[]>;
 
   countSessions(): Promise<number>;
 
-  listByScope(scope: ScopeId): Promise<Session[]>;
+  listByScope(scope: ScopeId, opts?: { includeEphemeral?: boolean }): Promise<Session[]>;
 
   scopeHasSessions(scope: ScopeId): Promise<boolean>;
+
+  personHasAuthoredTurns(tenant: Tenant, principalIds: readonly string[]): Promise<boolean>;
+
+  personHasSentWebMessage(tenant: Tenant, principalIds: readonly string[]): Promise<boolean>;
 
   sessionsByThreadRefs(threadRefs: readonly string[]): Promise<SessionRef[]>;
 
@@ -490,6 +659,8 @@ export interface SessionStore {
 
   scopeConversationCount(scope: ScopeId): Promise<number>;
 
+  toolCallsOnComputer(scope: ScopeId, sandboxId: string, since: number): Promise<ComputerToolCall[]>;
+
   spendRollup(range: { from: number; to: number }): Promise<SpendRow[]>;
 
   spendReport?(range: { from: number; to: number }): Promise<{ rows: SpendRow[]; asOf?: number }>;
@@ -498,7 +669,29 @@ export interface SessionStore {
 
   listParticipants(): Promise<Participant[]>;
 
-  distinctParticipants(): Promise<string[]>;
+  distinctParticipants(only?: { tenant: Tenant; ids: readonly string[] }): Promise<string[]>;
 
   participantsOf(sessionId: string): Promise<string[]>;
+  participantsOfMany(sessionIds: readonly string[]): Promise<Map<string, string[]>>;
+
+  companionsOf(tenant: Tenant, principalId: string, now: number, limit: number): Promise<string[]>;
+
+  shareChat(
+    tenant: Tenant,
+    rosterFrom: string | null,
+    sessionIds: readonly string[],
+    memberIds: readonly string[],
+    scopeId: ScopeId,
+    spawnMeta: ReadonlyMap<string, SpawnMeta>,
+  ): Promise<void>;
+
+  unshareChat(tenant: Tenant, sessionIds: readonly string[], memberId: string): Promise<void>;
+
+  claimReplyNotifications(sessionId: string, minWorkMs: number): Promise<ReplyNotificationClaim[]>;
+}
+
+export interface ReplyNotificationClaim {
+  principalId: string;
+  title: string | null;
+  text: string;
 }

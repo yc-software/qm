@@ -54,14 +54,12 @@ final class SignInProtocol: URLProtocol, @unchecked Sendable {
       client?.urlProtocolDidFinishLoading(self)
     }
     let host = request.url!.host!
-    if host.hasPrefix("held") {
-      Self.redemptions.withLock {
-        $0.arrived.insert(host)
-        $0.held[host] = respond
-      }
-    } else {
-      DispatchQueue.global().async(execute: respond)
+    let held = host.hasPrefix("held")
+    Self.redemptions.withLock {
+      $0.arrived.insert(host)
+      if held { $0.held[host] = respond }
     }
+    if !held { DispatchQueue.global().async(execute: respond) }
   }
   override func stopLoading() {}
 }
@@ -76,18 +74,15 @@ final class SignInTests: XCTestCase {
       configuration: configuration)
   }
 
-  private func redemption(
-    _ client: APIClient, file: StaticString = #filePath, line: UInt = #line
-  ) async throws {
-    for _ in 0..<500 {
-      if SignInProtocol.arrived(client.baseURL.host!) { return }
-      try await Task.sleep(for: .milliseconds(10))
+  private func redemption(_ client: APIClient) async throws {
+    try await eventually("The redemption request never arrived") {
+      SignInProtocol.arrived(client.baseURL.host!)
     }
-    XCTFail("The redemption request never arrived", file: file, line: line)
   }
 
   private func signIn(
-    wrongState: Bool = false, scheme: String = "qm-desktop", duplicate: String? = nil
+    wrongState: Bool = false, scheme: String = "qm-desktop", duplicate: String? = nil,
+    issuer: String? = nil
   ) -> SignIn {
     SignIn(
       authentication: WebAuthentication { url, completion in
@@ -102,6 +97,9 @@ final class SignInTests: XCTestCase {
           .init(name: "state", value: wrongState ? "wrong" : state),
           .init(name: "code", value: challenge + ":" + state + "+/&="),
         ]
+        if issuer != "" {
+          callback.queryItems!.append(.init(name: "iss", value: issuer ?? "https://\(url.host!)"))
+        }
         if let duplicate { callback.queryItems!.append(.init(name: duplicate, value: "duplicate")) }
         return .init(
           start: {
@@ -122,13 +120,15 @@ final class SignInTests: XCTestCase {
   func testWrongStateAndSchemeCannotCreateSession() async {
     for signIn in [
       signIn(wrongState: true), signIn(scheme: "qm"), signIn(duplicate: "state"),
-      signIn(duplicate: "code"),
+      signIn(duplicate: "code"), signIn(duplicate: "iss"), signIn(issuer: ""),
+      signIn(issuer: "https://other.example.test"),
     ] {
       let client = client()
       do {
         try await signIn.authenticate(client: client)
         XCTFail("Invalid callback succeeded")
       } catch {}
+      XCTAssertFalse(SignInProtocol.arrived(client.baseURL.host!))
       XCTAssertFalse(client.hasSession)
       XCTAssertNil(client.vault.read())
     }

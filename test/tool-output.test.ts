@@ -22,9 +22,14 @@ test("cutToolOutput keeps text within the budget untouched and halves the rest b
   const text = "H".repeat(500) + "T".repeat(500);
   const cut = cutToolOutput(text, 50, "c1")!;
   assert.equal(cut.shownChars, 200);
-  assert.ok(cut.text.startsWith("H".repeat(100)));
-  assert.ok(cut.text.endsWith("T".repeat(100)));
-  const path = /tool-output\/\S+(?=;)/.exec(cut.text)![0];
+  const [notice, head, gap, tail] = cut.text.split("\n");
+  assert.ok(
+    notice!.startsWith(
+      "[Output cut: you are seeing only the first 100 and last 100 of 1000 chars; the 800 chars between them are missing. To get all of it, read tool-output/md5/",
+    ),
+  );
+  assert.deepEqual([head, gap, tail], ["H".repeat(100), "…[800 chars cut here]…", "T".repeat(100)]);
+  const path = /tool-output\/\S+/.exec(cut.text)![0];
   assert.equal(path.length, "tool-output/md5/".length + 32);
   assert.equal(parkedOutputKey(path)?.callId, undefined);
 });

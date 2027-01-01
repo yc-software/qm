@@ -33,8 +33,27 @@ export interface MonitorStore {
   delete(id: string): Promise<void>;
   deleteDefunct(now: number): Promise<number>;
   advance(id: string, fields: { cursor: number; tail?: string; firedAt?: number }): Promise<void>;
-  update(id: string, fields: { instructions?: string; pattern?: string; cursor?: number }): Promise<void>;
+  update(
+    id: string,
+    fields: { instructions?: string; pattern?: string; cursor?: number; continuesRunId?: string },
+  ): Promise<void>;
   recordError(id: string, error: string): Promise<void>;
+}
+
+export async function armedWatches(
+  monitors: Pick<MonitorStore, "ownedBy">,
+  scopeId: string,
+  threadRefs: ReadonlySet<string>,
+  now: number,
+): Promise<Monitor[]> {
+  return (await monitors.ownedBy(scopeId)).filter(
+    (monitor) => monitor.enabled && threadRefs.has(monitor.threadRef) && monitor.expiresAt > now,
+  );
+}
+
+export function finalWakeMonitorId(fireKey: string | undefined): string | undefined {
+  const [kind, id, event] = fireKey?.split(":") ?? [];
+  return kind === "monitor" && (event === "exit" || event === "expired" || event === "lost") ? id : undefined;
 }
 
 const DEFUNCT_MONITOR_GRACE_MS = 7 * 24 * 60 * 60_000;

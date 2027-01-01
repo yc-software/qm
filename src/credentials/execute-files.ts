@@ -14,13 +14,14 @@ import {
   MAX_CREDENTIAL_FILES,
   restoredFileMode,
   type CredentialFile,
+  type CredentialFileSave,
   type FileCredentialSource,
   type Keychain,
 } from "./keychain.ts";
 
 export interface ExecutionFileCredential {
   files: CredentialFile[];
-  save(files: CredentialFile[]): Promise<string[]>;
+  save(files: CredentialFile[]): Promise<CredentialFileSave>;
   source?: FileCredentialSource;
 }
 
@@ -179,7 +180,7 @@ async function finishExecutionFiles(
   sandbox: Sandbox,
   handle: SandboxHandle,
   plan: ExecutionFilePlan,
-  saves: ReadonlyArray<(files: CredentialFile[]) => Promise<string[]>>,
+  saves: ReadonlyArray<(files: CredentialFile[]) => Promise<CredentialFileSave>>,
   settle?: (retry: number[]) => Promise<void>,
 ): Promise<string | undefined> {
   const { directory } = plan;
@@ -232,7 +233,7 @@ async function finishExecutionFiles(
           notes.push(`deleted all of its credential files (${deleted.join(", ")}); the saved login was left unchanged`);
           return;
         }
-        const overruled = await saves[index]!(remaining);
+        const { overruled } = await saves[index]!(remaining);
         const removed = deleted.filter((path) => !overruled.includes(path));
         if (removed.length)
           notes.push(

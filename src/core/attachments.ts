@@ -3,7 +3,7 @@ import { basename, parse } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { AttachmentMeta, IncomingAttachment, OutgoingAttachment, ScopeId } from "../types.ts";
 import { isUserItem, type Item } from "../sessions/items.ts";
-import { hasParentPathSegment, removeDirAndList, type Sandbox, type SandboxHandle } from "../sandbox/sandbox.ts";
+import { hasParentPathSegment, type Sandbox, type SandboxHandle } from "../sandbox/sandbox.ts";
 import {
   MAX_BLOB_BYTES,
   BlobTooLargeError,
@@ -17,37 +17,9 @@ import { MIME_BY_EXT, fileContentRequest } from "./documents.ts";
 import { hashId } from "../util/crypto.ts";
 import type { SecurityScreenVerdict } from "../security/security-posture.ts";
 import { downscaleVisionImage } from "./image-downscale.ts";
-import { NoDefaultSandboxError } from "../sandbox/sandbox-routing.ts";
-import { BotComputerRefusedError } from "../sandbox/sandbox-resources.ts";
-
-export const INBOX_DIR = "inbox";
-export const TURN_FILES_DIR = ".agent-turn";
-const TURN_FILES_MAX_AGE_MS = 24 * 60 * 60_000;
 
 export function turnFileId(runId?: string, attempt = 1, now = Date.now()): string {
   return `${now.toString(36)}-${hashId([runId ?? randomUUID(), String(attempt)], 24)}`;
-}
-
-export async function clearStaleTurnFiles(
-  sandbox: Sandbox,
-  handle: SandboxHandle,
-  turnSessionDir: string,
-): Promise<void> {
-  const cutoff = Date.now() - TURN_FILES_MAX_AGE_MS;
-  const paths = await removeDirAndList(sandbox, handle, turnSessionDir, TURN_FILES_DIR);
-  const stale = new Set<string>();
-  for (const path of paths) {
-    const parts = path.split("/");
-    const startedAt = Number.parseInt(parts[2]?.split("-")[0] ?? "", 36);
-    if (parts[0] === TURN_FILES_DIR && parts[1] && parts[2] && Number.isFinite(startedAt) && startedAt < cutoff) {
-      stale.add(`${TURN_FILES_DIR}/${parts[1]}/${parts[2]}`);
-    }
-  }
-  await Promise.all(
-    [...stale].map((dir) =>
-      sandbox.removeDir(handle, dir).catch(swallowAs("orchestrator: stale turn file cleanup", undefined)),
-    ),
-  );
 }
 
 export const MAX_ATTACHMENT_BYTES = MAX_BLOB_BYTES;
@@ -110,6 +82,16 @@ export function safeAttachmentName(name: string): string {
   return base;
 }
 
+export const attachmentMetadata = (
+  attachment: Pick<IncomingAttachment, "name" | "mimetype" | "author">,
+  sharer?: string,
+): string =>
+  JSON.stringify({
+    name: safeAttachmentName(attachment.name),
+    mimetype: attachment.mimetype,
+    author: attachment.author ?? sharer,
+  });
+
 export function mimeFromName(name: string): string {
   const ext = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : "";
   return MIME_BY_EXT[ext] ?? "application/octet-stream";
@@ -158,7 +140,7 @@ async function registerArtifact(
     await reg.onRegistered?.(registered);
     return registered;
   } catch (e) {
-    reg.onError?.(e);
+    (reg.onError ?? swallowAs("attachments: register artifact", undefined))(e);
     return undefined;
   }
 }
@@ -193,105 +175,72 @@ export function withoutAlreadyIngested(
   return attachments.filter((a) => !a.sourceId || !seen.has(a.sourceId));
 }
 
-function shownToModel(meta: AttachmentMeta): boolean {
+function shownToModel(meta: Pick<AttachmentMeta, "name" | "mimetype" | "sizeBytes">): boolean {
   return isVisionAttachment(meta) && meta.sizeBytes > 0 && meta.sizeBytes <= MAX_VISION_IMAGE_BYTES;
 }
 
 export function inboundManifest(
   metas: AttachmentMeta[],
-  inboxDir = INBOX_DIR,
-  unstaged?: Set<string>,
   sharer?: string,
   shortened?: ReadonlyMap<string, number>,
 ): string {
-  return metas
-    .map((m) => {
-      const where = unstaged?.has(m.name)
-        ? `Files ID ${m.artifactId}, not yet on a computer: send it with {file_id: "${m.artifactId}"}, or choose a sandbox_id for execute and download ${fileContentRequest(m.artifactId!)}`
-        : `./${inboxDir}/${m.name}`;
-      const cut = shortened?.get(m.name);
-      const note = cut
-        ? `, saved under a shortened name to fit the ${FILE_NAME_MAX_BYTES}-byte file name limit (the shared name was ${cut} bytes)`
-        : "";
-      return `${m.author ?? sharer ?? "The user"} shared ${m.name} (${where})${note}.`;
-    })
-    .join("\n");
+  if (!metas.length) return "";
+  const lines = metas.map((m) => {
+    const cut = shortened?.get(m.name);
+    const note = cut
+      ? `, saved under a shortened name to fit the ${FILE_NAME_MAX_BYTES}-byte file name limit (the shared name was ${cut} bytes)`
+      : "";
+    return `${m.author ?? sharer ?? "The user"} shared ${m.name} (Files ID ${m.artifactId})${note}.`;
+  });
+  const recipe = `Send a shared file with {file_id: "<Files ID>"}, or download it onto a computer with ${fileContentRequest("<Files ID>")}.`;
+  return [...lines, recipe].join("\n");
 }
 
 export function inboundIssuesNote(issues: readonly string[]): string {
-  return issues.length ? `Files received this turn that did not reach ./${INBOX_DIR}/: ${issues.join("; ")}` : "";
+  return issues.length ? `Files shared this turn that you did not receive: ${issues.join("; ")}` : "";
 }
 
 export const withheldName = (name: string, verdict: SecurityScreenVerdict): string =>
   verdict.unscreened && verdict.reason ? `${name} (${verdict.reason})` : name;
 
-export function inboundIssueList(opts: {
-  tooMany?: readonly string[];
-  unavailable?: readonly string[];
-  blocked?: readonly string[];
-  surfaceNotes?: readonly string[];
-}): string[] {
-  const issues: string[] = [];
-  if (opts.tooMany?.length) {
-    issues.push(
-      `${opts.tooMany.join(", ")} — too many files in one message (only the first ${MAX_INBOUND_FILES} were taken)`,
-    );
-  }
-  if (opts.unavailable?.length) {
-    issues.push(`${opts.unavailable.join(", ")} — no longer available (the upload may have expired)`);
-  }
-  if (opts.blocked?.length) {
-    issues.push(`${opts.blocked.join(", ")} — withheld by the external-data security screen`);
-  }
-  for (const n of opts.surfaceNotes ?? []) if (n.trim()) issues.push(n.trim());
-  return issues;
-}
+const INBOUND_ISSUES = {
+  tooMany: `too many files in one message (only the first ${MAX_INBOUND_FILES} were taken)`,
+  unavailable: "no longer available (the upload may have expired)",
+  unsaved: "could not be saved to Files",
+  blocked: "withheld by the external-data security screen",
+};
 
 export async function materializeInbound(
-  sandbox: Sandbox,
-  handle: SandboxHandle | (() => Promise<SandboxHandle>),
   attachments: IncomingAttachment[],
   transfer: BlobTransferStore,
-  register?: ArtifactRegistration,
-  inboxDir = INBOX_DIR,
+  register: ArtifactRegistration,
   screenText?: (input: {
     content: string;
     name: string;
     mimetype: string;
+    bytes: Buffer;
   }) => Promise<SecurityScreenVerdict | undefined>,
 ): Promise<{
   metas: AttachmentMeta[];
   images: InboundImage[];
-  tooMany: string[];
-  unavailable: string[];
-  blocked: string[];
+  issues: string[];
   unscreened: string[];
-  unstaged?: Set<string>;
   shortened?: Map<string, number>;
 }> {
-  let target: Promise<SandboxHandle | null> | undefined;
-  const computer = () =>
-    (target ??= (typeof handle === "function" ? handle() : Promise.resolve(handle)).catch((e: unknown) => {
-      if (e instanceof NoDefaultSandboxError || e instanceof BotComputerRefusedError) return null;
-      throw e;
-    }));
-  const unstaged = new Set<string>();
   const shortened = new Map<string, number>();
   const metas: AttachmentMeta[] = [];
   const images: InboundImage[] = [];
-  const tooMany: string[] = [];
-  const unavailable: string[] = [];
-  const blocked: string[] = [];
+  const skipped = new Map<string, string[]>(Object.values(INBOUND_ISSUES).map((reason) => [reason, []]));
   const unscreened: string[] = [];
   const usedNames = new Set<string>();
   for (const a of attachments) {
     if (metas.length >= MAX_INBOUND_FILES) {
-      tooMany.push(safeAttachmentName(a.name));
+      skipped.get(INBOUND_ISSUES.tooMany)?.push(safeAttachmentName(a.name));
       continue;
     }
     const blob = await transfer.open(a.blobId);
     if (!blob) {
-      unavailable.push(safeAttachmentName(a.name));
+      skipped.get(INBOUND_ISSUES.unavailable)?.push(safeAttachmentName(a.name));
       continue;
     }
     const bytes = await collectBlob(blob.stream);
@@ -302,52 +251,45 @@ export async function materializeInbound(
     const mimetype = baseMime(a.mimetype || mimeFromName(name));
     const textContent = screenText ? decodeText(bytes, name, mimetype) : null;
     if (screenText && textContent !== null) {
-      const verdict = await screenText({ content: textContent, name, mimetype });
+      const verdict = await screenText({ content: textContent, name, mimetype, bytes });
       if (verdict?.decision === "strict") {
-        blocked.push(withheldName(name, verdict));
+        skipped.get(INBOUND_ISSUES.blocked)?.push(withheldName(name, verdict));
         continue;
       }
       if (!verdict || verdict.unscreened) unscreened.push(name);
     }
-    const box = await computer();
-    if (box) await sandbox.writeFileBytes(box, `${inboxDir}/${name}`, bytes);
-    const registered = register
-      ? await registerArtifact(register, "in", metas.length, name, mimetype, bytes)
-      : undefined;
-    if (!box) {
-      if (!registered) {
-        unavailable.push(name);
-        continue;
-      }
-      unstaged.add(name);
+    const registered = await registerArtifact(register, "in", metas.length, name, mimetype, bytes);
+    if (!registered) {
+      skipped.get(INBOUND_ISSUES.unsaved)?.push(name);
+      continue;
     }
-    metas.push({
+    const meta: AttachmentMeta = {
       name,
       mimetype,
       sizeBytes: bytes.length,
       direction: "in",
       ...(a.author ? { author: a.author } : {}),
       ...(a.sourceId ? { sourceId: a.sourceId } : {}),
-      ...(registered ? { artifactId: registered.id } : {}),
-    });
-    if (VISION_MIME_TYPES.has(mimetype) && bytes.length > 0 && bytes.length <= MAX_VISION_IMAGE_BYTES) {
+      artifactId: registered.id,
+    };
+    metas.push(meta);
+    if (shownToModel(meta)) {
       const imageBytes = await downscaleVisionImage(bytes, mimetype);
       images.push({
         name,
         mimeType: mimetype,
         dataBase64: Buffer.from(imageBytes).toString("base64"),
-        ...(registered ? { artifactId: registered.id } : {}),
+        artifactId: registered.id,
       });
     }
   }
   return {
     metas,
     images,
-    tooMany,
-    unavailable,
-    blocked,
+    issues: [...skipped]
+      .filter(([, names]) => names.length)
+      .map(([reason, names]) => `${names.join(", ")} — ${reason}`),
     unscreened,
-    ...(unstaged.size ? { unstaged } : {}),
     ...(shortened.size ? { shortened } : {}),
   };
 }
@@ -469,7 +411,16 @@ export async function collectNamedOutbound(
       }
       let artifact;
       if (storedId) artifact = { id: storedId, created: false };
-      else if (register) artifact = await registerArtifact(register, "out", i, name, mimetype, bytes!);
+      else if (register) {
+        artifact = await registerArtifact(
+          { ...register, seed: `${register.seed}:${blob.sha256}` },
+          "out",
+          i,
+          name,
+          mimetype,
+          bytes!,
+        );
+      }
       if (artifact?.created) createdArtifactIds.add(artifact.id);
       if (artifact) {
         attachment.artifactId = artifact.id;
@@ -492,11 +443,7 @@ export async function discardOutbound(
 ): Promise<void> {
   await transfer.delete(attachment.blobId).catch(swallowAs("attachments: discard blob delete", undefined));
   if (!register || !attachment.artifactId || !created?.has(attachment.artifactId)) return;
-  await register.store.delete(attachment.artifactId).catch((e) => {
-    try {
-      register.onError?.(e);
-    } catch (err) {
-      swallowAs("attachments: discard onError", undefined)(err);
-    }
-  });
+  await register.store
+    .delete(attachment.artifactId)
+    .catch(register.onError ?? swallowAs("attachments: discard artifact delete", undefined));
 }

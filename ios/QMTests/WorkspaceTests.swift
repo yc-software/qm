@@ -36,14 +36,15 @@ struct WorkspaceTests {
 
   private func session(
     _ id: String, activity: Double, pinned: Bool = false, awaiting: Bool = false,
-    archived: Bool = false, unread: Bool = false, title: String? = nil, color: String? = nil
+    archived: Bool = false, unread: Bool = false, mentions: Int? = nil, title: String? = nil,
+    color: String? = nil
   ) -> String {
     let fields: [String?] = [
       #""id":"\#(id)""#, #""scopeId":"personal:test""#, #""threadRef":"web:test:\#(id)""#,
       #""surface":"web""#, #""canContinue":true"#, #""lastActivityAt":\#(activity)"#,
       #""pinned":\#(pinned)"#, #""awaitingInput":\#(awaiting)"#, #""archived":\#(archived)"#,
-      #""unread":\#(unread)"#, title.map { #""title":"\#($0)""# },
-      color.map { #""color":"\#($0)""# },
+      #""unread":\#(unread)"#, mentions.map { #""mentions":\#($0)"# },
+      title.map { #""title":"\#($0)""# }, color.map { #""color":"\#($0)""# },
     ]
     return "{\(fields.compactMap { $0 }.joined(separator: ","))}"
   }
@@ -62,14 +63,6 @@ struct WorkspaceTests {
   private func unpinned(_ model: AppModel) -> [String] {
     NativeConversationSection.grouped(model.conversations, contexts: [:])
       .filter { $0.id != "pinned" }.flatMap(\.conversations).map(\.id)
-  }
-
-  private func eventually(_ condition: () -> Bool) async throws {
-    for _ in 0..<500 {
-      if condition() { return }
-      try await Task.sleep(for: .milliseconds(10))
-    }
-    throw QMError.message("The expected state was never reached")
   }
 
   @Test func filterRequestsStatusAndIgnoresStaleFirstPage() async throws {
@@ -180,14 +173,16 @@ struct WorkspaceTests {
     let model = workspace.model
     defer { model.signOut() }
     workspace.server.reply(
-      workspace.sessions, page([session("a", activity: 10, unread: true)]))
+      workspace.sessions, page([session("a", activity: 10, unread: true, mentions: 2)]))
     await model.load()
+    #expect(model.conversations.first?.mentions == 2)
     workspace.server.reply(
       workspace.patch("a"), #"{"session":\#(session("a", activity: 10))}"#)
     workspace.server.reply(workspace.sessions, page([session("a", activity: 10)]))
     await model.open(try #require(model.conversations.first))
     #expect(workspace.patches("a") == [["unread": false]])
     #expect(model.conversations.first?.unread == false)
+    #expect(model.conversations.first?.mentions == nil)
     #expect(workspace.listLoads == 1)
 
     await model.open(try #require(model.conversations.first))
@@ -297,6 +292,20 @@ struct WorkspaceTests {
     #expect(posts.map(\.exact) == [workspace.patch(sent.id)])
   }
 
+  @Test func startingAnotherHiddenChatClearsTheLastOne() async throws {
+    let workspace = try workspace()
+    let model = workspace.model
+    defer { model.signOut() }
+    workspace.server.reply(workspace.sessions, page([]))
+    await model.load()
+    let first = try #require(model.newConversation(.hidden))
+    let second = try #require(model.newConversation(.hidden))
+    let cleared = { workspace.server.calls(to: "DELETE /api/ephemeral").map(\.parameters) }
+    try await eventually { cleared().count == 1 }
+    #expect(cleared() == [["threadRef": first.threadRef]])
+    #expect(model.hiddenThread == second.threadRef)
+  }
+
   @Test func onlyWebThreadsTrackUnread() {
     #expect(
       Conversation(id: "chat", scopeId: "personal:test", threadRef: "web:test:chat", surface: "web")
@@ -366,13 +375,11 @@ struct WorkspaceTests {
     #expect(workspace.patches("b") == [["pinned": true], ["pinned": false]])
   }
 
-  @Test func searchAndTheWebFilterAreAnsweredByTheServerAcrossPages() async throws {
+  @Test func theWebFilterIsAnsweredByTheServerAcrossPages() async throws {
     let workspace = try workspace()
     let model = workspace.model
     defer { model.signOut() }
-    let narrowed: [URLQueryItem] = [
-      .init(name: "surface", value: "web"), .init(name: "q", value: "invoice"),
-    ]
+    let narrowed: [URLQueryItem] = [.init(name: "surface", value: "web")]
     workspace.server.reply(
       workspace.sessions, page([session("a", activity: 10)], next: "10.a"))
     workspace.server.reply(
@@ -384,7 +391,7 @@ struct WorkspaceTests {
     await model.load()
     #expect(model.conversations.map(\.id) == ["a"])
 
-    await model.narrow(search: "invoice", webOnly: true)
+    await model.narrow(webOnly: true)
     #expect(model.conversations.map(\.id) == ["old"])
     #expect(!model.narrowing)
     await model.loadMore()
@@ -392,7 +399,7 @@ struct WorkspaceTests {
     await model.load(refreshIdentity: false)
     #expect(model.conversations.map(\.id) == ["old", "older"])
 
-    await model.narrow(search: "", webOnly: false)
+    await model.narrow(webOnly: false)
     #expect(model.conversations.map(\.id) == ["a"])
   }
 
@@ -459,7 +466,7 @@ struct WorkspaceTests {
     workspace.server.reply(
       workspace.sessions([.init(name: "status", value: "archived")]),
       page([session("z", activity: 8, archived: true)]))
-    func rows() -> [String] { model.visibleConversations(search: "", webOnly: false).map(\.id) }
+    func rows() -> [String] { model.visibleConversations(webOnly: false).map(\.id) }
 
     await model.load()
     #expect(rows() == ["x", "a"])
@@ -479,7 +486,7 @@ struct WorkspaceTests {
     #expect(!Conversation(id: "b", scopeId: "personal:test", threadRef: "web:test:b").needsInput)
   }
 
-  @Test func aProjectListsItsOwnConversationsIncludingPinnedOnes() async throws {
+  @Test func aContextListsItsOwnConversationsIncludingPinnedOnes() async throws {
     let workspace = try workspace()
     defer { workspace.model.signOut() }
     let scope = URLQueryItem(name: "scope", value: "personal:test")
@@ -491,18 +498,18 @@ struct WorkspaceTests {
     workspace.server.reply(
       workspace.sessions([scope, .init(name: "before", value: "10.b")]),
       page([session("a", activity: 9)], pinned: [session("p", activity: 1, pinned: true)]))
-    let projects = ProjectsModel(client: workspace.client, user: "test")
-    await projects.loadConversations("personal:test")
-    #expect(projects.error == nil)
-    #expect(projects.conversations["personal:test"]?.map(\.id) == ["b", "p"])
-    #expect(projects.nextCursors["personal:test"] == "10.b")
+    let contexts = ContextsModel(client: workspace.client, user: "test")
+    await contexts.loadConversations("personal:test")
+    #expect(contexts.error == nil)
+    #expect(contexts.conversations["personal:test"]?.map(\.id) == ["b", "p"])
+    #expect(contexts.nextCursors["personal:test"] == "10.b")
 
-    await projects.loadConversations("personal:test", more: true)
+    await contexts.loadConversations("personal:test", more: true)
 
-    #expect(projects.error == nil)
-    #expect(projects.conversations["personal:test"]?.map(\.id) == ["b", "a", "p"])
-    #expect(projects.nextCursors["personal:test"] == nil)
-    #expect(projects.loadingMore == nil)
+    #expect(contexts.error == nil)
+    #expect(contexts.conversations["personal:test"]?.map(\.id) == ["b", "a", "p"])
+    #expect(contexts.nextCursors["personal:test"] == nil)
+    #expect(contexts.loadingMore == nil)
   }
 
   @Test func loadMoreReplacesADraftRowWithTheServerRow() async throws {
@@ -603,9 +610,6 @@ struct WorkspaceTests {
     #expect(ConversationFilter.active.includes(conversation))
     #expect(!ConversationFilter.waiting.includes(conversation))
     conversation.awaitingInput = true
-    #expect(!ConversationFilter.active.includes(conversation))
-    #expect(ConversationFilter.waiting.includes(conversation))
-    conversation.pinned = true
     #expect(ConversationFilter.active.includes(conversation))
     #expect(ConversationFilter.waiting.includes(conversation))
     conversation.archived = true

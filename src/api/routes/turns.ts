@@ -1,12 +1,17 @@
 import { fromJSONSchema, z, ZodObject } from "zod";
-import type { ClientToolDeclaration, SurfaceBriefing, TurnOrigin, TurnRequest } from "../../types.ts";
+import type { ClientToolDeclaration, SurfaceBriefing, TurnRequest } from "../../types.ts";
 import { promptText } from "../../util/text.ts";
 import { samePerson } from "../../directory/person.ts";
+import { LINKED_CHAT_QUEUE_ONLY } from "../linked-web-session.ts";
 import { isTerminal } from "../../runs/run-store.ts";
 import { sendJson } from "../http.ts";
 import { isObj } from "./shared.ts";
-import { isClientSurface } from "../../../plugins/chassis/src/client-surface.ts";
-import { type ApiCtx, type Route } from "./route.ts";
+import {
+  isClientSurface,
+  SURFACE_BRIEFING_STATE_MAX,
+  surfaceClient,
+} from "../../../plugins/chassis/src/client-surface.ts";
+import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 
 function renderSurfaceBriefing(surface: SurfaceBriefing): string {
   return [
@@ -77,12 +82,14 @@ const surfaceBriefingSchema = z.object({
     .min(1)
     .max(200)
     .regex(/^[^\r\n]+$/),
-  state: z.string().max(20_000).optional(),
+  state: z.string().max(SURFACE_BRIEFING_STATE_MAX).optional(),
   instructions: z.string().max(8_000).optional(),
 });
 
-const clientResultSchema = z.object({
-  callId: z.string().min(1).max(256),
+export const CLIENT_RESULT_MAX_BODY_BYTES = 6_000_000;
+
+export const clientResultSchema = z.object({
+  callId: z.string().min(1),
   result: z.object({
     content: z.string(),
     structured: z.unknown().optional(),
@@ -99,56 +106,32 @@ const clientResultSchema = z.object({
   }),
 });
 
-function zodMessage(field: string, error: z.ZodError): string {
+export function zodMessage(field: string, error: z.ZodError): string {
   const issue = error.issues[0]!;
   return `${[field, ...issue.path.map(String)].join(".")}: ${issue.message}`;
 }
 
-function publicOrigin(origin: TurnOrigin | undefined): TurnOrigin | undefined {
-  if (origin?.kind !== "automation") return origin;
-  const { useOwnerKeychain: _internalOnly, ownerFire: _fireOnly, ...safe } = origin;
-  return safe;
-}
-
 function sanitizedTurnRequest(body: TurnRequest): { request: TurnRequest } | { error: string } {
-  if (body.deliveryWebhook !== undefined) {
-    const parsed = z
-      .object({
-        binding: z.uuid(),
-        url: z
-          .url({ protocol: /^https?$/ })
-          .refine((u) => u.startsWith("https:") || ["localhost", "127.0.0.1", "[::1]"].includes(new URL(u).hostname)),
-      })
-      .strict()
-      .safeParse(body.deliveryWebhook);
-    if (
-      !parsed.success ||
-      body.surfaceTools ||
-      body.surface !== "web" ||
-      body.conversation.kind !== "dm" ||
-      body.deliveryCandidates?.length ||
-      body.deliveryTarget !== body.conversation.threadRef
-    )
-      return { error: "invalid delivery webhook" };
-  }
   const {
     surfaceOrigin: _surfaceOrigin,
+    linkedWebContinuation: _linkedWebContinuation,
     spawned: _spawned,
+    continuesRunId: _continuesRunId,
     cronScript: _cronScript,
     infrequentCron: _infrequentCron,
     redeliveryKey: _redeliveryKey,
+    typedOn: _typedOn,
     ...safeBody
   } = body;
   if (typeof safeBody.idempotencyKey === "string" && safeBody.idempotencyKey.startsWith("slack:"))
     return { error: "idempotencyKey must not use the reserved slack: prefix" };
-  const origin = publicOrigin(safeBody.origin);
-  const { clientTools: rawClientTools, surfaceBriefing: rawSurfaceBriefing, ...rest } = safeBody;
+  const { clientTools: rawClientTools, surfaceBriefing: rawSurfaceBriefing, clientSurface, ...rest } = safeBody;
   if (!z.enum(["steer", "queue"]).optional().safeParse(rest.midTurn).success)
     return { error: "midTurn must be steer or queue" };
   if (rest.desktopClientId !== undefined && !z.uuid().safeParse(rest.desktopClientId).success)
     return { error: "desktopClientId must be a UUID" };
-  if (rest.clientSurface !== undefined && !isClientSurface(rest.clientSurface))
-    return { error: "clientSurface must be browser, desktop or ios" };
+  if (clientSurface !== undefined && !isClientSurface(clientSurface))
+    return { error: "clientSurface must be browser, desktop, ios or embedded" };
   let clientTools: ClientToolDeclaration[] | undefined;
   if (rawClientTools !== undefined) {
     const parsed = clientToolsSchema.safeParse(rawClientTools);
@@ -165,15 +148,18 @@ function sanitizedTurnRequest(body: TurnRequest): { request: TurnRequest } | { e
   return {
     request: {
       ...rest,
+      ...surfaceClient(rest.surface, clientSurface),
       ...(rest.gatewayContext ? { gatewayContext: callerGateway } : {}),
       ...(conversationHeader ? { conversationHeader } : {}),
-      ...(origin ? { origin } : {}),
       ...(clientTools?.length ? { clientTools } : {}),
     },
   };
 }
 
-export async function postTurn(ctx: ApiCtx): Promise<void> {
+export async function postTurn(
+  ctx: ApiCtx,
+  trusted: Pick<TurnRequest, "linkedWebContinuation" | "surfaceOrigin" | "typedOn"> = {},
+): Promise<void> {
   const { res, app, url, body } = ctx;
   if (!isTurnRequest(body)) {
     return sendJson(res, 400, { error: "bad_request", message: "expected a TurnRequest" });
@@ -181,7 +167,11 @@ export async function postTurn(ctx: ApiCtx): Promise<void> {
   const wantAsync = url.searchParams.get("async") === "1" || body.async === true;
   const sanitized = sanitizedTurnRequest(body);
   if ("error" in sanitized) return sendJson(res, 400, { error: "bad_request", message: sanitized.error });
-  const result = await app.turn({ ...sanitized.request, async: wantAsync });
+  const result = await app.turn({
+    ...sanitized.request,
+    ...trusted,
+    async: wantAsync,
+  });
   if (result.status === "queued") return sendJson(res, 202, result);
   const status = result.status === "refused" ? 403 : 200;
   return sendJson(res, status, result);
@@ -191,8 +181,12 @@ async function getApproval(ctx: ApiCtx): Promise<void> {
   const { res, app, actor } = ctx;
   const id = ctx.params.id!;
   if (!id || id.includes("/")) return sendJson(res, 404, { error: "not_found" });
-  const record = await app.getApproval(id, actor?.p);
-  return record ? sendJson(res, 200, record) : sendJson(res, 404, { error: "not_found" });
+  const stored = await app.getApproval(id, actor?.p);
+  if (!stored) return sendJson(res, 404, { error: "not_found" });
+  const { batch: _batch, call: _call, ...record } = stored;
+  if (!record.request?.linkedWebContinuation) return sendJson(res, 200, record);
+  const { linkedWebContinuation: _linkedWebContinuation, ...request } = record.request;
+  return sendJson(res, 200, { ...record, request });
 }
 
 async function getPendingApproval(ctx: ApiCtx): Promise<void> {
@@ -220,13 +214,10 @@ export async function postRunSignal(ctx: ApiCtx): Promise<void> {
     return sendJson(res, 400, { error: "bad_request", message: "kind must be abort, steer or client_result" });
   }
   if (kind === "client_result") {
-    const run = await ctx.deps.runs?.get(id);
-    if (run?.request.desktopClientId && (!isObj(body) || body.desktopClientId !== run.request.desktopClientId))
-      return sendJson(res, 403, { error: "wrong_desktop_client" });
     const parsed = clientResultSchema.safeParse(body);
     if (!parsed.success)
       return sendJson(res, 400, { error: "bad_request", message: zodMessage("client_result", parsed.error) });
-    const outcome = await app.signalRun(id, { kind, ...parsed.data }, actor?.p);
+    const outcome = await app.signalRun(tenantOf(ctx), id, { kind, ...parsed.data }, actor?.p);
     if (outcome.accepted) return sendJson(res, 200, outcome);
     if (outcome.reason === "not_found") return sendJson(res, 404, { error: "not_found" });
     return sendJson(res, 409, outcome);
@@ -235,6 +226,7 @@ export async function postRunSignal(ctx: ApiCtx): Promise<void> {
   const queuedRunId = isObj(body) && typeof body.queuedRunId === "string" ? body.queuedRunId : undefined;
   const ts = isObj(body) && typeof body.ts === "string" && body.ts ? body.ts : undefined;
   const tree = kind === "abort" && isObj(body) && body.tree === true;
+  const remark = kind === "steer" && isObj(body) && body.remark === true;
   let request: TurnRequest | undefined;
   if (isObj(body) && body.request !== undefined) {
     if (!isTurnRequest(body.request)) {
@@ -248,6 +240,7 @@ export async function postRunSignal(ctx: ApiCtx): Promise<void> {
     request = sanitized.request;
   }
   const outcome = await app.signalRun(
+    tenantOf(ctx),
     id,
     {
       kind,
@@ -256,11 +249,14 @@ export async function postRunSignal(ctx: ApiCtx): Promise<void> {
       ...(request ? { request } : {}),
       ...(queuedRunId ? { queuedRunId } : {}),
       ...(tree ? { tree } : {}),
+      ...(remark ? { remark } : {}),
     },
     actor?.p,
   );
   if (outcome.accepted) return sendJson(res, 200, outcome);
   if (outcome.reason === "not_found") return sendJson(res, 404, { error: "not_found" });
+  if (outcome.reason === LINKED_CHAT_QUEUE_ONLY.reason)
+    return sendJson(res, 400, { error: outcome.reason, message: outcome.why, ...outcome });
   if (outcome.reason === "text_required")
     return sendJson(res, 400, { error: "bad_request", message: "text required", ...outcome });
   if (outcome.reason === "conversation_mismatch")
@@ -325,8 +321,10 @@ async function ackDelivery(ctx: ApiCtx): Promise<void> {
     isObj(body) && typeof body.slackApiMs === "number" && Number.isFinite(body.slackApiMs) && body.slackApiMs >= 0
       ? body.slackApiMs
       : undefined;
+  const messageTs =
+    isObj(body) && typeof body.messageTs === "string" && body.messageTs.trim() ? body.messageTs : undefined;
+  await app.ackDelivery(id, slackApiMs, messageTs);
   if (recipientThreadRef) await app.recordPrincipalDelivery(id, recipientThreadRef);
-  await app.ackDelivery(id, slackApiMs);
   return sendJson(res, 200, { ok: true });
 }
 
@@ -349,7 +347,13 @@ export const turnRoutes: ReadonlyArray<Route<ApiCtx>> = [
     auth: "source",
     handle: postRunDeliveryState,
   },
-  { method: "POST", path: "/v1/runs/:id/signal", auth: "source", maxBodyBytes: 6_000_000, handle: postRunSignal },
+  {
+    method: "POST",
+    path: "/v1/runs/:id/signal",
+    auth: "source",
+    maxBodyBytes: CLIENT_RESULT_MAX_BODY_BYTES,
+    handle: postRunSignal,
+  },
   {
     method: "PATCH",
     path: "/v1/runs/:id/input",
@@ -366,7 +370,15 @@ export const turnRoutes: ReadonlyArray<Route<ApiCtx>> = [
     auth: "source",
     handle: postRunWithdraw,
   },
-  { method: "GET", path: "/v1/runs/:id", browser: true, actor: "person", auth: "source", handle: getRun },
+  {
+    method: "GET",
+    path: "/v1/runs/:id",
+    browser: true,
+    personalToken: true,
+    actor: "person",
+    auth: "source",
+    handle: getRun,
+  },
   { method: "GET", path: "/v1/runs", browser: true, actor: "person", auth: "source", handle: getActiveRunForThread },
   { method: "GET", path: "/v1/deliveries", auth: "source", handle: listDeliveries },
   { method: "POST", path: "/v1/deliveries/:id/ack", actor: "system", auth: "source", handle: ackDelivery },

@@ -8,7 +8,6 @@ import {
   embeddingModelCatalog,
   defaultModel,
   modelServiceable,
-  ALL_PROVIDERS_AVAILABLE,
   resolveModel,
   HISTORY_BUDGET_DEFAULT_TOKENS,
 } from "../../../model/pi-models.ts";
@@ -32,19 +31,17 @@ import {
 } from "../../../policy/command-policy.ts";
 import { isHostDenied } from "../../../resolution/egress-policy.ts";
 import { discoverScopes } from "./common.ts";
+import { actionApproved } from "../../action-approval.ts";
 import { scopeActivity } from "./scope-activity.ts";
+import { reportFailure, swallowAs } from "../../../util/errors.ts";
 
 export async function putScopeConfig(ctx: ApiCtx): Promise<void> {
   const { res, deps, params, body } = ctx;
-  if (!deps.config) return sendJson(res, 404, { error: "not_found" });
   const targetScope = params.scope!;
   const resource = params.resource!;
 
   const actor = await authorizeAdmin(ctx, targetScope);
   if (!actor) return;
-  const withScopeMutationLock = async <T>(fn: () => Promise<T>): Promise<T> =>
-    deps.advisoryLock ? deps.advisoryLock.withLock(`admin-governance:${targetScope}`, fn) : fn();
-
   if (resource === "command-policy-simulate") {
     const command = (body as { command?: unknown }).command;
     if (typeof command !== "string" || !command.trim())
@@ -86,15 +83,24 @@ export async function putScopeConfig(ctx: ApiCtx): Promise<void> {
 
   const desc = ADMIN_RESOURCE_BY_ID.get(resource);
   if (!desc) return sendJson(res, 404, { error: "not_found", message: `unknown admin resource: ${resource}` });
-  if (desc.refreshesModels) await deps.refreshModels?.();
-  return withScopeMutationLock(async () => {
+  if (desc.authz === "org-admin" && actor.role !== "org_admin")
+    return sendJson(res, 403, { error: "forbidden", message: "org admin access required" });
+  const said = ctx.capability
+    ? await desc.signOffSummary?.(ctx).catch(swallowAs(`admin: ${resource} sign-off summary`, undefined))
+    : undefined;
+  if (!(await actionApproved(ctx, { summary: said ?? `Change ${resource} for ${targetScope}` }))) return;
+  if (desc.refreshesModels) await deps.refreshModels();
+  const lockScope = resource === "teams" ? orgScope(deps) : targetScope;
+  return deps.advisoryLock.withLock(`admin-governance:${lockScope}`, async () => {
     try {
       const result = await desc.apply(ctx, actor, targetScope);
       if ("error" in result) {
         return sendJson(res, result.status ?? 400, { error: result.code ?? "bad_request", message: result.error });
       }
     } catch (err) {
-      await deps.config!.refreshScope(targetScope);
+      await deps.config
+        .refreshScope(targetScope)
+        .catch((error) => reportFailure("admin scope refresh after failed write", error));
       throw err;
     }
     audit(ctx, { principalId: actor.id, action: `${resource}.update`, resource, scopeLabel: targetScope });
@@ -107,20 +113,22 @@ export async function getAdminResources(ctx: ApiCtx): Promise<void> {
   const scope = orgScope(deps);
   const actor = await authorizeAdmin(ctx, scope);
   if (!actor) return;
-  await deps.refreshModels?.();
+  await deps.refreshModels();
   audit(ctx, { principalId: actor.id, action: "resources.read", resource: "resources", scopeLabel: scope });
   return sendJson(res, 200, { resources: adminResourceManifest() });
 }
 
 export async function adminPermissions(deps: ApiCtx["deps"], tenant: Tenant, actor: Principal) {
-  if (!deps.admin || !(await activePrincipal(deps, actor.id))) return null;
+  if (!(await activePrincipal(deps, actor.id))) return null;
   const status = await deps.admin.adminStatusOf(tenant, actor);
-  return { ...status, permissions: status.isAdmin ? ["admin"] : [] };
+  let permissions: string[] = [];
+  if (status.role === "org_admin") permissions = ["admin"];
+  else if (status.role === "owner") permissions = status.developer ? ["owner", "developer"] : ["owner"];
+  return { ...status, permissions };
 }
 
 export async function whoami(ctx: ApiCtx): Promise<void> {
   const { res, deps } = ctx;
-  if (!deps.admin) return sendJson(res, 404, { error: "not_found" });
   const actor = adminActorFrom(ctx);
   const status = actor ? await adminPermissions(deps, tenantOf(ctx), actor) : null;
   if (!actor || !status) return sendJson(res, 200, { isAdmin: false, permissions: [] });
@@ -139,11 +147,16 @@ export async function listAdminScopes(ctx: ApiCtx): Promise<void> {
   const actor = await authorizeAdmin(ctx, scope);
   if (!actor) return;
   audit(ctx, { principalId: actor.id, action: "scopes.read", resource: "scopes", scopeLabel: scope });
-  const [crons, publishedApps, skills, environmentRows] = await Promise.all([
+  const view = ctx.url.searchParams.get("view");
+  if (view === "picker") return pickScopes(ctx);
+  const flagTargets = view === "flag-targets";
+  const [sessionScopes, crons, publishedApps, skills, environmentRows, environmentScopes] = await Promise.all([
+    deps.sessions.distinctScopes(),
     app.listCrons(),
     app.listApps(),
     app.listSkills(),
-    app.listEnvironments(),
+    flagTargets ? [] : app.listEnvironments(),
+    flagTargets ? deps.environments?.targetScopes(tenantOf(ctx)) : undefined,
   ]);
   const environments = environmentRows.map(({ environment, attachments }) => ({
     id: environment.id,
@@ -151,20 +164,25 @@ export async function listAdminScopes(ctx: ApiCtx): Promise<void> {
     ownerActorId: environment.ownerActorId,
     attachedScopes: attachments.map((attachment) => attachment.scopeId).sort(),
   }));
-  const environmentById = new Map(environments.map((environment) => [environment.id, environment]));
-  const attachmentByScope = new Map(
-    environments.flatMap((environment) =>
-      environment.attachedScopes.map((attachedScope) => [attachedScope, environment] as const),
-    ),
-  );
   const owners = [
     ...crons.map((c) => c.ownerScopeId),
     ...publishedApps.map((d) => d.ownerScopeId),
     ...skills.map((s) => s.scopeId),
     ...environments.map((environment) => environment.id),
     ...environments.flatMap((environment) => environment.attachedScopes),
+    ...(environmentScopes ?? []),
   ];
-  const labels = await discoverScopes(app, deps, tenantOf(ctx), owners);
+  const labels = await discoverScopes(app, deps, tenantOf(ctx), owners, { flagTargets, sessionScopes });
+  if (flagTargets)
+    return sendJson(res, 200, {
+      scopes: [...labels].map(([scopeId, label]) => ({ scopeId, label: label || scopeId })),
+    });
+  const environmentById = new Map(environments.map((environment) => [environment.id, environment]));
+  const attachmentByScope = new Map(
+    environments.flatMap((environment) =>
+      environment.attachedScopes.map((attachedScope) => [attachedScope, environment] as const),
+    ),
+  );
   const activity = scopeActivity(deps.sessions);
   const countBy = (ids: string[]): Map<string, number> => {
     const m = new Map<string, number>();
@@ -206,6 +224,34 @@ export async function listAdminScopes(ctx: ApiCtx): Promise<void> {
     scopes,
     environments,
     ...(activity ? { activityAsOf: activity.asOf } : {}),
+  });
+}
+
+const PICKER_MATCHES = 25;
+
+async function pickScopes(ctx: ApiCtx): Promise<void> {
+  const { res, app, deps, url } = ctx;
+  const ids = url.searchParams.getAll("scope");
+  const labels = await discoverScopes(app, deps, tenantOf(ctx), ids);
+  const known = Object.fromEntries(ids.flatMap((id) => (labels.get(id) ? [[id, labels.get(id)!]] : [])));
+  const query = url.searchParams.get("q");
+  if (query === null) return sendJson(res, 200, { labels: known });
+  const needle = query.trim().toLowerCase();
+  const activity = scopeActivity(deps.sessions)?.byScope;
+  const runsOnly = (id: string) => parseScopeId(id).kind === "group" && activity?.get(id)?.conversations === 0;
+  const lastActivity = (id: string) => activity?.get(id)?.lastActivity ?? 0;
+  const found = [...labels]
+    .filter(
+      ([id, label]) =>
+        parseScopeId(id).kind !== "org" &&
+        !runsOnly(id) &&
+        (id.toLowerCase().includes(needle) || label.toLowerCase().includes(needle)),
+    )
+    .sort(([a], [b]) => lastActivity(b) - lastActivity(a) || a.localeCompare(b));
+  return sendJson(res, 200, {
+    labels: known,
+    matches: found.slice(0, PICKER_MATCHES).map(([scopeId, label]) => ({ scopeId, label })),
+    more: found.length > PICKER_MATCHES,
   });
 }
 
@@ -275,8 +321,8 @@ type SettingsView = keyof typeof SETTINGS_RESOURCES;
 
 async function scopeServiceCredentials(deps: ApiCtx["deps"], tenant: Tenant, targetScope: string) {
   const [credentials, grants] = await Promise.all([
-    deps.serviceCreds?.listServiceCredentials(targetScope) ?? [],
-    deps.acl?.find(tenant, { ownerScopeId: targetScope, kind: "service-cred" }) ?? [],
+    deps.serviceCreds.listServiceCredentials(targetScope),
+    deps.acl.find(tenant, { ownerScopeId: targetScope, kind: "service-cred" }) ?? [],
   ]);
   const grantees = new Map<string, string[]>();
   for (const grant of grants) {
@@ -294,8 +340,7 @@ export async function getCredentialUsageSummary(ctx: ApiCtx): Promise<void> {
   const targetScope = ctx.params.scope!;
   if (!targetScope || targetScope.includes("/")) return sendJson(ctx.res, 404, { error: "not_found" });
   if (!(await authorizeAdmin(ctx, targetScope))) return;
-  const credentials = (await ctx.deps.serviceCreds?.listServiceCredentials(targetScope)) ?? [];
-  if (!ctx.deps.credentialUsage) return sendJson(ctx.res, 503, { error: "usage_unavailable" });
+  const credentials = await ctx.deps.serviceCreds.listServiceCredentials(targetScope);
   const summaries = await ctx.deps.credentialUsage.summary(
     tenantOf(ctx),
     credentials.map((credential) => credential.slug),
@@ -304,16 +349,14 @@ export async function getCredentialUsageSummary(ctx: ApiCtx): Promise<void> {
 }
 
 async function scopeEgress(deps: ApiCtx["deps"], targetScope: string) {
-  const scopeProfile = (await deps.sandbox?.profileFor?.(targetScope)) ?? deps.sandbox?.profile;
-  const declaredEgress =
-    scopeProfile?.egressEnforcement ?? deps.egressDeclaredEnforcement ?? deps.egressEnforcement ?? "none";
-  const controlPlaneConfigured = deps.egressControlPlaneConfigured ?? deps.egressEnforcement === declaredEgress;
-  const effectiveEgressFidelity = controlPlaneConfigured ? declaredEgress : "none";
+  const scopeProfile = (await deps.sandbox.profileFor?.(targetScope)) ?? deps.sandbox.profile;
+  const declaredEgress = scopeProfile?.egressEnforcement ?? deps.egressDeclaredEnforcement;
+  const effectiveEgressFidelity = deps.egressControlPlaneConfigured ? declaredEgress : "none";
   let egressReason = "ready";
   if (declaredEgress !== "domain") egressReason = "backend_unsupported";
   else if (effectiveEgressFidelity !== "domain") egressReason = "control_plane_unconfigured";
-  const orgEgress = deps.config!.getEgress(orgScope(deps));
-  const targetEgress = deps.config!.getEgress(targetScope);
+  const orgEgress = deps.config.getEgress(orgScope(deps));
+  const targetEgress = deps.config.getEgress(targetScope);
   const effectiveEgressPolicy = {
     deniedHosts: [...new Set([...(orgEgress?.deniedHosts ?? []), ...(targetEgress?.deniedHosts ?? [])])],
     allowedHosts: [] as string[],
@@ -323,10 +366,9 @@ async function scopeEgress(deps: ApiCtx["deps"], targetScope: string) {
   ].filter((host) => !isHostDenied(host, effectiveEgressPolicy.deniedHosts));
   return {
     egressEnforcement: {
-      backend: scopeProfile?.backend ?? deps.sandboxBackend ?? "unknown",
+      backend: scopeProfile?.backend ?? deps.sandboxBackend,
       declaredFidelity: declaredEgress,
       effectiveFidelity: effectiveEgressFidelity,
-      fidelity: effectiveEgressFidelity,
       active: effectiveEgressFidelity === "domain",
       reason: egressReason,
     },
@@ -335,17 +377,11 @@ async function scopeEgress(deps: ApiCtx["deps"], targetScope: string) {
 }
 
 async function scopeModelOptions(deps: ApiCtx["deps"], values: Record<string, unknown>, nonblocking: boolean) {
-  const configuredKeys = deps.providerKeys ?? ALL_PROVIDERS_AVAILABLE;
-  const managedKeys = deps.modelCredentials ? await deps.modelCredentials.availability() : configuredKeys;
-  const cached =
-    deps.modelCredentials && managedKeys.openrouter && nonblocking
-      ? cachedModelCatalog(deps.modelCredentialFetch)
-      : undefined;
+  const managedKeys = await deps.modelCredentials.availability();
+  const cached = managedKeys.openrouter && nonblocking ? cachedModelCatalog(deps.modelCredentialFetch) : undefined;
   const catalog =
     cached?.models ??
-    (deps.modelCredentials && managedKeys.openrouter
-      ? await selectableModelCatalog(deps.modelCredentialFetch)
-      : builtInModelCatalog());
+    (managedKeys.openrouter ? await selectableModelCatalog(deps.modelCredentialFetch) : builtInModelCatalog());
   const runtime = values.runtime as { modelId?: unknown } | null | undefined;
   let currentId = defaultModel(deps.baseModelDefault);
   if (typeof values.baseModel === "string") currentId = values.baseModel;
@@ -395,31 +431,20 @@ async function scopeModelOptions(deps: ApiCtx["deps"], values: Record<string, un
 
 export async function getScopeConfig(ctx: ApiCtx): Promise<void> {
   const { res, deps, params, url } = ctx;
-  if (!deps.config) return sendJson(res, 404, { error: "not_found" });
   const targetScope = params.scope!;
   if (!targetScope || targetScope.includes("/")) return sendJson(res, 404, { error: "not_found" });
   const requestedView = url.searchParams.get("view");
   if (requestedView !== null && !Object.hasOwn(SETTINGS_RESOURCES, requestedView))
     return sendJson(res, 400, { error: "bad_request", message: "Unknown settings view" });
-  const started = performance.now();
-  const timings: Record<string, number> = {};
-  const read = async <T>(name: string, load: () => T | Promise<T>): Promise<T> => {
-    const start = performance.now();
-    try {
-      return await load();
-    } finally {
-      timings[name] = performance.now() - start;
-    }
-  };
-  const actor = await read("authorize", () => authorizeAdmin(ctx, targetScope));
+  const actor = await authorizeAdmin(ctx, targetScope);
   if (!actor) return;
   const view = requestedView as SettingsView | null;
   const includes = (...views: SettingsView[]) => view === null || views.includes(view);
   const needsModels = includes("models", "governance", "onboarding");
   const needsConfig = view !== "credentials" && view !== "connectors";
   await Promise.all([
-    needsConfig ? read("config", () => deps.config!.refreshScope(targetScope)) : undefined,
-    needsModels ? read("modelRegistry", () => deps.refreshModels?.()) : undefined,
+    needsConfig ? deps.config.refreshScope(targetScope) : undefined,
+    needsModels ? deps.refreshModels() : undefined,
   ]);
   audit(ctx, { principalId: actor.id, action: "config.read", resource: "config", scopeLabel: targetScope });
   const selectedKeys: readonly string[] | undefined = view === null ? undefined : SETTINGS_RESOURCES[view];
@@ -435,42 +460,18 @@ export async function getScopeConfig(ctx: ApiCtx): Promise<void> {
     sharingPostureOverride,
     egress,
   ] = await Promise.all([
-    Promise.all(
-      resources.map(
-        async (r) => [r.readKey!, await read(r.readKey!, () => r.get!(deps, targetScope, tenantOf(ctx)))] as const,
-      ),
-    ),
-    view === "connectors" ? {} : read("environment", () => scopeEnvironmentMetadata(deps, targetScope)),
-    includes("credentials")
-      ? read("credentials", () => scopeServiceCredentials(deps, tenantOf(ctx), targetScope))
-      : undefined,
-    includes("credentials") && parseScopeId(targetScope).kind === "org"
-      ? read("people", () => deps.directory?.list())
-      : undefined,
-    includes("credentials") && parseScopeId(targetScope).kind === "org"
-      ? read("channels", () => deps.directory?.listChannels?.())
-      : undefined,
+    Promise.all(resources.map(async (r) => [r.readKey!, await r.get!(deps, targetScope, tenantOf(ctx))] as const)),
+    view === "connectors" ? {} : scopeEnvironmentMetadata(deps, targetScope),
+    includes("credentials") ? scopeServiceCredentials(deps, tenantOf(ctx), targetScope) : undefined,
+    includes("credentials") && parseScopeId(targetScope).kind === "org" ? deps.directory.list() : undefined,
+    includes("credentials") && parseScopeId(targetScope).kind === "org" ? deps.directory.listChannels?.() : undefined,
     includes("governance") ? deps.config.getSharingPostureOwnDurable(targetScope) : undefined,
     includes("governance") ? scopeEgress(deps, targetScope) : undefined,
   ]);
   const values = Object.fromEntries(entries);
   const modelOptions = needsModels
-    ? await read("modelOptions", () =>
-        scopeModelOptions(deps, values, view !== null && url.searchParams.get("catalog") !== "refresh"),
-      )
+    ? await scopeModelOptions(deps, values, view !== null && url.searchParams.get("catalog") !== "refresh")
     : undefined;
-  res.setHeader(
-    "server-timing",
-    Object.entries(timings)
-      .map(([name, duration]) => `${name};dur=${duration.toFixed(1)}`)
-      .join(", "),
-  );
-  const elapsed = performance.now() - started;
-  if (view && url.searchParams.get("catalog") !== "refresh" && elapsed > 500)
-    console.warn(
-      "[admin-settings] load budget exceeded",
-      JSON.stringify({ view, durationMs: Math.round(elapsed), timings }),
-    );
   return sendJson(res, 200, {
     scopeId: targetScope,
     ...environmentMetadata,
@@ -495,8 +496,10 @@ export async function retention(ctx: ApiCtx): Promise<void> {
   const actor = await authorizeAdmin(ctx, scope);
   if (!actor) return;
   audit(ctx, { principalId: actor.id, action: "retention.read", resource: "retention", scopeLabel: scope });
-  const sessionCount = (await deps.sessions?.countSessions()) ?? 0;
-  const activity = (await deps.admin?.users.activity()) ?? [];
-  const report = computeRetention({ sessionCount, activity, nowMs: Date.now() });
+  const [sessionCount, activity] = await Promise.all([
+    deps.sessions.countSessions(),
+    deps.admin.users.activity(tenantOf(ctx)),
+  ]);
+  const report = computeRetention({ sessionCount: sessionCount ?? 0, activity: activity ?? [], nowMs: Date.now() });
   return sendJson(res, 200, { scopeId: scope, ...report });
 }

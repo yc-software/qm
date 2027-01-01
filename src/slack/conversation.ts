@@ -1,9 +1,10 @@
 import { resolveMentions } from "./mrkdwn.ts";
+import type { ConversationKind, ConversationTurn, OverheardMessage } from "../types.ts";
 export { resolveMentions } from "./mrkdwn.ts";
 import { encodeTs } from "./reactions.ts";
 import { summarizeReactions, type ReactionTally } from "../surfaces/reactions.ts";
 import {
-  buildContextWindow as buildSurfaceContextWindow,
+  buildContextWindow,
   clipText,
   compareTs as compareSlackTimestamps,
   detectInputs,
@@ -12,12 +13,12 @@ import {
 } from "../surfaces/context-window.ts";
 export { MAX_RECENT_MESSAGES } from "../surfaces/context-window.ts";
 
-export function buildContextWindow(
+export function buildSlackContextWindow(
   scanned: readonly RecentMessage[],
   opts: { count: number; match?: string; scanHasMore?: boolean; nameById?: ReadonlyMap<string, string> },
-): ReturnType<typeof buildSurfaceContextWindow> {
+): ReturnType<typeof buildContextWindow> {
   const { nameById, ...rest } = opts;
-  return buildSurfaceContextWindow(scanned, {
+  return buildContextWindow(scanned, {
     ...rest,
     renderText: (text) => resolveMentions(text, nameById),
     clipChars: MAX_CONTEXT_MESSAGE_CHARS,
@@ -29,6 +30,7 @@ export interface RecentMessage {
   name: string;
   text: string;
   authorId?: string;
+  principalId?: string;
   isTrigger?: boolean;
   isBot?: boolean;
   isSelf?: boolean;
@@ -81,25 +83,13 @@ function arrangeForDisplay(messages: readonly RecentMessage[]): Array<{ message:
 
 export interface ConversationView {
   contextNote?: string;
-  channel: { kind: "dm" | "channel" | "group"; isPrivate?: boolean };
+  channel: { kind: ConversationKind; isPrivate?: boolean };
   messages: readonly RecentMessage[];
   here: { kind: "thread"; youOpenedIt: boolean; openerText?: string } | { kind: "top-level" };
   nameById?: ReadonlyMap<string, string>;
 }
 
-export interface ConversationTurn {
-  role: "user" | "bot" | "assistant";
-  name?: string;
-  text: string;
-}
-
-export interface OverheardMessage {
-  ts: string;
-  role: "user" | "bot" | "self";
-  name?: string;
-  text: string;
-  files?: string[];
-}
+export type { ConversationTurn, OverheardMessage } from "../types.ts";
 
 export interface RenderedConversation {
   header: string;
@@ -136,7 +126,7 @@ export function renderConversationView(view: ConversationView): RenderedConversa
   const display = arrangeForDisplay(msgs).filter(({ message: m }) => !m.isTrigger);
   const rawTurns: ConversationTurn[] = display.map(({ message: m, isReply }) => {
     const text = messageTurnText(m, isReply, view.nameById);
-    if (m.isSelf) return { role: "assistant", text };
+    if (m.isSelf) return { role: "assistant", ...(m.name ? { name: m.name } : {}), text };
     return { role: m.isBot ? "bot" : "user", name: m.name || "someone", text };
   });
   const priorTurns = mergeConsecutiveTurns(rawTurns);
@@ -150,7 +140,8 @@ export function renderConversationView(view: ConversationView): RenderedConversa
       return {
         ts: m.ts,
         role,
-        ...(m.isSelf ? {} : { name: m.name || "someone" }),
+        ...(m.name || !m.isSelf ? { name: m.name || "someone" } : {}),
+        ...(m.principalId && !m.isSelf ? { speakerId: m.principalId } : {}),
         text,
         ...(m.files?.length ? { files: m.files } : {}),
       };
@@ -181,12 +172,8 @@ export function mergeConsecutiveTurns(turns: readonly ConversationTurn[]): Conve
     t.role !== "assistant" && t.name ? `${t.name}: ${t.text}` : t.text;
   for (const t of turns) {
     const prev = out[out.length - 1];
-    if (!prev || prev.role !== t.role) {
-      out.push(
-        t.role !== "assistant" && t.name
-          ? { role: t.role, name: t.name, text: t.text }
-          : { role: t.role, text: t.text },
-      );
+    if (!prev || prev.role !== t.role || (t.role === "assistant" && prev.name !== t.name)) {
+      out.push({ role: t.role, ...(t.name ? { name: t.name } : {}), text: t.text });
       continue;
     }
     if (prev.role !== "assistant" && prev.name !== undefined) {

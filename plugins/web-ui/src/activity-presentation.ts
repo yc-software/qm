@@ -97,16 +97,15 @@ export function activityLabel(row: ToolRowModel, status: WorkBlock["status"]): s
     result.code !== 0
       ? ` · exit ${result.code}`
       : "";
-  const purpose = typeof call.purpose === "string" ? call.purpose.trim() : "";
-  if (purpose) {
-    if (state === "failed") return `${purpose} · Failed`;
-    if (state === "attempted") return `${purpose} · Unconfirmed`;
-    return purpose + exit;
+  let label = typeof call.purpose === "string" ? call.purpose.trim() : "";
+  if (!label) {
+    if (category === "other") return null;
+    const verbs = { read: "Reading", search: "Searching for", execute: "Running" };
+    label =
+      state === "ok" && (category === "read" || category === "execute") && target
+        ? target
+        : `${verbs[category]} ${target || (category === "execute" ? "command" : "file")}`;
   }
-  if (category === "other") return null;
-  const verbs = { read: "Reading", search: "Searching for", execute: "Running" };
-  if (state === "ok" && (category === "read" || category === "execute") && target) return target + exit;
-  const label = `${verbs[category]} ${target || (category === "execute" ? "command" : "file")}`;
   if (state === "failed") return `${label} · Failed`;
   if (state === "attempted") return `${label} · Unconfirmed`;
   return label + exit;
@@ -125,7 +124,6 @@ export function activityGroupSummary(
   let approvals = 0;
   let attempted = 0;
   for (const item of items) {
-    if (item.kind === "approval") approvals++;
     if (item.kind !== "tool") continue;
     const state = toolRowKind(item.row, status);
     if (state === "failed") failed++;

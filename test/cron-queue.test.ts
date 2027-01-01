@@ -4,16 +4,17 @@ import { createScheduler, type Scheduler } from "../src/cron/scheduler.ts";
 import { createPgBossCronQueue, installCronQueue, type CronFireJob, type CronJobQueue } from "../src/cron/job-queue.ts";
 import { createCronStore, type CronStore } from "../src/cron/cron-store.ts";
 import { type CronFireStore, createPostgresCronFireStore } from "../src/cron/fire-store.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore, type IdempotencyRecord } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { createPostgresMapFactory } from "../src/persistence/durable-map.ts";
 import { scopeId, type TurnRequest, type TurnResult } from "../src/types.ts";
 import type { Cron } from "../src/triggers/types.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
-import { testDatabaseUrl, testMap } from "./support/test-database.ts";
+import { testDatabaseUrl, testMap, createTestMapTables } from "./support/test-database.ts";
 import { TEST_TENANT } from "./support/test-tenant.ts";
 import { withTenant } from "../src/tenants/context.ts";
+import { settle } from "./support/settle.ts";
 
 const URL = process.env.DATABASE_URL;
 const skip = URL ? false : "set DATABASE_URL (a Postgres) to run the cron queue tests";
@@ -24,19 +25,9 @@ const IDEM_TABLE = "cron_queue_test_idempotency";
 
 before(async () => {
   if (!URL) return;
-  const pg = (await import("pg")).default;
-  const p = new pg.Pool({ connectionString: URL });
-  await p.query("DROP TABLE IF EXISTS qm_schema_migrations CASCADE");
-  await p.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
-  await p.query(`DROP TABLE IF EXISTS ${CRONS_TABLE}, ${IDEM_TABLE}`);
-  await p.end();
+  await createTestMapTables(URL, { [CRONS_TABLE]: [], [IDEM_TABLE]: [] });
   await installCronQueue(URL, SCHEMA);
 });
-
-async function until(cond: () => boolean, ms: number): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!cond() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
-}
 
 function recording(queue: CronJobQueue, enqueued: CronFireJob[]): CronJobQueue {
   return {
@@ -66,7 +57,7 @@ function instance(
   const scheduler = createScheduler({
     ...singleProcessDeps(),
     crons,
-    deliveries: createDeliveryStore(),
+    deliveries: createMemoryDeliveryStore(),
     idempotency: createIdempotencyStore(maps.map<IdempotencyRecord>(IDEM_TABLE)),
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     run,
@@ -94,7 +85,7 @@ test(
         ownerScopeId: scopeId("personal", "U1"),
       });
       withTenant(TEST_TENANT, () => a.scheduler.notifyChanged(cron.id));
-      await until(() => calls.length >= 1, 30_000);
+      await settle(() => calls.length >= 1, 30_000);
       assert.equal(calls.length, 1, "the due slot starts exactly one turn");
       await new Promise((r) => setTimeout(r, 16_000));
       assert.equal(calls.length, 1, "no sibling or reconcile re-run while (or after) the slow turn runs");
@@ -128,7 +119,7 @@ test(
       });
       withTenant(TEST_TENANT, () => a.scheduler.notifyChanged(cron.id));
       const fires = () => calls.filter((c) => c.idempotencyKey?.startsWith(`cron:${cron.id}:`)).length;
-      await until(() => fires() >= 3, 45_000);
+      await settle(() => fires() >= 3, 45_000);
       assert.ok(fires() >= 3, "a recurring cron chains fire jobs across instances");
       const keys = calls.map((c) => c.idempotencyKey);
       assert.equal(new Set(keys).size, keys.length, "no slot fires twice");
@@ -165,7 +156,7 @@ test(
     b.scheduler.start(1000);
     try {
       const fired = () => calls.filter((c) => c.idempotencyKey?.startsWith(`cron:${cron.id}:`)).length;
-      await until(() => fired() >= 1, 30_000);
+      await settle(() => fired() >= 1, 30_000);
       await new Promise((r) => setTimeout(r, 3_000));
       assert.equal(fired(), 1, "the orphaned slot fires exactly once across both instances");
       assert.equal((await a.crons.listFires(cron.id)).total, 1);
@@ -193,7 +184,7 @@ test(
     });
     a.scheduler.start(1000);
     try {
-      await until(() => calls.some((c) => c.idempotencyKey?.startsWith(`cron:${overdue.id}:`)), 30_000);
+      await settle(() => calls.some((c) => c.idempotencyKey?.startsWith(`cron:${overdue.id}:`)), 30_000);
       assert.ok(
         enqueued.some((job) => job.cronId === overdue.id),
         "the overdue slot is enqueued",

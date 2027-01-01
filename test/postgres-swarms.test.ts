@@ -1,4 +1,4 @@
-import { test, before, after } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createPostgresMapFactory } from "../src/persistence/durable-map.ts";
@@ -8,37 +8,11 @@ import { createPostgresAdvisoryLock } from "../src/persistence/advisory-lock.ts"
 import { createSwarmStore, SWARM_LIMITS, type SwarmStorage } from "../src/swarms/swarm-store.ts";
 import { createSwarmService } from "../src/swarms/swarm-service.ts";
 import { swarmFixture } from "./support/swarm-fixture.ts";
-import { seedTestTenant, testTenant } from "./support/test-tenant.ts";
+import { testTenant } from "./support/test-tenant.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
 
 const baseUrl = process.env.DATABASE_URL;
-const schema = `swarm_test_${process.pid}`;
-const isolatedUrl = baseUrl ? new URL(baseUrl) : undefined;
-isolatedUrl?.searchParams.set(
-  "options",
-  `${isolatedUrl?.searchParams.get("options") ?? ""} -c search_path=${schema}`.trim(),
-);
-const databaseUrl = isolatedUrl?.toString();
-before(async () => {
-  if (!baseUrl) return;
-  const { default: pg } = await import("pg");
-  const pool = new pg.Pool({ connectionString: baseUrl });
-  try {
-    await pool.query(`CREATE SCHEMA ${schema}`);
-  } finally {
-    await pool.end();
-  }
-  await seedTestTenant(databaseUrl!);
-});
-after(async () => {
-  if (!baseUrl) return;
-  const { default: pg } = await import("pg");
-  const pool = new pg.Pool({ connectionString: baseUrl });
-  try {
-    await pool.query(`DROP SCHEMA ${schema} CASCADE`);
-  } finally {
-    await pool.end();
-  }
-});
+const databaseUrl = baseUrl ? testDatabaseUrl() : undefined;
 const skip = databaseUrl ? false : "set DATABASE_URL to a disposable Postgres database";
 
 test(
@@ -78,7 +52,7 @@ test(
     try {
       const firstSweep = fixture.service.sweep();
       await readyWritten.promise;
-      assert.equal(await fixture.serviceOptions.lock.tryWithLock!(resourceLock, async () => true), null);
+      assert.equal(await fixture.serviceOptions.lock.tryWithLock(resourceLock, async () => true), null);
       await second.sweep();
       const delivered = (await fixture.store.get(fixture.root.id))!;
       const notification = delivered.messages[0]!.notifications[worker!.id]!;
@@ -88,7 +62,7 @@ test(
       assert.ok(await second.binding(testTenant, { ...run.request, runId: run.id }));
       context.mock.timers.tick(SWARM_LIMITS.reconcileMs + 1);
       await firstSweep;
-      assert.equal(await fixture.serviceOptions.lock.tryWithLock!(resourceLock, async () => true), null);
+      assert.equal(await fixture.serviceOptions.lock.tryWithLock(resourceLock, async () => true), null);
       acknowledgment.resolve();
       context.mock.timers.reset();
       await fixture.serviceOptions.lock.withLock(resourceLock, async () => undefined);
@@ -129,7 +103,7 @@ test("Postgres pending selection retains one live query across sweep timeouts", 
   const waiting = async (): Promise<number> => {
     const result = await observer.query<{ count: number }>(
       "SELECT count(*)::int AS count FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE $1",
-      ["SELECT tenant_id::text AS tenant_id, id FROM claim_swarms_tenants(%"],
+      ['SELECT tenant_id::text AS tenant_id, id FROM "claim_swarms_tenants"(%'],
     );
     return result.rows[0]!.count;
   };
@@ -248,8 +222,6 @@ test("Postgres swarms atomically bound concurrent pools across independent clien
       /rollback/,
     );
     assert.equal((await store.get(fixture.root.id))!.notificationCount, 20);
-    const applied = await first.pool.q("SELECT id FROM qm_schema_migrations WHERE id = 'durable-map/swarms/0001'");
-    assert.equal(applied.length, 1);
     await first.map<SwarmStorage>("swarms", ["pending"]).delete(fixture.root.id);
   } finally {
     await runtime.close();

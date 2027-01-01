@@ -1,5 +1,5 @@
-import { assert, isLiveStatusText, type Scenario } from "./harness.ts";
-import { sleep } from "./slack.ts";
+import { assert, type Scenario } from "./harness.ts";
+import { sleep } from "../../src/util/async.ts";
 
 async function assertSilence(
   ctx: import("./harness.ts").Ctx,
@@ -11,9 +11,7 @@ async function assertSilence(
 ): Promise<void> {
   await sleep(windowMs);
   const msgs = await ctx.env.qa.replies(channelId, rootTs);
-  const intrusions = msgs.filter(
-    (m) => m.user === ctx.env.botUserId && Number(m.ts) > Number(afterTs) && !isLiveStatusText(m.text ?? ""),
-  );
+  const intrusions = msgs.filter((m) => m.user === ctx.env.botUserId && Number(m.ts) > Number(afterTs));
   assert.equal(
     intrusions.length,
     0,
@@ -194,7 +192,7 @@ export const multiUserScenarios: Scenario[] = [
       const marker = ctx.marker();
       const root = await ch
         .as(carol)
-        .mention(`only I need this: summarize in one word why tests matter. include ${marker}.`);
+        .mention(`quick question: summarize in one word why tests matter. include ${marker}.`);
       const reply = await ch.waitForBotReply(root, { match: new RegExp(marker) });
       await ctx.judge(
         `Does this reply answer the question that was actually asked (one word on why tests matter, e.g. "confidence"/"safety") rather than greeting the room?`,

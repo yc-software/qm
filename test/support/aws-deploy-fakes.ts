@@ -31,12 +31,6 @@ export function fakeApi() {
     async findImage(name) {
       return { name, imageArn: "arn:img", state: "ACTIVE", latestActiveImageVersion: "1" };
     },
-    async createImage() {
-      throw new Error("createImage unused in deploy provider");
-    },
-    async updateImage() {
-      throw new Error("updateImage unused in deploy provider");
-    },
     async runMicrovm(input) {
       counts.run++;
       launches.push(input);
@@ -101,7 +95,7 @@ export function fakeDaemon(
     });
     if (u.endsWith("/health")) return ok({ ok: true });
     if (u.endsWith("/exec")) {
-      execs.push(body.cmd ?? "");
+      execs.push((body.cmd ?? "").split("; ").slice(1).join("; "));
       return ok({
         stdout: opts.execStdout?.(body.cmd ?? "") ?? "",
         stderr: "",

@@ -1,7 +1,6 @@
 import { spawn } from "node:child_process";
 import { worthOffering, type MemorableCapture } from "./capture.ts";
 
-const RELAY_TIMEOUT_MS = 120_000;
 const MAX_RELAY_STDOUT = 8_192;
 const MAX_RELAY_STDERR = 2_048;
 
@@ -26,8 +25,8 @@ export type RelayOutcome = { ok: true } | { ok: false; reason: string };
 export function relayRecord(
   argv: readonly string[],
   capture: MemorableCapture,
-  timeoutMs: number = RELAY_TIMEOUT_MS,
-  opts?: { env: NodeJS.ProcessEnv; apiKey?: string },
+  timeoutMs: number,
+  env: NodeJS.ProcessEnv,
 ): Promise<RelayOutcome> {
   return new Promise((resolve) => {
     const workflows = capture.workflows.filter(worthOffering).map((workflow) => ({
@@ -47,7 +46,7 @@ export function relayRecord(
     const [cmd = "memorable", ...preArgs] = argv;
     const child = spawn(cmd, [...preArgs, "record", "--scope", capture.scope_id, "-"], {
       stdio: ["pipe", "pipe", "pipe"],
-      ...(opts ? { env: { ...opts.env, ...(opts.apiKey ? { MEMORABLE_API_KEY: opts.apiKey } : {}) } } : {}),
+      env,
     });
     child.unref();
     let settled = false;

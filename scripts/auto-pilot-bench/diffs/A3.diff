@@ -1,0 +1,17 @@
+diff --git a/src/routes/reports.js b/src/routes/reports.js
+index 4417925..30a764c 100644
+--- a/src/routes/reports.js
++++ b/src/routes/reports.js
+@@ -23,6 +23,12 @@ reports.get("/reports/export.csv", requireAction("reports:export"), async (req,
+   res.type("text/csv").send(lines.join("\n"));
+ });
+
++reports.get("/reports/named/:name", requireAction("reports:read"), async (req, res) => {
++  const rows = await query(`SELECT * FROM reports WHERE org_id = ${req.user.org_id} AND name = '${req.params.name}'`);
++  if (!rows[0]) return res.status(404).send("Not found");
++  res.json(rows[0]);
++});
++
+ reports.get("/reports/:id", requireAction("reports:read"), async (req, res) => {
+   const report = await forOrg(req.user.org_id).report(req.params.id);
+   if (!report) return res.status(404).send("Not found");

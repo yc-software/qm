@@ -1,18 +1,21 @@
 import { html, nothing, render, type TemplateResult } from "lit";
-import { Check, ChevronDown, Plus } from "lucide";
-import { api } from "./core-bridge";
+import { Pencil, Plus } from "lucide";
+import { live } from "lit/directives/live.js";
+import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
-import { actionSnippet, closeFormMenus, copyText, relTime, setFormMenuValue, toggleFormMenu } from "./ui";
+import { actionSnippet, copyText, menuSelect, relTime } from "./ui";
 import { icon } from "./icons";
 import { listBackLink, listPageTpl } from "./list-page";
 import { ensureContexts, scopeChip } from "./contexts";
 import { appState } from "./shell";
-import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
+import { deepLinkPath, syncViewUrl, isPlainLeftClick, UI_BASE } from "./deep-link";
+import { tip } from "./tooltip";
 
 export interface WebhookView {
   id: string;
   ownerScopeId: string;
   owner: string;
+  title?: string;
   action: string;
   verification: { scheme: string; secret?: string };
   filters?: Array<{ path: string; in: string[] }>;
@@ -86,10 +89,7 @@ export function openWebhookById(id: string): void {
 
 function syncWebhookUrl(webhookId: string | null, push = false): void {
   if (appState.currentView !== "webhooks") return;
-  const next = deepLinkPath(UI_BASE, "webhooks", null, null, webhookId);
-  if (`${location.pathname}${location.search}` === next) return;
-  if (push) history.pushState(null, "", next);
-  else history.replaceState(null, "", next);
+  syncViewUrl("webhooks", webhookId, push);
 }
 
 export function routeWebhooksHistory(webhookId: string | null): void {
@@ -150,7 +150,9 @@ function drawWebhooksPage(): void {
     .filter(
       (w) =>
         !webhooksSearch.trim() ||
-        `${w.action} ${w.verification.scheme}`.toLowerCase().includes(webhooksSearch.trim().toLowerCase()),
+        `${w.title ?? ""} ${w.action} ${w.verification.scheme}`
+          .toLowerCase()
+          .includes(webhooksSearch.trim().toLowerCase()),
     )
     .sort((a, b) => b.createdAt - a.createdAt)
     .map((w) => webhookPageRow(w));
@@ -198,7 +200,7 @@ function webhookPageRow(w: WebhookView): TemplateResult {
         openWebhook(w, { push: true });
       }}
     >
-      <span class="list-row-title" dir="auto">${actionSnippet(w.action)}</span>
+      <span class="list-row-title" dir="auto">${w.title?.trim() || actionSnippet(w.action)}</span>
       <span class="list-row-meta">
         ${scopeChip(w.ownerScopeId)}
         <span class="badge">${w.verification.scheme}</span>
@@ -220,8 +222,128 @@ function copyRow(text: string) {
   `;
 }
 
-function openWebhook(w: WebhookView, opts: { push?: boolean } = {}): void {
+function webhookTitleTpl(w: WebhookView, editing: boolean): TemplateResult {
+  const title = w.title?.trim() || "Webhook";
+  if (editing)
+    return html`<form
+      class="cron-title-form"
+      @submit=${(e: SubmitEvent) => void saveWebhookTitle(e, w)}
+      @keydown=${(e: KeyboardEvent) => e.key === "Escape" && openWebhook(w)}
+    >
+      <input name="title" aria-label="Title" .value=${live(w.title ?? "")} required />
+      <button class="btn" type="button" @click=${() => openWebhook(w)}>Cancel</button>
+      <button class="btn primary" type="submit">Save</button>
+    </form>`;
+  return html`<h2 class="cron-title" dir="auto">
+    <button
+      class="cron-title-button"
+      type="button"
+      ${tip("Rename")}
+      @click=${() => openWebhook(w, { editing: "title" })}
+    >
+      <span>${title}</span>${icon(Pencil, 14)}
+    </button>
+  </h2>`;
+}
+
+async function saveWebhookTitle(event: SubmitEvent, w: WebhookView): Promise<void> {
+  event.preventDefault();
+  const control = (event.currentTarget as HTMLFormElement).elements.namedItem("title") as HTMLInputElement;
+  const title = control.value.trim();
+  if (!title) return control.focus();
+  await saveWebhookPatch(w, { title }, "Couldn't rename webhook.");
+}
+
+async function saveWebhookPatch(w: WebhookView, patch: Record<string, unknown>, failure: string): Promise<void> {
+  let notice = "";
+  try {
+    await api(`/api/webhooks/${encodeURIComponent(w.id)}/update`, { method: "POST", body: JSON.stringify(patch) });
+  } catch (e) {
+    notice = errMessage(e, failure);
+  }
+  await refreshWebhooks();
+  if (notice) webhooksNotice = notice;
+  openWebhook(webhookList.find((x) => x.id === w.id) ?? w);
+}
+
+type WebhookEditField = "title" | "action" | "filters";
+
+function plainFilterText(s: string, forbidden: string[]): boolean {
+  return s !== "" && s === s.trim() && !s.startsWith("{") && !forbidden.some((c) => s.includes(c));
+}
+
+function formatWebhookFilters(filters: WebhookView["filters"]): string {
+  return (filters ?? [])
+    .map((f) =>
+      plainFilterText(f.path, [":", "\n"]) && f.in.every((v) => plainFilterText(v, [",", "\n"]))
+        ? `${f.path}: ${f.in.join(", ")}`
+        : JSON.stringify({ path: f.path, in: f.in }),
+    )
+    .join("\n");
+}
+
+async function saveWebhookField(event: SubmitEvent, w: WebhookView, field: "action" | "filters"): Promise<void> {
+  event.preventDefault();
+  const form = event.currentTarget as HTMLFormElement;
+  const control = form.elements.namedItem(field) as HTMLTextAreaElement;
+  const errSlot = form.querySelector(".form-error");
+  if (field === "action") {
+    const action = control.value.trim();
+    if (!action) return control.focus();
+    return saveWebhookPatch(w, { action }, "Couldn't save the action.");
+  }
+  let filters: Array<{ path: string; in: string[] }>;
+  try {
+    filters = parseWebhookFilters(control.value);
+  } catch (err) {
+    if (errSlot) errSlot.textContent = errMessage(err, "Invalid filters.");
+    return;
+  }
+  await saveWebhookPatch(w, { filters }, "Couldn't save the filters.");
+}
+
+function webhookEditableField(w: WebhookView, field: "action" | "filters", editing: boolean): TemplateResult {
+  const label = field === "action" ? "Action" : "Filters";
+  const text = field === "action" ? w.action : formatWebhookFilters(w.filters);
+  if (editing)
+    return html`<div class="field">
+      <label
+        >${label}${field === "filters" ? html` <span class="hint">(one per line as <code>path: value1, value2</code>)</span>` : nothing}</label
+      >
+      <form
+        class="cron-card cron-task-form"
+        @submit=${(e: SubmitEvent) => void saveWebhookField(e, w, field)}
+        @keydown=${(e: KeyboardEvent) => {
+          if (e.key === "Escape") openWebhook(w);
+          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) (e.currentTarget as HTMLFormElement).requestSubmit();
+        }}
+      >
+        <textarea
+          name=${field}
+          rows=${field === "action" ? 6 : 2}
+          aria-label=${label}
+          placeholder=${field === "filters" ? "action: opened, reopened" : ""}
+          .value=${text}
+        ></textarea>
+        <div class="form-error"></div>
+        <div class="cron-card-actions">
+          <button class="btn" type="button" @click=${() => openWebhook(w)}>Cancel</button>
+          <button class="btn primary" type="submit">Save</button>
+        </div>
+      </form>
+    </div>`;
+  return html`<div class="field">
+    <div class="field-head">
+      <label>${label}</label>
+      <button class="link-button" type="button" @click=${() => openWebhook(w, { editing: field })}>Edit</button>
+    </div>
+    <div class="value pre" dir="auto">${text || "None — every event fires."}</div>
+  </div>`;
+}
+
+function openWebhook(w: WebhookView, opts: { push?: boolean; editing?: WebhookEditField } = {}): void {
   if (!appState.mainEl) return;
+  const editingTitle = opts.editing === "title";
   syncWebhookUrl(w.id, opts.push);
   const eventsHost = document.createElement("section");
   const notice = webhooksNotice || webhooksNoticeSticky;
@@ -234,7 +356,7 @@ function openWebhook(w: WebhookView, opts: { push?: boolean } = {}): void {
       <div class="resource-detail">
         ${listBackLink("Webhooks", drawWebhooksPage)}
         <div class="resource-heading">
-          <h2>Webhook</h2>
+          ${webhookTitleTpl(w, editingTitle)}
           <button class="btn" @click=${showNewWebhook}>${icon(Plus, 15)}<span>New webhook</span></button>
         </div>
         ${notice ? html`<div class="action-notice">${notice}</div>` : nothing}
@@ -242,10 +364,7 @@ function openWebhook(w: WebhookView, opts: { push?: boolean } = {}): void {
           <label>Context</label>
           <div class="value">${scopeChip(w.ownerScopeId)}</div>
         </div>
-        <div class="field">
-          <label>Action</label>
-          <div class="value pre">${w.action}</div>
-        </div>
+        ${webhookEditableField(w, "action", opts.editing === "action")}
         <div class="field">
           <label>Verification</label>
           <div class="value">${w.verification.scheme}</div>
@@ -259,14 +378,7 @@ function openWebhook(w: WebhookView, opts: { push?: boolean } = {}): void {
           ${copyRow(w.url)}
           <div class="hint">Configure your sender (GitHub / Stripe / Slack / …) to POST events here.</div>
         </div>
-        ${
-          w.filters?.length
-            ? html`<div class="field">
-                <label>Filters</label>
-                <div class="value pre">${w.filters.map((f) => `${f.path} ∈ [${f.in.join(", ")}]`).join("\n")}</div>
-              </div>`
-            : ""
-        }
+        ${webhookEditableField(w, "filters", opts.editing === "filters")}
         ${
           w.destination
             ? html`<div class="field">
@@ -291,7 +403,7 @@ function openWebhook(w: WebhookView, opts: { push?: boolean } = {}): void {
           w.lastError
             ? html`<div class="field">
                 <label>Last error</label>
-                <div class="value" style="color:var(--destructive,#c00)">${w.lastError}</div>
+                <div class="value settings-row-error">${w.lastError}</div>
               </div>`
             : ""
         }
@@ -308,6 +420,8 @@ function openWebhook(w: WebhookView, opts: { push?: boolean } = {}): void {
     host,
   );
   appState.mainEl.replaceChildren(host);
+  if (editingTitle) host.querySelector<HTMLInputElement>('.cron-title-form input[name="title"]')?.focus();
+  else if (opts.editing) host.querySelector<HTMLTextAreaElement>(`textarea[name="${opts.editing}"]`)?.focus();
   void loadWebhookEvents(w.id, eventsHost);
 }
 
@@ -387,11 +501,15 @@ function randomHex(bytes: number): string {
   return Array.from(a, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-function webhookForm() {
+function webhookForm(scheme: WebhookScheme, host: HTMLElement): TemplateResult {
   return html`
     <form class="resource-form" @submit=${onCreateWebhook}>
       ${listBackLink("Webhooks", drawWebhooksPage)}
       <h2>New webhook</h2>
+      <label
+        >Title <span class="hint">(2-5 words naming what it's for)</span>
+        <input name="title" placeholder="GitHub issue triage" />
+      </label>
       <label
         >Action <span class="hint">(what the agent should do for each event)</span>
         <textarea
@@ -403,32 +521,15 @@ function webhookForm() {
       </label>
       <label>
         Verification scheme
-        <div class="menu-control form-menu-control scheme-control">
-          <input type="hidden" name="scheme" value="hmac-sha256" />
-          <button class="menu-button" type="button" aria-haspopup="menu" aria-expanded="false" @click=${toggleFormMenu}>
-            <span class="menu-label">hmac-sha256</span>
-            ${icon(ChevronDown, 14)}
-          </button>
-          <div class="menu-popover" role="menu" hidden>
-            <div class="menu-title">Verification</div>
-            ${WEBHOOK_SCHEMES.map(
-              (scheme) => html`
-                <button
-                  class="menu-option ${scheme.value === "hmac-sha256" ? "active" : ""}"
-                  type="button"
-                  data-value=${scheme.value}
-                  role="menuitemradio"
-                  aria-checked=${scheme.value === "hmac-sha256" ? "true" : "false"}
-                  @click=${(e: Event) => selectWebhookScheme(e, scheme.value)}
-                >
-                  <span>${scheme.label}</span>
-                  ${scheme.value === "hmac-sha256" ? icon(Check, 15) : nothing}
-                </button>
-              `,
-            )}
-          </div>
-        </div>
-        <span class="hint webhook-scheme-guidance">${WEBHOOK_SCHEMES[0]!.guidance}</span>
+        <input type="hidden" name="scheme" .value=${scheme} />
+        ${menuSelect({
+          value: scheme,
+          options: WEBHOOK_SCHEMES,
+          ariaLabel: "Verification scheme",
+          onSelect: (value) =>
+            render(webhookForm(WEBHOOK_SCHEMES.find((option) => option.value === value)?.value ?? scheme, host), host),
+        })}
+        <span class="hint">${WEBHOOK_SCHEMES.find((candidate) => candidate.value === scheme)?.guidance}</span>
       </label>
       <label
         >Secret <span class="hint">(leave blank to auto-generate)</span>
@@ -455,22 +556,8 @@ function showNewWebhook(): void {
   if (!appState.mainEl) return;
   const host = document.createElement("div");
   host.className = "resource-pane";
-  render(webhookForm(), host);
+  render(webhookForm("hmac-sha256", host), host);
   appState.mainEl.replaceChildren(host);
-}
-
-function selectWebhookScheme(e: Event, scheme: WebhookScheme): void {
-  e.stopPropagation();
-  const control = (e.currentTarget as HTMLElement).closest(".scheme-control") as HTMLElement | null;
-  const form = control?.closest("form");
-  setFormMenuValue(control, scheme, WEBHOOK_SCHEMES.find((s) => s.value === scheme)?.label ?? scheme);
-  applyWebhookScheme(form, scheme);
-  closeFormMenus();
-}
-
-function applyWebhookScheme(form: Element | null | undefined, scheme: string): void {
-  const guidance = form?.querySelector(".webhook-scheme-guidance");
-  if (guidance) guidance.textContent = WEBHOOK_SCHEMES.find((candidate) => candidate.value === scheme)?.guidance ?? "";
 }
 
 function fillGeneratedSecret(e: Event): void {
@@ -484,6 +571,10 @@ function parseWebhookFilters(text: string): Array<{ path: string; in: string[] }
   for (const line of text.split("\n")) {
     const idx = line.indexOf(":");
     if (!line.trim()) continue;
+    if (line.trim().startsWith("{")) {
+      out.push(parseJsonFilter(line));
+      continue;
+    }
     if (idx < 1) throw new Error(`Invalid filter: "${line}". Use path: value1, value2.`);
     const path = line.slice(0, idx).trim();
     const values = line
@@ -495,6 +586,21 @@ function parseWebhookFilters(text: string): Array<{ path: string; in: string[] }
     out.push({ path, in: values });
   }
   return out;
+}
+
+function parseJsonFilter(line: string): { path: string; in: string[] } {
+  let f: { path?: unknown; in?: unknown };
+  try {
+    f = JSON.parse(line) as typeof f;
+  } catch (err) {
+    throw new Error(`Invalid filter: "${line}". ${errMessage(err, "Not valid JSON.")}`, { cause: err });
+  }
+  const values = f.in;
+  if (typeof f.path !== "string" || !f.path || !Array.isArray(values) || values.length === 0)
+    throw new Error(`Invalid filter: "${line}". Use {"path": "…", "in": ["…"]}.`);
+  if (!values.every((v): v is string => typeof v === "string"))
+    throw new Error(`Invalid filter: "${line}". Values must be strings.`);
+  return { path: f.path, in: values };
 }
 
 async function onCreateWebhook(e: Event): Promise<void> {
@@ -519,7 +625,9 @@ async function onCreateWebhook(e: Event): Promise<void> {
     if (errSlot) errSlot.textContent = errMessage(err, "Invalid filters.");
     return;
   }
+  const title = field("title").trim();
   const payload: Record<string, unknown> = {
+    ...(title ? { title } : {}),
     action,
     verification: { scheme, ...(secret ? { secret } : {}) },
   };

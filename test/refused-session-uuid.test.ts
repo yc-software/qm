@@ -6,7 +6,7 @@ import { createPostgresSessionStore } from "../src/sessions/postgres-session-sto
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
 
-test("getRun resolves the threadRef to the real UUID and builds the admin link from publicWebUrl", async () => {
+test("getRun resolves the threadRef to the real UUID and builds the admin link from chatWebUrl", async () => {
   const sessions = createPostgresSessionStore(testDatabaseUrl());
   const { runs } = createPostgresRunStore(testDatabaseUrl());
   const threadRef = "ch:C_UUID_FIXTURE:100.1";
@@ -17,7 +17,7 @@ test("getRun resolves the threadRef to the real UUID and builds the admin link f
   assert.ok(claimed, "claimed for processing");
   await runs.fail(run.id, claimed!.leaseToken!, "An unknown error occurred", { retry: false });
 
-  const app = createApp({ sessions, runs, publicWebUrl: "https://portal.example.com" } as unknown as AppDeps);
+  const app = createApp({ sessions, runs, chatWebUrl: "https://portal.example.com" } as unknown as AppDeps);
   const got = await app.getRun(run.id);
   assert.equal(got?.result?.status, "failed");
   assert.equal(got?.result?.sessionId, session.id, "threadRef swapped for the real UUID");
@@ -29,7 +29,7 @@ test("getRun resolves the threadRef to the real UUID and builds the admin link f
   );
 });
 
-test("getRun omits the admin link when no portal (publicWebUrl) is configured", async () => {
+test("getRun omits the admin link when no chat web URL is configured", async () => {
   const sessions = createPostgresSessionStore(testDatabaseUrl());
   const { runs } = createPostgresRunStore(testDatabaseUrl());
   const threadRef = "ch:C2:2.2";

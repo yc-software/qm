@@ -1,3 +1,4 @@
+import { channelPair, privateRoom, publicRoom, seedChannels } from "./support/directory-fixtures.ts";
 import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../plugins/chassis/src/portal-identity.ts";
 import "./support/auto-fake-sprites.ts";
 
@@ -8,17 +9,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { createServer } from "../src/api/server.ts";
-import { buildApp } from "./support/build-app.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
+import { personalScope } from "../src/types.ts";
 
 const SECRET = "core-signing-secret".repeat(3);
 
 const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "webui-shared-")) }));
 built.runtime.start();
 const core = createServer(built.app, {
+  ...testCore(built),
   ...browserSessionDeps,
   replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
   signingSecret: SECRET,
@@ -69,13 +72,7 @@ async function waitForSession(user: string, threadRef: string): Promise<SessionR
 }
 
 test("a channel member can continue a teammate's shared web thread; outsiders and personal claims can't", async () => {
-  await built.app.upsertChannels(
-    [{ channelId: "C2", name: "sekrit", isPrivate: true }],
-    [
-      { channelId: "C2", principalId: "alice" },
-      { channelId: "C2", principalId: "bob" },
-    ],
-  );
+  await seedChannels(built.app, [privateRoom("C2", "sekrit")], [channelPair("C2", "alice"), channelPair("C2", "bob")]);
 
   const aliceTurn = await fetch(
     `${coreBase}/api/turn`,
@@ -137,9 +134,9 @@ test("a channel member can continue a teammate's shared web thread; outsiders an
 });
 
 test("a person's own chats stay writable whichever login started them; Slack threads and other people stay out", async () => {
-  const old = await built.sessions.getOrCreateByThread("web:oidc:test:42:p1", "dm", "personal:carol@example.com");
+  const old = await built.sessions.getOrCreateByThread("web:oidc:test:42:p1", "dm", personalScope("carol@example.com"));
   await built.sessions.addParticipant(old.id, "carol@example.com", "Started on my other login");
-  const slack = await built.sessions.getOrCreateByThread("dm:D9", "dm", "personal:carol@example.com");
+  const slack = await built.sessions.getOrCreateByThread("dm:D9", "dm", personalScope("carol@example.com"));
   await built.sessions.addParticipant(slack.id, "carol@example.com", "Slack DM");
 
   const mine = await waitForSession("carol@example.com", "web:oidc:test:42:p1");
@@ -170,10 +167,7 @@ test("a person's own chats stay writable whichever login started them; Slack thr
 });
 
 test("someone who can start a chat in a public channel can keep going in it", async () => {
-  await built.app.upsertChannels(
-    [{ channelId: "C4", name: "town-square", isPrivate: false }],
-    [{ channelId: "C4", principalId: "alice" }],
-  );
+  await seedChannels(built.app, [publicRoom("C4", "town-square")], [channelPair("C4", "alice")]);
   const first = await fetch(
     `${coreBase}/api/turn`,
     asUser("erin", {

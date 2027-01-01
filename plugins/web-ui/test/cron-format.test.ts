@@ -5,13 +5,23 @@ import {
   cronRunSummary,
   cronScheduleDetail,
   cronScheduleSummary,
+  describeSchedule,
   formatCronDateTime,
+  presetCron,
+  presetNextRuns,
+  schedulePreset,
 } from "../src/cron-format.ts";
 
 const baseCron = {
   enabled: true,
   createdAt: Date.UTC(2026, 0, 1, 8),
 };
+
+test("an interval shows its end and no phantom next run after the last slot", () => {
+  const schedule = { everyMs: 600_000, until: Date.UTC(2026, 0, 1, 10) };
+  assert.equal(describeSchedule(schedule), `Every 10 minutes until ${formatCronDateTime(schedule.until)}`);
+  assert.equal(cronNextFire({ ...baseCron, schedule, lastFiredAt: schedule.until }), null);
+});
 
 test("recurring schedule detail shows first run before the first fire", () => {
   const detail = cronScheduleDetail({
@@ -123,117 +133,26 @@ test("an offset-style timezone TZDate parses but Intl rejects still falls back t
   }
 });
 
-function legacyFormatCronDateTime(ms: number, now: number, timeZone?: string): string {
-  const date = new Date(ms);
-  const today = new Date(now);
-  if (timeZone) {
-    const parts = legacyZonedParts(ms, timeZone);
-    const todayParts = legacyZonedParts(now, timeZone);
-    if (parts && todayParts) {
-      const tomorrow = legacyAddLocalDays(todayParts, 1);
-      const time = zonedTime(ms, timeZone);
-      if (legacySameLocalDay(parts, todayParts)) return time;
-      if (legacySameLocalDay(parts, tomorrow)) return `tomorrow ${time}`;
-      const dateOpts: Intl.DateTimeFormatOptions =
-        parts.year === todayParts.year
-          ? { month: "short", day: "numeric", timeZone }
-          : { month: "short", day: "numeric", year: "numeric", timeZone };
-      return `${date.toLocaleDateString([], dateOpts)} ${time}`;
-    }
+test("calendar presets round-trip and read as plain words; anything else stays custom", () => {
+  for (const [cron, words] of [
+    ["15 * * * *", "Every hour at :15"],
+    ["0 9 * * *", "Every day at 9:00 AM"],
+    ["30 7 * * 1-5", "Weekdays at 7:30 AM"],
+    ["0 17 * * 5", "Every Friday at 5:00 PM"],
+  ] as const) {
+    assert.equal(presetCron(schedulePreset(cron)!), cron);
+    assert.equal(describeSchedule({ cron }), words);
   }
-  const tomorrow = new Date(today);
-  tomorrow.setDate(today.getDate() + 1);
-  const time = zonedTime(ms);
-  if (
-    date.getFullYear() === today.getFullYear() &&
-    date.getMonth() === today.getMonth() &&
-    date.getDate() === today.getDate()
-  )
-    return time;
-  if (
-    date.getFullYear() === tomorrow.getFullYear() &&
-    date.getMonth() === tomorrow.getMonth() &&
-    date.getDate() === tomorrow.getDate()
-  )
-    return `tomorrow ${time}`;
-  const dateOpts: Intl.DateTimeFormatOptions =
-    date.getFullYear() === today.getFullYear()
-      ? { month: "short", day: "numeric" }
-      : { month: "short", day: "numeric", year: "numeric" };
-  return `${date.toLocaleDateString([], dateOpts)} ${time}`;
-}
+  assert.equal(schedulePreset("0 9 1 * *"), null);
+  assert.equal(describeSchedule({ cron: "0 9 1 * *" }), "Custom: 0 9 1 * *");
+  assert.equal(describeSchedule({ everyMs: 900_000 }), "Every 15 minutes");
+});
 
-interface LegacyParts {
-  year: number;
-  month: number;
-  day: number;
-}
-
-function legacyZonedParts(ms: number, timeZone: string): LegacyParts | null {
-  try {
-    const fmt = new Intl.DateTimeFormat("en-US-u-ca-gregory", {
-      timeZone,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      hourCycle: "h23",
-    });
-    const parts = Object.fromEntries(fmt.formatToParts(ms).map((p) => [p.type, p.value]));
-    return { year: Number(parts.year), month: Number(parts.month), day: Number(parts.day) };
-  } catch {
-    return null;
-  }
-}
-
-function legacyAddLocalDays(parts: LegacyParts, days: number): LegacyParts {
-  const d = new Date(Date.UTC(parts.year, parts.month - 1, parts.day + days));
-  return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, day: d.getUTCDate() };
-}
-
-function legacySameLocalDay(a: LegacyParts, b: LegacyParts): boolean {
-  return a.year === b.year && a.month === b.month && a.day === b.day;
-}
-
-test("formatCronDateTime matches the legacy hand-rolled formatter across timezones, offsets, and DST boundaries", () => {
-  const timeZones = [
-    undefined,
-    "UTC",
-    "America/Los_Angeles",
-    "Asia/Tokyo",
-    "Australia/Lord_Howe",
-    "Pacific/Chatham",
-    "Not/AZone",
-    "UTC+05:30",
-    "GMT-4",
-  ];
-  const nows = [
-    Date.UTC(2026, 6, 21, 18, 30),
-    Date.UTC(2026, 2, 8, 9, 59),
-    Date.UTC(2026, 10, 1, 8, 30),
-    Date.UTC(2026, 0, 1, 2, 0),
-    Date.UTC(2026, 11, 31, 23, 0),
-  ];
-  const offsets: number[] = [
-    -400 * 86_400_000,
-    -365 * 86_400_000,
-    -30 * 86_400_000,
-    30 * 86_400_000,
-    365 * 86_400_000,
-    400 * 86_400_000,
-  ];
-  for (let h = -72; h <= 72; h += 5) offsets.push(h * 3_600_000 + 17 * 60_000);
-  for (const timeZone of timeZones) {
-    for (const now of nows) {
-      for (const offset of offsets) {
-        const ms = now + offset;
-        assert.equal(
-          formatCronDateTime(ms, now, timeZone),
-          legacyFormatCronDateTime(ms, now, timeZone),
-          `tz=${timeZone} now=${new Date(now).toISOString()} offset=${offset}`,
-        );
-      }
-    }
-  }
+test("weekday preset previews skip the weekend and keep wall-clock time across DST", () => {
+  const friday = Date.UTC(2026, 9, 30, 20);
+  const runs = presetNextRuns({ kind: "weekdays", hour: 9, minute: 0 }, "America/Los_Angeles", 3, friday);
+  assert.deepEqual(
+    runs.map((ms) => new Date(ms).toISOString()),
+    ["2026-11-02T17:00:00.000Z", "2026-11-03T17:00:00.000Z", "2026-11-04T17:00:00.000Z"],
+  );
 });

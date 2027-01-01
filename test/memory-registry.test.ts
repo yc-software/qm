@@ -21,6 +21,7 @@ import type { MemoryService } from "../src/memory/memory-service.ts";
 import { createRegistryMemoryService } from "../src/memory/registry-memory.ts";
 import type { ScopeId } from "../src/types.ts";
 import { emptyMemoryRegistry } from "./support/memory-registry.ts";
+import { personalScope } from "../src/types.ts";
 
 const change = {
   actor: "admin-alice",
@@ -56,10 +57,10 @@ function personalBrain(record: MemoryRegistry = EMPTY_MEMORY_REGISTRY, body: Rec
 
 test("a brain binds the kind personal or one member's personal scope, and always attests the member", () => {
   const record = personalBrain();
-  for (const scope of ["group:web-project-1", "channel", "personal:", "U1"])
+  for (const scope of ["group:G1", "channel", "personal:", "U1"])
     refused(() => putBinding(record, "p", { brain: "acme-personal", scope }, change), 400, /personal memory/);
   refused(
-    () => putBinding(record, "p", { brain: "acme-personal", scope: "personal:U1", capture: "automatic" }, change),
+    () => putBinding(record, "p", { brain: "acme-personal", scope: personalScope("U1"), capture: "automatic" }, change),
     400,
     /automatic/,
   );
@@ -69,11 +70,11 @@ test("a brain binds the kind personal or one member's personal scope, and always
       putBinding(
         record,
         "alice",
-        { brain: "acme-personal", scope: "personal:U1", recall: false, capture: "explicit" },
+        { brain: "acme-personal", scope: personalScope("U1"), recall: false, capture: "explicit" },
         change,
       ),
       "bob",
-      { brain: "acme-personal", scope: "personal:U2", capture: "explicit" },
+      { brain: "acme-personal", scope: personalScope("U2"), capture: "explicit" },
       change,
     ),
   ];
@@ -107,7 +108,7 @@ test("a brain binds the kind personal or one member's personal scope, and always
       },
       {
         provider: "acme-personal",
-        scopes: ["personal:U1"],
+        scopes: [personalScope("U1")],
         capture: "explicit",
         recall: false,
         manage: false,
@@ -116,7 +117,7 @@ test("a brain binds the kind personal or one member's personal scope, and always
       },
       {
         provider: "acme-personal",
-        scopes: ["personal:U2"],
+        scopes: [personalScope("U2")],
         capture: "explicit",
         recall: true,
         manage: false,
@@ -128,9 +129,9 @@ test("a brain binds the kind personal or one member's personal scope, and always
 });
 
 test("a scope binds to one brain once, and a binding can move to another brain or scope", () => {
-  let record = putBinding(personalBrain(), "alice", { brain: "acme-personal", scope: "personal:U1" }, change);
+  let record = putBinding(personalBrain(), "alice", { brain: "acme-personal", scope: personalScope("U1") }, change);
   refused(
-    () => putBinding(record, "alice-again", { brain: "acme-personal", scope: "personal:U1" }, change),
+    () => putBinding(record, "alice-again", { brain: "acme-personal", scope: personalScope("U1") }, change),
     409,
     /already bound to brain acme-personal by binding alice/,
   );
@@ -141,14 +142,14 @@ test("a scope binds to one brain once, and a binding can move to another brain o
   );
   const everyone = putBinding(personalBrain(), "everyone", { brain: "acme-personal", scope: "personal" }, change);
   refused(
-    () => putBinding(everyone, "alice", { brain: "acme-personal", scope: "personal:U1", recall: false }, change),
+    () => putBinding(everyone, "alice", { brain: "acme-personal", scope: personalScope("U1"), recall: false }, change),
     409,
     /personal is already bound to brain acme-personal by binding everyone/,
   );
-  record = putBinding(record, "alice", { scope: "personal:U2" }, change);
+  record = putBinding(record, "alice", { scope: personalScope("U2") }, change);
   assert.deepEqual(
     record.bindings.map(({ id, scope }) => [id, scope]),
-    [["alice", "personal:U2"]],
+    [["alice", personalScope("U2")]],
   );
 });
 
@@ -159,7 +160,7 @@ test("env provider ids are read-only and a stored collision disables the route",
     409,
     /MEMORY_PROVIDER_CONFIG/,
   );
-  const record = putBinding(personalBrain(), "p1", { brain: "acme-personal", scope: "personal:U1" }, change);
+  const record = putBinding(personalBrain(), "p1", { brain: "acme-personal", scope: personalScope("U1") }, change);
   const { config, disabled } = resolveMemoryRegistry(record, { ...change, overlayIds: new Set(["acme-personal"]) });
   assert.deepEqual(config.routes, []);
   assert.deepEqual(
@@ -219,7 +220,7 @@ test("the env validator's rules apply to registry brains", () => {
 
 test("each binding QM can't serve names its reason", () => {
   let record = personalBrain();
-  record = putBinding(record, "alice", { brain: "acme-personal", scope: "personal:U1" }, change);
+  record = putBinding(record, "alice", { brain: "acme-personal", scope: personalScope("U1") }, change);
   record = putBrain(record, "acme-personal", { url: "https://brain2.acme.example/mcp" }, change);
   const alice = record.bindings[0]!;
   const rekeyed = putBrain(
@@ -234,10 +235,11 @@ test("each binding QM can't serve names its reason", () => {
       brains: [...record.brains, { ...record.brains[0]!, id: "future", preset: "gbrain-v9" }, rekeyed],
       bindings: [
         alice,
-        { ...alice, id: "bob", brain: "future", scope: "personal:U2" },
+        { ...alice, id: "bob", brain: "future", scope: personalScope("U2") },
+        { ...alice, id: "future-room", brain: "future", scope: "channel:C1" },
         { ...alice, id: "gone", brain: "deleted-brain" },
         { ...alice, id: "room", scope: "group:web-project-1" },
-        { ...alice, id: "carol", brain: "rekeyed", scope: "personal:U3" },
+        { ...alice, id: "carol", brain: "rekeyed", scope: personalScope("U3") },
       ],
     },
     change,
@@ -248,6 +250,7 @@ test("each binding QM can't serve names its reason", () => {
     [
       ["alice", "secret_missing", undefined],
       ["bob", "preset_unknown", undefined],
+      ["future-room", "preset_unknown", undefined],
       ["gone", "invalid_config", "brain deleted-brain isn't registered"],
       ["room", "invalid_config", "group:web-project-1 isn't a personal scope"],
       [
@@ -277,7 +280,7 @@ test("a brain keeps its client credentials exactly as sent", () => {
 });
 
 test("moving a brain drops its secret, and a brain with bindings can't be deleted", () => {
-  let record = putBinding(personalBrain(), "alice", { brain: "acme-personal", scope: "personal:U1" }, change);
+  let record = putBinding(personalBrain(), "alice", { brain: "acme-personal", scope: personalScope("U1") }, change);
   const sealed = record.brains[0]!.auth.clientSecretEnc;
   record = putBrain(record, "acme-personal", { label: "Renamed" }, change);
   assert.ok(sealed);
@@ -293,6 +296,62 @@ const ALICE_BRAIN = memberBrainId("U1");
 const aliceBrain = (record: MemoryRegistry = EMPTY_MEMORY_REGISTRY, body: Record<string, unknown> = {}) =>
   putMemberBrain(record, "U1", { url: "https://brain.alice.example/mcp", clientId: "alice-qm", ...body }, change);
 
+test("an admin's scope brain serves only the selected source through attested recall", () => {
+  const body = {
+    preset: "gbrain-scope-v5",
+    clientId: "room",
+    clientSecret: "synthetic",
+    url: "https://brain.example/mcp",
+    label: "Room",
+  };
+  const record = putBrain(aliceBrain(), "room", body, change);
+  assert.equal(record.schema, 3);
+  assert.equal(deleteBrain(record, "room").schema, 2);
+  const input = { brain: "room", scope: "group:G1", sourceId: "7-a" };
+  const bind = (patch: object) => putBinding(record, "shared", { ...input, ...patch }, change);
+  for (const scope of ["org", "channel:C1", "team:T1", "persona:P", input.scope]) {
+    const { config, disabled } = resolveMemoryRegistry(bind({ scope }), change);
+    assert.ok(!disabled.some((entry) => entry.provider === "room"));
+    const room = config.providers.find(({ id }) => id === "room");
+    assert.ok(room?.type === "mcp" && room.scopeRead && room.attestActor);
+    assert.deepEqual(
+      [room.read.tool, room.read.pagesTool, room.write, room.forget],
+      ["memory_recall", undefined, undefined, undefined],
+    );
+    assert.deepEqual(
+      config.routes.filter(({ provider }) => provider === "room").map((route) => [route.scopes, route.sourceId]),
+      [[[scope], "7-a"]],
+    );
+  }
+  for (const scope of ["personal:U1", "persona", "persona:", "persona:*", "channel", "team:", "group:*", "org:other"])
+    refused(() => bind({ scope }), 400, /concrete/);
+  for (const sourceId of [undefined, null, "__all__", "X", "a_b", "-a", "z-", "a".repeat(33)])
+    refused(() => bind({ sourceId }), 400, /sourceId/);
+  refused(() => bind({ capture: "explicit" }), 400, /capture/);
+  refused(() => bind({ brain: ALICE_BRAIN, scope: personalScope("U1") }), 400, /sourceId/);
+  refused(() => putBrain(aliceBrain(), ALICE_BRAIN, body, change), 400, /owner/);
+  const bound = bind({});
+  const bad = { ...bound.bindings.at(-1)!, sourceId: "__all__" };
+  assert.deepEqual(resolveMemoryRegistry({ ...bound, bindings: [bad] }, change).config.providers, []);
+});
+
+test("personal and scope brains cannot share an OAuth client on one issuer, even after an edit", () => {
+  const record = personalBrain();
+  const body = {
+    preset: "gbrain-scope-v5",
+    url: "https://BRAIN.ACME.EXAMPLE:443/",
+    label: "Room",
+    clientId: "qm-personal",
+  };
+  refused(() => putBrain(record, "room", body, change), 409, /distinct OAuth clients/);
+  refused(() => putBrain(record, "acme-personal", { preset: body.preset }, change), 409, /distinct OAuth clients/);
+  const mixed = putBrain(record, "room", { ...body, clientId: "scoped" }, change);
+  refused(() => putBrain(mixed, "acme-personal", { clientId: "scoped" }, change), 409, /distinct OAuth clients/);
+  const bound = putBinding(mixed, "p", { brain: "acme-personal", scope: "personal" }, change);
+  const clash = { ...mixed.brains[1]!, auth: mixed.brains[0]!.auth };
+  assert.deepEqual(resolveMemoryRegistry({ ...bound, brains: [mixed.brains[0]!, clash] }, change).config.routes, []);
+});
+
 test("a member's own brain serves only their personal scope, as them, and names no other owner", () => {
   const record = aliceBrain();
   assert.deepEqual(
@@ -301,9 +360,9 @@ test("a member's own brain serves only their personal scope, as them, and names 
   );
   assert.deepEqual(
     record.bindings.map(({ id, brain, scope, capture }) => ({ id, brain, scope, capture })),
-    [{ id: ALICE_BRAIN, brain: ALICE_BRAIN, scope: "personal:U1", capture: "explicit" }],
+    [{ id: ALICE_BRAIN, brain: ALICE_BRAIN, scope: personalScope("U1"), capture: "explicit" }],
   );
-  for (const scope of ["personal", "personal:U2"])
+  for (const scope of ["personal", personalScope("U2")])
     refused(() => putBinding(record, "other", { brain: ALICE_BRAIN, scope }, change), 400, /only their own/);
   refused(() => aliceBrain(record, { owner: "U2" }), 400, /takes only url, clientId, label, not owner/);
   refused(() => aliceBrain(record, { clientSecret: "s" }), 400, /never goes through the agent/);
@@ -380,10 +439,14 @@ test("the org switch stops members' brains and refuses new ones, and leaves org 
 
 test("a brain's owner who is no longer an active member can't set its secret", () => {
   const record = aliceBrain();
+  const orgRecord = personalBrain(EMPTY_MEMORY_REGISTRY);
   assert.match(
     brainRefusal(record, record.brains[0]!, "U1", "inactive") ?? "",
     /only an org admin or the brain's owner/,
   );
+  assert.equal(brainRefusal(orgRecord, orgRecord.brains[0]!, "U2", "owner"), undefined);
+  assert.equal(brainRefusal(record, record.brains[0]!, "U1", "owner"), undefined);
+  assert.match(brainRefusal(record, record.brains[0]!, "U2", "owner") ?? "", /only an org admin or the brain's owner/);
 });
 
 test("setting a brain's secret restates the url the secret goes to", () => {
@@ -419,8 +482,8 @@ test("registry memory narrows chained disclosures in order", async () => {
     open: false,
   });
   const memory = createRegistryMemoryService({ defaultMemory: recording([]), registry: emptyMemoryRegistry });
-  await memory.withDisclosure!(disclosure("personal:alice")).withDisclosure!(disclosure("channel:room")).recall(
-    "personal:alice",
+  await memory.withDisclosure!(disclosure(personalScope("alice"))).withDisclosure!(disclosure("channel:room")).recall(
+    personalScope("alice"),
   );
-  assert.deepEqual(applied, ["personal:alice > channel:room"]);
+  assert.deepEqual(applied, [`${personalScope("alice")} > channel:room`]);
 });

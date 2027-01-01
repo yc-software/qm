@@ -1,10 +1,9 @@
-import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { AuditEvent } from "../audit/audit-log.ts";
 import type { LeaderLease } from "../persistence/leader-lease.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { errMessage, reportFailure } from "../util/errors.ts";
-import { bytes, normalizeRelPath } from "./deploy-fs.ts";
+import { bytes, gitBlobSha, normalizeRelPath } from "./deploy-fs.ts";
 import type { DeployProvider } from "./deploy-provider.ts";
 import type { DeployGitTreeFile } from "./deploy-git-store.ts";
 import {
@@ -67,10 +66,6 @@ interface SourceChange {
   deletedPaths: string[];
 }
 
-function gitBlobSha(data: Uint8Array): string {
-  return createHash("sha1").update(`blob ${data.byteLength}\0`).update(data).digest("hex");
-}
-
 function devEntrypoint(files: readonly AppFile[]): string | undefined {
   const manifest = files.find((f) => f.path === "package.json");
   if (!manifest) return undefined;
@@ -120,7 +115,7 @@ export function createLiveEdits(deps: LiveEditDeps) {
           const kept = saved.tree.filter((f) => paths.includes(f.path) && !written.some((w) => w.path === f.path));
           return [
             ...written.filter((f) => paths.includes(f.path)),
-            ...(await store.filesIn(id, kept)).map((f) => ({ path: f.path, data: bytes(f.data) })),
+            ...(await store.filesIn(id, kept)).map((f) => ({ ...f, data: bytes(f.data) })),
           ];
         },
         commit: () => store.commitDraft(id, [...written], saved.commit, [...deletedPaths]),
@@ -131,7 +126,7 @@ export function createLiveEdits(deps: LiveEditDeps) {
       return {
         tree,
         read: async (paths) =>
-          (await store.filesOf(id, source.commit, paths)).map((f) => ({ path: f.path, data: bytes(f.data) })),
+          (await store.filesOf(id, source.commit, paths)).map((f) => ({ ...f, data: bytes(f.data) })),
         commit: async () => {
           await store.keepCommit(id, source.commit);
           return source.commit;

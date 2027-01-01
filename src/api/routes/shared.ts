@@ -1,17 +1,19 @@
 import { orgId as configOrgId, orgScope as configOrgScope } from "../../config.ts";
-import { scopeId, type Principal } from "../../types.ts";
+import { adminRoleRank, type AdminRole } from "../../admin/admin-grant-store.ts";
+import { parseScopeId, scopeId, type Principal } from "../../types.ts";
 import type { CapabilityClaims } from "../../auth/capability-token.ts";
 import type { AuditEvent } from "../../audit/audit-log.ts";
-import { adminStatusFromGrants } from "../../admin/admin-service.ts";
+import { adminStatusFromGrants, type AdminStatus } from "../../admin/admin-service.ts";
 import { canonicalPerson, samePerson } from "../../directory/person.ts";
 import { isTerminal, type Run } from "../../runs/run-store.ts";
 import type { ServerDeps } from "../deps.ts";
 import { tenantOf, type ApiCtx, type BaseCtx } from "./route.ts";
+import { selfReadAudience, type SelfReadAudience } from "../../auth/self-read-audience.ts";
 import type { Tenant } from "../../tenants/context.ts";
 import { headerValue, refuseWithoutPerson, sendJson } from "../http.ts";
 import { currentModelRequestContext } from "../../model/request-context.ts";
 import { constantTimeEqual } from "../../util/crypto.ts";
-import { personAtKeyboard } from "../artifact-share.ts";
+import { carriesPersonAuthority } from "../artifact-share.ts";
 
 export const orgScope = (_deps?: unknown): string => configOrgScope();
 
@@ -36,53 +38,47 @@ export function personalCapability(ctx: Pick<ApiCtx, "capability" | "actor">): C
   return ctx.actor ? { actorId: ctx.actor.p, scopeId: scopeId("personal", ctx.actor.p), exp: ctx.actor.exp } : null;
 }
 
-export function audit(ctx: Pick<ApiCtx, "deps" | "tenant">, e: Omit<AuditEvent, "at">): void {
-  ctx.deps.auditLog?.record(tenantOf(ctx), { at: Date.now(), ...e });
+export function audit(
+  ctx: Pick<ApiCtx, "tenant" | "actor"> & { deps: Pick<ServerDeps, "auditLog"> },
+  e: Omit<AuditEvent, "at" | "impersonatedBy">,
+): void {
+  const impersonatedBy = ctx.actor?.imp;
+  ctx.deps.auditLog.record(tenantOf(ctx), { at: Date.now(), ...e, ...(impersonatedBy ? { impersonatedBy } : {}) });
 }
 
-export async function runIsActive(ctx: ApiCtx): Promise<boolean> {
-  const cap = ctx.capability;
-  if (!cap) return true;
-  const run = cap.runId ? await ctx.deps.runs?.get(cap.runId) : null;
-  return (
-    !!run &&
-    run.status === "running" &&
-    !!cap.runLeaseToken &&
-    run.leaseToken === cap.runLeaseToken &&
-    run.attempts === cap.runAttempt &&
-    run.sessionId === cap.threadRef &&
-    samePerson(run.request.actor.id, cap.actorId) &&
-    (run.leaseExpiresAt ?? 0) > Date.now()
-  );
-}
-
-export function refuseInactiveRun(ctx: ApiCtx): void {
-  sendJson(ctx.res, 403, {
-    error: "inactive_run",
-    message:
-      "This call needs the current token of a running turn: the turn that issued this token is no longer running, or the token belongs to another run. A background job or script that outlives its turn loses this access; make the call from a foreground command while the turn is running.",
-  });
-}
-
-export async function activeRun(ctx: ApiCtx): Promise<boolean> {
-  if (await runIsActive(ctx)) return true;
-  refuseInactiveRun(ctx);
-  return false;
-}
-
-export async function livePersonTurn(ctx: ApiCtx): Promise<boolean> {
-  if (ctx.capability && !personAtKeyboard(ctx.capability)) {
-    refuseWithoutPerson(ctx.res);
-    return false;
+export function resolveSelfRead(
+  ctx: ApiCtx,
+  opts?: { allowBot?: boolean; botMessage?: string; privateOnlyMessage?: string },
+): (SelfReadAudience & { principalId: string }) | null {
+  const { res, url, capability } = ctx;
+  if (!opts?.allowBot && capability?.botActor) {
+    sendJson(res, 403, { error: "forbidden", message: opts?.botMessage ?? "bot turns cannot access this endpoint" });
+    return null;
   }
-  return activeRun(ctx);
+  const principalId = capability ? capability.actorId : (url.searchParams.get("principalId") ?? "").trim();
+  if (!principalId) {
+    sendJson(res, 400, { error: "bad_request", message: "principalId required" });
+    return null;
+  }
+  const audience = selfReadAudience(capability, principalId);
+  if (opts?.privateOnlyMessage && !audience.inOwnPrivate) {
+    sendJson(res, 403, { error: "forbidden", message: opts.privateOnlyMessage });
+    return null;
+  }
+  return { principalId, ...audience };
+}
+
+export function requirePersonAuthority(ctx: Pick<ApiCtx, "capability" | "res">): boolean {
+  if (!ctx.capability || carriesPersonAuthority(ctx.capability)) return true;
+  refuseWithoutPerson(ctx.res);
+  return false;
 }
 
 function rawAdminActor(ctx: Pick<ApiCtx, "req" | "deps" | "capability" | "actor">): Principal | null {
   if (ctx.capability) return { id: ctx.capability.actorId, type: "internal" };
   if (ctx.actor)
-    return ctx.deps.admin?.resolveActor(`${ctx.actor.p}@${configOrgId()}`) ?? { id: ctx.actor.p, type: "internal" };
-  return ctx.deps.admin?.resolveActor(headerValue(ctx.req, "x-admin-actor")) ?? null;
+    return ctx.deps.admin.resolveActor(`${ctx.actor.p}@${configOrgId()}`) ?? { id: ctx.actor.p, type: "internal" };
+  return ctx.deps.admin.resolveActor(headerValue(ctx.req, "x-admin-actor")) ?? null;
 }
 
 export function adminActorFrom(ctx: Pick<ApiCtx, "req" | "deps" | "capability" | "actor">): Principal | null {
@@ -90,48 +86,103 @@ export function adminActorFrom(ctx: Pick<ApiCtx, "req" | "deps" | "capability" |
   return actor ? { ...actor, id: canonicalPerson(actor.id) } : null;
 }
 
+export async function activeAdminStatus(
+  deps: ServerDeps,
+  tenant: Tenant,
+  principalId: string,
+): Promise<AdminStatus | null> {
+  const id = canonicalPerson(principalId);
+  if (!(await activePrincipal(deps, id))) return null;
+  return adminStatusFromGrants(await deps.admin.listGrants(tenant), id);
+}
+
+export async function activeAdminOutranks(deps: ServerDeps, tenant: Tenant, principalId: string): Promise<boolean> {
+  const grants = await deps.admin.listGrants(tenant);
+  await deps.identity.refresh();
+  const rank = (id: string) => {
+    const status = adminStatusFromGrants(grants, id);
+    return adminRoleRank(status.role) * 2 + (status.developer ? 1 : 0);
+  };
+  const own = rank(canonicalPerson(principalId));
+  return grants.some((grant) => {
+    const id = canonicalPerson(grant.principalId);
+    return rank(id) > own && deps.identity.classify(id).type === "internal";
+  });
+}
+
 export async function adminStanding(
   deps: ServerDeps,
   tenant: Tenant,
   principalId: string,
-): Promise<"inactive" | "admin" | "member"> {
-  const id = canonicalPerson(principalId);
-  if (!(await activePrincipal(deps, id))) return "inactive";
-  return adminStatusFromGrants((await deps.admin?.listGrants(tenant)) ?? [], id).isAdmin ? "admin" : "member";
+): Promise<"inactive" | "org_admin" | "owner" | "member"> {
+  const status = await activeAdminStatus(deps, tenant, principalId);
+  return status ? (status.role ?? "member") : "inactive";
+}
+
+export const SESSIONS_UNLOCK = "sessions.unlock";
+export const SESSIONS_UNLOCK_MS = 60 * 60 * 1000;
+const SESSIONS_LOCKED =
+  "These sessions are locked. A developer opens one scope's sessions for one hour with POST /v1/admin/unlocks {scope, reason}; the unlock is recorded in the audit log.";
+
+export interface AuthorizedAdmin extends Principal {
+  role: AdminRole;
+}
+
+export async function isOrgAdmin(ctx: Pick<ApiCtx, "deps" | "tenant">, principalId: string): Promise<boolean> {
+  const standing = await adminStanding(ctx.deps, tenantOf(ctx), principalId);
+  return standing === "org_admin" || standing === "owner";
+}
+
+export function requireOrgAdmin(ctx: ApiCtx): Promise<AuthorizedAdmin | null> {
+  return authorizeAdmin(ctx, orgScope(ctx.deps));
 }
 
 export async function authorizeAdmin(
-  ctx: Pick<ApiCtx, "req" | "res" | "deps" | "capability" | "actor" | "tenant">,
+  ctx: Pick<ApiCtx, "req" | "res" | "deps" | "capability" | "actor" | "tenant" | "adminAccess">,
   scope: string,
-): Promise<Principal | null> {
+): Promise<AuthorizedAdmin | null> {
   const { res, deps } = ctx;
-  if (!deps.admin) {
-    sendJson(res, 404, { error: "not_found" });
-    return null;
-  }
   const actor = adminActorFrom(ctx);
-  const standing = actor ? await adminStanding(deps, tenantOf(ctx), actor.id) : "member";
-  if (standing === "inactive") {
+  const status = actor ? await activeAdminStatus(deps, tenantOf(ctx), actor.id) : { isAdmin: false };
+  if (!status) {
     sendJson(res, 403, { error: "forbidden", message: "this principal is no longer active" });
     return null;
   }
-  if (actor && standing === "admin") {
-    Object.assign(currentModelRequestContext(), { actorId: actor.id, scopeId: scope });
-    return actor;
+  const standing = status.role;
+  if (!actor || !standing) {
+    sendJson(res, 403, { error: "forbidden", message: "admin grant required for this scope" });
+    return null;
   }
-  sendJson(res, 403, { error: "forbidden", message: "admin grant required for this scope" });
-  return null;
+  const orgWide = parseScopeId(scope).kind === "org";
+  if (standing === "owner" && !(ctx.adminAccess?.owner === true && orgWide)) {
+    if (!ctx.adminAccess?.unlock || !status.developer || orgWide) {
+      sendJson(res, 403, { error: "forbidden", message: "org admin access required" });
+      return null;
+    }
+    const [unlock] = await deps.auditLog.tail(tenantOf(ctx), {
+      limit: 1,
+      scopeLabel: scope,
+      action: SESSIONS_UNLOCK,
+      since: Date.now() - SESSIONS_UNLOCK_MS,
+      principalId: actor.id,
+    });
+    if (!unlock) {
+      sendJson(res, 403, { error: "locked", message: SESSIONS_LOCKED });
+      return null;
+    }
+  }
+  Object.assign(currentModelRequestContext(), { actorId: actor.id, scopeId: scope });
+  return { ...actor, role: standing };
 }
 
-export async function activePrincipal(deps: ServerDeps, principalId: string): Promise<boolean> {
-  if (!deps.identity) return true;
+export async function activePrincipal(deps: Pick<ServerDeps, "identity">, principalId: string): Promise<boolean> {
   await deps.identity.refresh();
   return deps.identity.classify(principalId).type === "internal";
 }
 
 export async function requireScopedAdmin(
-  ctx: Pick<ApiCtx, "req" | "res" | "deps" | "capability" | "actor" | "url">,
-): Promise<{ actor: Principal; scope: string } | null> {
+  ctx: Pick<ApiCtx, "req" | "res" | "deps" | "capability" | "actor" | "url" | "tenant" | "adminAccess">,
+): Promise<{ actor: AuthorizedAdmin; scope: string } | null> {
   const scope = ctx.url.searchParams.get("scope") ?? "";
   if (!scope) {
     sendJson(ctx.res, 400, { error: "bad_request", message: "scope required" });
@@ -156,12 +207,12 @@ export async function verifiedConversationSpeaker(
   if (ctx.capability?.runId) {
     const own = await runs.get(ctx.capability.runId);
     if (!own || own.sessionId !== threadRef || isTerminal(own.status)) {
-      return { error: "no live turn to verify the speaker against" };
+      return { error: "no turn in flight to verify the speaker against" };
     }
     turnRuns = [own];
   } else {
     turnRuns = await runs.inFlightForThread(threadRef);
-    if (!turnRuns.length) return { error: "no live turn to verify the speaker against" };
+    if (!turnRuns.length) return { error: "no turn in flight to verify the speaker against" };
   }
   const spoke = turnRuns.map((run) => run.request.actor.id);
   for (const run of turnRuns) {

@@ -18,6 +18,12 @@ type ConnectionState = {
   pending?: { method: string; path: string; trace: string; startedAt: number };
 };
 
+export function destroyIfRequestFailed(req: IncomingMessage, res: ServerResponse, err: unknown): boolean {
+  if (err !== req.errored) return false;
+  res.destroy();
+  return true;
+}
+
 export function logUnansweredCloses(server: Server, label: string): void {
   const states = new WeakMap<Socket, ConnectionState>();
   server.on("connection", (socket: Socket) => {
@@ -204,13 +210,6 @@ export function sameOriginRequest(req: IncomingMessage, expectedOrigin: string):
   const site = req.headers["sec-fetch-site"];
   if (typeof site !== "string") return originMatches;
   return site === "same-origin" && (originMatches || origin === undefined || origin === "null");
-}
-
-export function escapeHtml(s: string): string {
-  return s.replace(
-    /[&<>"']/g,
-    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] ?? c,
-  );
 }
 
 const SVG_DOCUMENT = /^<svg[\s>][\s\S]*<\/svg>$/i;

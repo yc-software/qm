@@ -10,7 +10,9 @@ import { testDatabaseUrl, testMap } from "./support/test-database.ts";
 
 const base = { owner: "josh", createdBy: "josh", ownerScopeId: scopeId("personal", "josh") };
 
-function deps(fired: string[], turns: TurnRequest[]) {
+type FireLoop = NonNullable<Parameters<typeof createScheduler>[0]["fireLoop"]>;
+
+function deps(turns: TurnRequest[], fireLoop?: FireLoop) {
   const crons = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
   return {
     crons,
@@ -24,18 +26,22 @@ function deps(fired: string[], turns: TurnRequest[]) {
         turns.push(req);
         return { status: "ok", reply: "done" };
       },
-      fireLoop: async (loopId, fireKey) => {
-        fired.push(`${loopId}:${fireKey}`);
-        return { status: "ok", note: "worked 1" };
-      },
+      ...(fireLoop && { fireLoop }),
     }),
   };
 }
 
+const recording =
+  (fired: string[]): FireLoop =>
+  async (loopId, fireKey) => {
+    fired.push(`${loopId}:${fireKey}`);
+    return { status: "ok", note: "worked 1" };
+  };
+
 test("a loop-backed cron fires the loop instead of running a bare turn", async () => {
   const fired: string[] = [];
   const turns: TurnRequest[] = [];
-  const d = deps(fired, turns);
+  const d = deps(turns, recording(fired));
   const cron = await d.crons.create({ ...base, schedule: { everyMs: 60_000 }, action: "fire loop L1", loopId: "L1" });
   await d.scheduler.tick(cron.createdAt + 60_000);
   assert.equal(fired.length, 1);
@@ -50,7 +56,7 @@ test("a loop-backed cron fires the loop instead of running a bare turn", async (
 test("a plain cron still runs a turn and never touches the loop path", async () => {
   const fired: string[] = [];
   const turns: TurnRequest[] = [];
-  const d = deps(fired, turns);
+  const d = deps(turns, recording(fired));
   const cron = await d.crons.create({ ...base, schedule: { everyMs: 60_000 }, action: "say hi" });
   await d.scheduler.tick(cron.createdAt + 60_000);
   assert.deepEqual(fired, []);
@@ -58,21 +64,8 @@ test("a plain cron still runs a turn and never touches the loop path", async () 
 });
 
 test("a failing loop fire is recorded on the cron's fire log and the schedule advances", async () => {
-  const turns: TurnRequest[] = [];
-  const crons = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
-  const scheduler = createScheduler({
-    ...singleProcessDeps(),
-    crons,
-    deliveries: { enqueue: async () => ({ id: "d" }) } as never,
-    idempotency: createIdempotencyStore(testMap()),
-    identity: { refresh: async () => {}, classify: () => ({ type: "internal" as const }) } as never,
-    run: async (req: TurnRequest): Promise<TurnResult> => {
-      turns.push(req);
-      return { status: "ok" };
-    },
-    fireLoop: async () => {
-      throw new Error("loop exploded");
-    },
+  const { crons, scheduler } = deps([], async () => {
+    throw new Error("loop exploded");
   });
   const cron = await crons.create({ ...base, schedule: { everyMs: 60_000 }, action: "fire loop L1", loopId: "L1" });
   await scheduler.tick(cron.createdAt + 60_000);
@@ -86,18 +79,7 @@ test("a failing loop fire is recorded on the cron's fire log and the schedule ad
 
 test("a loop-backed cron fails closed when the loop service is unavailable", async () => {
   const turns: TurnRequest[] = [];
-  const crons = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
-  const scheduler = createScheduler({
-    ...singleProcessDeps(),
-    crons,
-    deliveries: { enqueue: async () => ({ id: "d" }) } as never,
-    idempotency: createIdempotencyStore(testMap()),
-    identity: { refresh: async () => {}, classify: () => ({ type: "internal" as const }) } as never,
-    run: async (req: TurnRequest): Promise<TurnResult> => {
-      turns.push(req);
-      return { status: "ok" };
-    },
-  });
+  const { crons, scheduler } = deps(turns);
   const cron = await crons.create({ ...base, schedule: { everyMs: 60_000 }, action: "fire loop L1", loopId: "L1" });
   await scheduler.tick(cron.createdAt + 60_000);
   const { runs } = await crons.listFires(cron.id);

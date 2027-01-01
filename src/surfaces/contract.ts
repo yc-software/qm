@@ -31,11 +31,19 @@ export interface ExternalAudienceAccess {
 }
 
 export type TurnSurfaceOrigin = {
-  author: Pick<SurfaceUser, "surface" | "account" | "id">;
+  author: Pick<SurfaceUser, "surface" | "account"> & { id?: string };
   workspace: string;
   policyNamespace?: string;
   replyThread?: string;
-} & ({ audience: "internal" } | { audience: "external"; access: ExternalAudienceAccess });
+  outboxOnly?: true;
+  connectorSource?: ConnectorSource;
+} & ({ audience: "internal" } | { audience: "external"; access: ExternalAudienceAccess; guests?: true });
+
+export type ConnectorSource = { connector: string; account: string; chatId: string; messageId: string };
+
+export function accountOf(origin: TurnSurfaceOrigin): SurfaceAccount {
+  return { id: origin.author.account, workspace: origin.workspace };
+}
 
 interface OutboundMessage {
   text: string;
@@ -47,6 +55,7 @@ export interface SurfaceAction {
   id: string;
   label: string;
   style: "primary" | "danger" | "default";
+  userIds?: readonly string[];
 }
 
 export interface SurfaceCapabilities {
@@ -55,7 +64,12 @@ export interface SurfaceCapabilities {
   nativeActor: boolean;
   externalParticipants: boolean;
   textOnly: boolean;
+  groupsAreExternal?: true;
+  noFiles?: true;
+  hostSignIn?: true;
 }
+
+export const NON_WEB_PATHS = "skills' non-web paths apply, such as an ordinary authorization link";
 
 export interface SurfacePromptHints {
   mentionSyntax: string;
@@ -68,6 +82,7 @@ export interface Surface<Native = unknown> {
   readonly kind: string;
   readonly label: string;
   readonly mark?: string;
+  readonly url?: string;
   readonly capabilities: SurfaceCapabilities;
   readonly promptHints: SurfacePromptHints;
   post(ref: SurfaceRef, message: OutboundMessage, idempotencyKey: string): Promise<void>;

@@ -23,12 +23,15 @@ export interface TurnSkillsContext {
   deps: Pick<OrchestratorDeps, "sandbox" | "skills" | "skillBundles" | "errors">;
   scopeId: ScopeId;
   sessionId: string;
-  turnSessionDir: string;
+  turnSessionKey: string;
   visibleSkillsForTurn: (sources?: readonly string[]) => Promise<SkillResolution[]>;
   accessResource: (id: string) => Promise<SandboxAccessPlan>;
   provisionResource: (access: SandboxAccessPlan) => Promise<SandboxHandle>;
   provision: () => Promise<SandboxHandle>;
 }
+
+const treeIdentity = (skill: { id: string; version: number; signature: string }) =>
+  hashId([skill.id, String(skill.version), skill.signature], 16);
 
 export function createTurnSkills(ctx: TurnSkillsContext) {
   const {
@@ -36,17 +39,16 @@ export function createTurnSkills(ctx: TurnSkillsContext) {
     deps,
     scopeId,
     sessionId,
-    turnSessionDir,
+    turnSessionKey,
     visibleSkillsForTurn,
     accessResource,
     provisionResource,
     provision,
   } = ctx;
-  const skillsRoot = (r: SkillResolution) =>
-    `${SKILLS_ROOT}/${turnSessionDir.split("/").at(-1)}/${hashId([r.skill!.id, String(r.skill!.version)], 16)}`;
+  const skillsRoot = (r: SkillResolution) => `${SKILLS_ROOT}/${turnSessionKey}/${treeIdentity(r.skill!)}`;
   const laidTrees = new Set<string>();
   const materializeSkillTree = async (handle: SandboxHandle, r: SkillResolution): Promise<void> => {
-    const treeKey = `${handle.resourceId ?? handle.id}:${skillDir(skillsRoot(r), r)}`;
+    const treeKey = `${handle.resourceId ?? handle.id}:${handle.restarts}:${skillDir(skillsRoot(r), r)}`;
     if (laidTrees.has(treeKey)) return;
     try {
       const bundles = r.screenedBundles ?? (deps.skillBundles ? await loadActiveBundles(deps.skillBundles, [r]) : []);
@@ -110,7 +112,7 @@ export function createTurnSkills(ctx: TurnSkillsContext) {
   };
   const pruneSkills = async (handle: SandboxHandle): Promise<void> => {
     const visible = (await visibleSkillsForTurn()).flatMap((r) => (r.skill ? [r.skill, ...r.shadowed] : []));
-    const keep = new Set(visible.map((skill) => hashId([skill.id, String(skill.version)], 16)));
+    const keep = new Set(visible.map(treeIdentity));
     const stale = new Set<string>();
     const listed = await deps.sandbox
       .listDir(handle, SKILLS_ROOT)

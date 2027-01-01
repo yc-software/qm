@@ -8,9 +8,11 @@ import { createServer } from "../src/api/server.ts";
 import { apiRoutes } from "../src/api/routes/index.ts";
 import { sendJson } from "../src/api/http.ts";
 import type { ApiCtx, Route } from "../src/api/routes/route.ts";
-import { deriveKey, seal } from "../plugins/portal/src/session.ts";
+import { seal } from "../plugins/chassis/src/sealed.ts";
+import { deriveKey } from "../plugins/portal/src/session.ts";
 import { signedHeaders, withSourceAuthNonce } from "../plugins/chassis/src/core-client.ts";
 import { mintPortalIdentity, PORTAL_IDENTITY_HEADER, type PortalIdentity } from "../src/auth/portal-identity.ts";
+import { testCore } from "./support/build-app.ts";
 
 const SIGNING = "browser-session-signing-secret-0123456789";
 const PORTAL_IDENTITY = "browser-session-identity-secret-0123456789";
@@ -18,13 +20,13 @@ const CAPABILITY = "browser-session-capability-secret-0123456789";
 const SESSION = "browser-session-cookie-secret-0123456789abc";
 const ORIGIN = "https://qm.example.com";
 
-const seen: { actor: unknown; principalId: string | null; body: unknown; dropOwner: unknown }[] = [];
+const seen: { actor: unknown; principalId: string | null; body: unknown; relayed: unknown }[] = [];
 const echo = (ctx: ApiCtx): void => {
   seen.push({
     actor: ctx.actor,
     principalId: ctx.url.searchParams.get("principalId"),
     body: ctx.body,
-    dropOwner: ctx.req.headers["x-drop-owner"],
+    relayed: ctx.req.headers["x-as-principal"],
   });
   sendJson(ctx.res, 200, { ok: true });
 };
@@ -75,6 +77,7 @@ async function withServer(
   overrides: Partial<Pick<ServerDeps, "portalSession" | "portalUrl" | "production" | "identity">> = {},
 ): Promise<void> {
   const server = createServer({} as App, {
+    ...testCore(),
     production: true,
     signingSecret: SIGNING,
     capabilitySecret: CAPABILITY,
@@ -322,10 +325,10 @@ test("deactivated people and relay-only identity headers get nothing from a cook
       assert.equal(undeclared.status, 401);
       seen.length = 0;
       const smuggled = await fetch(`${base}/v1/test/browser-read`, {
-        headers: { cookie: sessionCookie(), "x-drop-owner": "bob" },
+        headers: { cookie: sessionCookie(), "x-as-principal": "bob" },
       });
       assert.equal(smuggled.status, 200);
-      assert.equal(seen[0]?.dropOwner, undefined);
+      assert.equal(seen[0]?.relayed, undefined);
     },
     { identity },
   );

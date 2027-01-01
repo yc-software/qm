@@ -2,10 +2,10 @@ import { isModelProvider, parseProviderBaseUrl } from "./provider-endpoints.ts";
 import { perTenant } from "../tenants/cache.ts";
 import { boundTenant } from "../tenants/context.ts";
 
-export const CUSTOM_PROVIDER_PROTOCOLS = ["openai", "openai-responses", "anthropic"] as const;
+export const CUSTOM_PROVIDER_PROTOCOLS = ["openai", "openai-responses", "anthropic", "ollama"] as const;
 export type CustomProviderProtocol = (typeof CUSTOM_PROVIDER_PROTOCOLS)[number];
 
-interface CustomModelSpec {
+export interface CustomModelSpec {
   id: string;
   name?: string;
   reasoning?: boolean;
@@ -80,6 +80,7 @@ export interface CustomRuntimeModel {
 }
 
 const CUSTOM_MODEL_PREFIX = "custom/";
+export const KEYLESS_ENDPOINT = "unused";
 const DEFAULT_CONTEXT_WINDOW = 128_000;
 const DEFAULT_MAX_TOKENS = 8_192;
 
@@ -89,6 +90,10 @@ function customProviderApi(protocol: CustomProviderProtocol): CustomRuntimeModel
   return "openai-completions";
 }
 
+export function customProviderEndpoint(provider: Pick<CustomProviderSpec, "protocol" | "baseUrl">): string {
+  return provider.protocol === "ollama" ? `${provider.baseUrl}/v1` : provider.baseUrl;
+}
+
 function toRuntimeModel(provider: CustomProviderSpec, m: CustomModelSpec): CustomRuntimeModel {
   return {
     id: `${CUSTOM_MODEL_PREFIX}${provider.id}/${m.id}`,
@@ -96,7 +101,7 @@ function toRuntimeModel(provider: CustomProviderSpec, m: CustomModelSpec): Custo
     name: m.name?.trim() || m.id,
     provider: provider.id,
     api: customProviderApi(provider.protocol),
-    baseUrl: provider.baseUrl,
+    baseUrl: customProviderEndpoint(provider),
     reasoning: m.reasoning ?? false,
     input: ["text"],
     cost: { input: m.input ?? 0, output: m.output ?? 0, cacheRead: 0, cacheWrite: 0 },
@@ -142,6 +147,10 @@ export function isCustomModelId(id: string): boolean {
   return boundTenant() !== undefined && state().registry.has(id);
 }
 
+export function customProviderName(id: string): string | undefined {
+  return state().providers.find((provider) => provider.id === id)?.name;
+}
+
 export function customModelCatalog(): Array<{ id: string; name: string; provider: string }> {
   return [...state().registry.values()].map((m) => ({ id: m.id, name: m.name, provider: m.provider }));
 }
@@ -155,7 +164,7 @@ export function customModelsJson(): { providers: Record<string, unknown> } | und
         spec.id,
         {
           name: spec.name,
-          baseUrl: spec.baseUrl,
+          baseUrl: customProviderEndpoint(spec),
           api: customProviderApi(spec.protocol),
           models: [...registry.values()]
             .filter((m) => m.provider === spec.id)

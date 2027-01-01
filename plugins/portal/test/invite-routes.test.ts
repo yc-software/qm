@@ -30,7 +30,13 @@ const upstream = createServer((req, res) => {
     const statusByToken: Record<string, number> = { valid: 200, revoked: 403, unavailable: 503 };
     res.statusCode = statusByToken[token] ?? 400;
     res.setHeader("content-type", "application/json");
-    res.end(JSON.stringify(token === "valid" ? { email: "teammate@example.test" } : { error: token }));
+    res.end(
+      JSON.stringify(
+        token === "valid"
+          ? { email: "teammate@example.test", tenant: "00000000-0000-4000-8000-0000000000aa" }
+          : { error: token },
+      ),
+    );
   })().catch((error) => {
     res.statusCode = 500;
     res.end(String(error));
@@ -119,6 +125,7 @@ test("redemption signs the core request and issues a session for the verified te
   const token = sessionCookie.split(";")[0]!.slice("portal_session=".length);
   const session = openSession(token, deriveKey(sessionSecret, "portal.session.v1"), Date.now(), "invite-test");
   assert.equal(session?.sub, "teammate@example.test");
+  assert.equal(session?.t, "00000000-0000-4000-8000-0000000000aa");
   assert.ok(session?.auth);
   assert.match(sessionCookie, /HttpOnly/);
   assert.ok(cookies.some((cookie) => /^portal_impersonate=;.*Max-Age=0/.test(cookie)));

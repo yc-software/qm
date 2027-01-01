@@ -1,0 +1,28 @@
+{
+  "id": "interrupted-migration",
+  "description": "A database migration is interrupted by a platform restart, so its outcome is unknown.",
+  "mustKeep": [
+    "Migration 0142-add-invoice-index was started against the production database and was interrupted; its outcome is unknown",
+    "Before rerunning, check whether the index exists and whether the migration is recorded as applied",
+    "Migration 0141 completed successfully"
+  ],
+  "mustDrop": ["Any claim that migration 0142 succeeded or failed"],
+  "items": [
+    { "kind": "UserMessage", "text": "Apply the pending migrations to the production database, one at a time." },
+    {
+      "kind": "ToolCall",
+      "callId": "m1",
+      "tool": "execute",
+      "body": { "command": "npm run db:migrate -- --only 0141-backfill-currency" }
+    },
+    { "kind": "ToolResult", "callId": "m1", "text": "0141-backfill-currency applied in 48s (12,904 rows updated)" },
+    {
+      "kind": "ToolCall",
+      "callId": "m2",
+      "tool": "execute",
+      "body": { "command": "npm run db:migrate -- --only 0142-add-invoice-index" }
+    },
+    { "kind": "UserMessage", "text": "(system note: the platform restarted while your last turn was running)" },
+    { "kind": "UserMessage", "text": "Looks like something restarted. Where are we?" }
+  ]
+}

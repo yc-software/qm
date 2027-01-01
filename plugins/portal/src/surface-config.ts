@@ -1,4 +1,5 @@
 import { LRUCache } from "lru-cache";
+import { errMessage } from "../../chassis/src/errors.ts";
 
 export interface SurfaceConfig {
   accent?: string;
@@ -16,7 +17,7 @@ interface Entry {
 
 export function createSurfaceConfigs(
   neutralAccent: string,
-  fetchConfig: (tenant?: string, sub?: string) => Promise<SurfaceConfig | null>,
+  fetchConfig: (tenant?: string, sub?: string) => Promise<SurfaceConfig>,
 ) {
   const entries = new LRUCache<string, Entry>({ max: 1_000 });
   const entry = (tenant?: string): Entry => {
@@ -29,7 +30,10 @@ export function createSurfaceConfigs(
     return found;
   };
   async function load(e: Entry, tenant?: string, sub?: string): Promise<void> {
-    const body = await fetchConfig(tenant, sub).catch(() => null);
+    const body = await fetchConfig(tenant, sub).catch((error: unknown) => {
+      console.warn(`[portal] surface config unavailable: ${errMessage(error)}`);
+      return null;
+    });
     if (!body) return;
     e.accent = body.accent ?? neutralAccent;
     e.selfLabel = body.selfLabel;

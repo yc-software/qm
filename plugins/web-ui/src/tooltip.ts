@@ -47,6 +47,7 @@ const attached = new WeakMap<Element, TooltipBinding>();
 interface TooltipBinding {
   text: TooltipText;
   enter: () => void;
+  focus: () => void;
   leave: () => void;
 }
 
@@ -60,11 +61,14 @@ export function attachTooltip(el: Element, text: TooltipText): void {
   const binding: TooltipBinding = {
     text,
     enter: () => showTooltip(el, binding.text),
+    focus: () => {
+      if (el.matches(":focus-visible")) binding.enter();
+    },
     leave: () => hideTooltip(el),
   };
   attached.set(el, binding);
   el.addEventListener("mouseenter", binding.enter);
-  el.addEventListener("focus", binding.enter);
+  el.addEventListener("focus", binding.focus);
   el.addEventListener("mouseleave", binding.leave);
   el.addEventListener("blur", binding.leave);
   el.addEventListener("click", binding.leave);
@@ -75,7 +79,7 @@ function detachTooltip(el: Element): void {
   if (!binding) return;
   attached.delete(el);
   el.removeEventListener("mouseenter", binding.enter);
-  el.removeEventListener("focus", binding.enter);
+  el.removeEventListener("focus", binding.focus);
   el.removeEventListener("mouseleave", binding.leave);
   el.removeEventListener("blur", binding.leave);
   el.removeEventListener("click", binding.leave);

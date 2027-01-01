@@ -13,6 +13,7 @@ import type { CapabilityClaims } from "../../src/auth/capability-token.ts";
 import { createPostgresSessionStore } from "../../src/sessions/postgres-session-store.ts";
 import { testAdvisoryLock, testDatabaseUrl, testMap } from "./test-database.ts";
 import { createPostgresRunStore } from "../../src/runs/postgres-run-store.ts";
+import { personalScope } from "../../src/types.ts";
 
 export async function swarmFixture(
   options: {
@@ -74,7 +75,7 @@ export async function swarmFixture(
     defaultBackend: "modal",
     lock,
     canUseScope: async (actorId, scopeId) =>
-      scopeId === `personal:${actorId}` || (options.channel !== undefined && scopeId === `channel:${options.channel}`),
+      scopeId === personalScope(actorId) || (options.channel !== undefined && scopeId === `channel:${options.channel}`),
   });
   const sandbox = createSandboxRouter({
     backends: { modal: backend },
@@ -85,7 +86,7 @@ export async function swarmFixture(
   const root = await sessions.getOrCreateByThread(
     `web:alice:${randomUUID()}`,
     options.channel ? "channel" : "dm",
-    options.channel ? `channel:${options.channel}` : "personal:alice",
+    options.channel ? `channel:${options.channel}` : personalScope("alice"),
     undefined,
     "web",
   );
@@ -117,7 +118,8 @@ export async function swarmFixture(
       runAttempt: claim.attempts,
       runLeaseToken: claim.leaseToken!,
       threadRef: root.threadRef,
-      liveActor: true,
+      internalAudience: true,
+      personAuthority: true,
       exp: Date.now() + 60_000,
       ...(options.runtime?.botActor ? { botActor: true } : {}),
       ...options.claims,
@@ -171,6 +173,18 @@ export async function swarmFixture(
       done: () => runs.complete(run.id, claim.leaseToken!, { status: "ok", reply: "done" }),
     };
   };
+  const runForMessage = async (messageId: string) =>
+    (await runs.list()).find((run) => run.request.swarm?.messageId === messageId);
+  const claimTurn = async (runId: string) => {
+    const claimed = (await runs.claimById(runId, "worker", 60_000))!;
+    const input = {
+      ...claimed.request,
+      runId: claimed.id,
+      runLeaseToken: claimed.leaseToken!,
+      attempt: claimed.attempts,
+    };
+    return { claimed, input };
+  };
   return {
     service,
     serviceOptions,
@@ -188,6 +202,8 @@ export async function swarmFixture(
     caller,
     workerCaller,
     rootTurn,
+    runForMessage,
+    claimTurn,
     template,
   };
 }

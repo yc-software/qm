@@ -2,7 +2,7 @@ import type { Item } from "../src/items.ts";
 import { item } from "./item-fixture.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { itemsToMessages, forkCutSeq } from "../src/core-bridge.ts";
+import { itemsToMessages, forkCutSeq, forkCutSinceSeq } from "../src/core-bridge.ts";
 
 const LOG: Item[] = [
   item("UserMessage", { seq: 0, createdAt: 0, text: "first" }),
@@ -43,4 +43,20 @@ test("an unsaved live prompt maps to the next saved user entry after the last sa
     { role: "assistant" },
   ];
   assert.equal(forkCutSeq(LOG, resumed, 3), 3);
+});
+
+test("the cut needs only the items after the fork point's saved entry", () => {
+  const live = [...itemsToMessages(LOG.slice(0, 4)), { role: "user", content: "second" }, { role: "assistant" }];
+  for (const rows of [ROWS, live])
+    for (let index = 0; index < rows.length; index++) {
+      const since = forkCutSinceSeq(rows, index);
+      assert.equal(
+        forkCutSeq(
+          LOG.filter((e) => e.seq >= since),
+          rows,
+          index,
+        ),
+        forkCutSeq(LOG, rows, index),
+      );
+    }
 });

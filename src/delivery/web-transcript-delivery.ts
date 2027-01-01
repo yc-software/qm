@@ -29,11 +29,6 @@ export function turnRecordedFailure(tail: readonly Item[], note: { notBefore: nu
 type Disposition = "deliver" | "record" | "settle";
 
 function classify(d: Delivery): Disposition {
-  if (d.destination.type === "webhook") {
-    const recorded =
-      d.provenance?.sourceThreadRef === d.destination.target && d.provenance.sourceAssistantEntrySeq !== undefined;
-    return d.text.trim() && !recorded ? "record" : "deliver";
-  }
   if (d.destination.type !== "web") return "deliver";
   if (d.destination.webTranscript && d.text.trim()) return "record";
   if (!d.provenance) return "deliver";
@@ -42,7 +37,13 @@ function classify(d: Delivery): Disposition {
   return "settle";
 }
 
-const transcribed = (type: string): boolean => type === "web" || type === "webhook";
+const transcribed = (type: string): boolean => type === "web";
+
+function viaBody(d: Delivery, via: string): Record<string, unknown> {
+  const sourceTitle = d.provenance?.sourceTitle?.trim();
+  const sourceId = d.provenance?.sourceId;
+  return { via, ...(sourceTitle ? { sourceTitle } : {}), ...(sourceId ? { sourceId } : {}) };
+}
 
 export function withWebTranscriptDeliveries(
   store: DeliveryStore,
@@ -77,12 +78,19 @@ export function withWebTranscriptDeliveries(
         kind: "UserMessage",
         text: d.text,
         externalId: reply.ts,
-        body: { name: reply.name, slackReplyReceipt: true, deliveryKey: d.idempotencyKey },
+        body: { name: reply.name, speakerId: reply.speakerId, slackReplyReceipt: true, deliveryKey: d.idempotencyKey },
       };
     } else if (failure) {
       item = turnFailureItem(d.text, failure.runId);
     } else {
-      item = { kind: "AgentMessage", text: d.text, body: via ? { via } : {} };
+      item = {
+        kind: "AgentMessage",
+        text: d.text,
+        body: {
+          ...(via ? viaBody(d, via) : {}),
+          ...(d.destination.persona ? { personaId: d.destination.persona.id } : {}),
+        },
+      };
     }
     const inserted = await sessions.appendDelivery({ sessionId: session.id, turnId }, item);
     if (!inserted) return true;
@@ -154,18 +162,27 @@ export function withWebTranscriptDeliveries(
     return out;
   };
 
+  const recordSlackReply = async (delivery: Delivery): Promise<void> => {
+    if (delivery.destination.webTranscript?.kind !== "slack_reply") return;
+    try {
+      await recordedForDelivery(delivery);
+    } catch (error) {
+      swallow("slack reply transcript write (will retry)", error);
+    }
+  };
+
   return {
     ...store,
     async enqueue(input) {
       const delivery = await store.enqueue(input);
-      if (delivery.destination.webTranscript?.kind === "slack_reply") {
-        try {
-          await recordedForDelivery(delivery);
-        } catch (error) {
-          swallow("slack reply transcript write (will retry)", error);
-        }
-      }
+      await recordSlackReply(delivery);
       return delivery;
+    },
+    async enqueueMany(inputs) {
+      if (!inputs.length) return [];
+      const deliveries = await store.enqueueMany(inputs);
+      for (const delivery of deliveries) await recordSlackReply(delivery);
+      return deliveries;
     },
     async pending(type, sourceThreadRef) {
       const rows = await store.pending(type, sourceThreadRef);

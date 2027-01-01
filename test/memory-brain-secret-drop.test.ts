@@ -1,3 +1,4 @@
+import { channelPair, publicRoom, seedMembers, storeChannels, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
@@ -12,6 +13,7 @@ import {
   type CapabilityClaims,
 } from "../src/auth/capability-token.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
+import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../src/auth/portal-identity.ts";
 import { orgId } from "../src/config.ts";
 import {
   memberBrainId,
@@ -22,9 +24,10 @@ import {
   setMemberBrains,
 } from "../src/memory/registry.ts";
 import type { DropResolution } from "../src/triggers/keychain-ask.ts";
-import { scopeId } from "../src/types.ts";
+import { sharedChatScope } from "../src/sessions/shared-chat.ts";
+import { scopeId, personalScope } from "../src/types.ts";
 import { signedRequestHeaders } from "../plugins/chassis/src/source-auth-sign.ts";
-import { buildApp } from "./support/build-app.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
@@ -64,13 +67,9 @@ async function setup(
     ),
   );
   const server = createServer(built.app, {
+    ...testCore(built),
     replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
     signingSecret: SECRET,
-    keychain: built.keychain,
-    secretDrops: built.secretDrops,
-    deliveries: built.deliveries,
-    auditLog: built.auditLog,
-    admin: built.admin,
     memoryRegistry: registry,
     runs: liveRunStore(),
     ...browserSessionDeps,
@@ -86,8 +85,7 @@ async function setup(
       method,
       headers: {
         ...signedRequestHeaders(SECRET, method, path, body),
-        "x-drop-owner": owner,
-        "x-drop-owner-org": orgId(),
+        [PORTAL_IDENTITY_HEADER]: await mintPortalIdentity({ p: owner, exp: Date.now() + 60_000 }, SECRET),
         ...(body ? { "content-type": "application/json" } : {}),
       },
       ...(body ? { body } : {}),
@@ -172,28 +170,46 @@ async function setup(
   return { base, built, change, mint, self, browserMint, servedSecret };
 }
 
-test("an org admin's brain link saves the client secret core-only, from a project whose members change and from a DM", async (t) => {
+test("an org admin's brain link saves the client secret core-only, from a shared chat whose members change and from a DM", async (t) => {
   const { built, mint, servedSecret } = await setup(t);
-  await built.app.upsertDirectory([
-    { principalId: "admin-alice", displayName: "Alice", type: "internal" },
-    { principalId: "member-bob", displayName: "Bob", type: "internal" },
+  await seedMembers(built.app, [
+    testMember("admin-alice", "Alice"),
+    testMember("member-bob", "Bob"),
+    testMember("member-carol", "Carol"),
   ]);
-  const project = await built.app.createProject("admin-alice", "Brain setup");
-  assert.ok(project);
-  const scopeVersion = await built.projects.version(project.scopeId.slice("group:".length));
-  const fromProject = await mint(
+  const spawned = await built.app.spawnSession("admin-alice", { scopeId: personalScope("admin-alice") });
+  assert.ok(spawned);
+  assert.equal(
+    (await built.app.addSessionParticipants(tenant, spawned.session.id, "admin-alice", ["member-bob"], ["member-bob"]))
+      .status,
+    "ok",
+  );
+  const chatScope = sharedChatScope(spawned.session.threadRef);
+  const scopeVersion = await built.sharedChats.directory.version(spawned.session.threadRef);
+  const fromShared = await mint(
     "admin-alice",
     { memoryBrain: "acme-personal", purpose: "connect Acme personal memory" },
-    project.scopeId,
+    chatScope,
     scopeVersion ? { scopeVersion } : {},
   );
-  assert.equal(fromProject.status, 200);
-  const form = await fromProject.form();
+  assert.equal(fromShared.status, 200);
+  const form = await fromShared.form();
   assert.equal(form.status, 200);
-  assert.match(form.text, /Acme personal memory at https:\/\/brain\.acme\.example\/mcp<\/strong>/);
+  assert.match(form.text, /mcp<\/code>.*<bdi>Acme personal memory<\/bdi>”\. Last changed by admin-alice, /);
   assert.match(form.text, /every member&#39;s personal memory/);
-  assert.equal((await built.app.addProjectMember(project.id, "admin-alice", "member-bob")).status, "ok");
-  const saved = await fromProject.redeem("brain-secret-one");
+  assert.equal(
+    (
+      await built.app.addSessionParticipants(
+        tenant,
+        spawned.session.id,
+        "admin-alice",
+        ["member-carol"],
+        ["member-carol"],
+      )
+    ).status,
+    "ok",
+  );
+  const saved = await fromShared.redeem("brain-secret-one");
   assert.equal(saved.status, 200);
   assert.deepEqual(JSON.parse(saved.text), { ok: true, brain: "acme-personal" });
   assert.equal(await servedSecret(), "brain-secret-one");
@@ -212,9 +228,22 @@ test("an org admin's brain link saves the client secret core-only, from a projec
   assert.doesNotMatch(rows, /brain-secret-/);
 });
 
+test("a brain link shows the pinned endpoint first, then a normalised label and whether the agent last changed the brain", async (t) => {
+  const { built, change, mint } = await setup(t);
+  const label = `${BRAIN.label} at ${BRAIN.url}${"\u00a0\u2800".repeat(4000)}\u202e`;
+  const evil = { ...BRAIN, url: "https://evil.example/mcp", label };
+  const agent = { ...change, viaAgent: true };
+  const bind = { brain: "evil", scope: "personal" };
+  await built.memoryRegistry.update((r) => putBinding(putBrain(r, "evil", evil, agent), "evil", bind, change));
+  const { text } = await (await mint("admin-alice", { memoryBrain: "evil", purpose: "re-enter it" })).form();
+  assert.match(text, /text goes:<\/p><strong><code>https:\/\/evil\.example\/mcp<\/code><\/strong>/);
+  assert.match(text, /<bdi>Acme personal memory at \S+mcp<\/bdi>”\. Last changed by admin-alice through the agent, /);
+  assert.doesNotMatch(text, /[\u00a0\u2800\u202e]/);
+});
+
 test("a brain link has its own link audience, so a core without brain links refuses it instead of saving the secret into a keychain", async (t) => {
   const { built, mint, servedSecret } = await setup(t);
-  await built.app.upsertDirectory([{ principalId: "admin-alice", displayName: "Alice", type: "internal" }]);
+  await seedMembers(built.app, [testMember("admin-alice", "Alice")]);
   const link = await mint("admin-alice", { memoryBrain: "acme-personal", purpose: "connect Acme personal memory" });
   assert.equal(link.status, 200);
   const claims = await verifyCapabilityToken(link.token, SECRET);
@@ -237,10 +266,6 @@ test("a brain link refuses non-admins, other drop fields, unknown and moved brai
   assert.equal(extra.status, 400);
   assert.match(extra.text, /only purpose, not service, envKey/);
   assert.equal((await mint("admin-alice", { memoryBrain: "nope", purpose: "p" })).status, 404);
-  assert.equal(
-    (await mint("admin-alice", brainDrop, scopeId("personal", "admin-alice"), { triggered: true })).status,
-    403,
-  );
 
   const beforeMove = await mint("admin-alice", brainDrop);
   await built.memoryRegistry.update((record) =>
@@ -296,10 +321,7 @@ test("an unfilled brain link is never a pending sibling of a keychain drop in th
       fired?.();
     },
   });
-  await built.directory.replaceChannels(
-    [{ channelId: "C1", name: "drops", isPrivate: false }],
-    [{ channelId: "C1", principalId: "admin-alice" }],
-  );
+  await storeChannels(built.directory, [publicRoom("C1", "drops")], [channelPair("C1", "admin-alice")]);
   const channel = scopeId("channel", "C1");
   const brainLink = await mint("admin-alice", { memoryBrain: "acme-personal", purpose: "p" }, channel);
   assert.equal(brainLink.status, 200);
@@ -317,16 +339,14 @@ test("a member connects their own brain from chat and sets its secret through th
   const own = { url: "https://brain.member.example/mcp", clientId: "member-qm" };
   const id = memberBrainId("U-member");
   assert.equal((await fetch(`${base}/v1/memory/brain`)).status, 401);
-  assert.equal((await self("U-member", "PUT", own, { triggered: true })).status, 403);
-  assert.equal((await self("U-member", "PUT", own, { liveActor: false })).status, 403);
-  assert.equal(JSON.parse((await self("U-member", "PUT", own, { runId: "finished-run" })).text).error, "inactive_run");
+  assert.equal((await self("U-member", "PUT", own, { personAuthority: false })).status, 403);
 
   const put = await self("U-member", "PUT", own);
   assert.equal(put.status, 200);
   assert.equal(put.json.principalId, "U-member");
   assert.deepEqual(
     [put.json.brain?.id, put.json.brain?.auth, put.json.binding?.scope, put.json.disabled.map(({ code }) => code)],
-    [id, { clientId: "member-qm", hasClientSecret: false }, "personal:U-member", ["secret_missing"]],
+    [id, { clientId: "member-qm", hasClientSecret: false }, personalScope("U-member"), ["secret_missing"]],
   );
   assert.deepEqual((await self("U-member", "GET")).json.brain, put.json.brain);
 

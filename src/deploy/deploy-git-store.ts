@@ -13,14 +13,17 @@ import { normalizeRelPath } from "./deploy-fs.ts";
 export interface DeployGitInputFile {
   path: string;
   data: string | Uint8Array;
+  mode?: DeployGitTreeFile["mode"];
 }
 
 export interface DeployGitTreeFile {
   path: string;
   sha: string;
   size: number;
-  mode: "100644";
+  mode: "100644" | "100755";
 }
+
+export type DeployGitBlobRef = Pick<DeployGitTreeFile, "path" | "sha"> & Partial<Pick<DeployGitTreeFile, "mode">>;
 
 export interface DeployGitStore {
   commit(input: {
@@ -34,12 +37,11 @@ export interface DeployGitStore {
   }): Promise<string>;
   treeOf(appId: string, commitSha: string): Promise<DeployGitTreeFile[]>;
   filesOf(appId: string, commitSha: string, paths?: string[]): Promise<DeployGitInputFile[]>;
-  filesIn(appId: string, entries: readonly Pick<DeployGitTreeFile, "path" | "sha">[]): Promise<DeployGitInputFile[]>;
+  filesIn(appId: string, entries: readonly DeployGitBlobRef[]): Promise<DeployGitInputFile[]>;
   bundle(appId: string, commitSha: string): Promise<Uint8Array>;
   setRef(appId: string, ref: string, sha: string): Promise<void>;
   deleteRef(appId: string, ref: string): Promise<void>;
   refOf(appId: string, ref: string): Promise<string | null>;
-  blob(appId: string, sha: string): Promise<Uint8Array | null>;
   repoUrl(appId: string): Promise<string>;
 }
 
@@ -58,7 +60,8 @@ export interface DeployGitStoreOptions {
   archiveBytes?: DurableByteStore;
 }
 
-const CURRENT_REF = "refs/heads/current";
+export const deployCurrentGitRef = "refs/heads/current";
+export const deployCommitRef = (sha: string): string => `refs/deploy-commits/${sha}`;
 const DEFAULT_REPO_ROOT = join(tmpdir(), "qm-deploy-git");
 const GIT_AUTHOR = ["-c", "user.name=QM", "-c", "user.email=deployments@qm.local"];
 const ARCHIVE_ETAG_FILE = "qm-archive-etag";
@@ -134,7 +137,7 @@ export function createDeployGitStore(opts: DeployGitStoreOptions = {}): DeployGi
       await mkdir(repoRoot, { recursive: true });
       await writeFile(bundle, data);
       await git(["init", "--bare", repo]);
-      await git(["--git-dir", repo, "symbolic-ref", "HEAD", CURRENT_REF]);
+      await git(["--git-dir", repo, "symbolic-ref", "HEAD", deployCurrentGitRef]);
       await git(["--git-dir", repo, "fetch", bundle, "+refs/*:refs/*"]);
       await writeFile(join(repo, ARCHIVE_ETAG_FILE), `${archive.etag}\n`, "utf8");
       return repo;
@@ -204,7 +207,7 @@ export function createDeployGitStore(opts: DeployGitStoreOptions = {}): DeployGi
     if (existsSync(join(repo, "HEAD"))) return repo;
     await mkdir(repoRoot, { recursive: true });
     await git(["init", "--bare", repo]);
-    await git(["--git-dir", repo, "symbolic-ref", "HEAD", CURRENT_REF]);
+    await git(["--git-dir", repo, "symbolic-ref", "HEAD", deployCurrentGitRef]);
     return repo;
   }
 
@@ -223,32 +226,25 @@ export function createDeployGitStore(opts: DeployGitStoreOptions = {}): DeployGi
 
   async function treeOf(appId: string, commitSha: string): Promise<DeployGitTreeFile[]> {
     const repo = await ensureRepo(appId);
-    const out = await git(["--git-dir", repo, "ls-tree", "-r", "-z", "--long", commitSha]);
+    const format = "%(objectmode) %(objectname) %(objectsize)%x09%(path)";
+    const out = await git(["--git-dir", repo, "ls-tree", "-r", "-z", `--format=${format}`, commitSha]);
     return out
       .toString("utf8")
       .split("\0")
       .filter(Boolean)
-      .map((entry) => {
-        const m = /^(100644) blob ([0-9a-f]{40})\s+(\d+)\t(.+)$/.exec(entry);
-        if (!m) throw new Error(`unexpected git tree entry: ${entry}`);
-        return { mode: "100644" as const, sha: m[2]!, size: Number(m[3]!), path: m[4]! };
+      .map((entry): DeployGitTreeFile => {
+        const tab = entry.indexOf("\t");
+        const [mode, sha, size] = entry.slice(0, tab).split(" ");
+        const path = entry.slice(tab + 1);
+        if (mode === "100644" || mode === "100755") return { mode, sha: sha!, size: Number(size), path };
+        if (mode === "120000") throw new Error(`${path} is a symlink; symlinks are not deployable`);
+        if (mode === "160000") throw new Error(`${path} is a git submodule; submodules are not deployable`);
+        throw new Error(`unexpected git tree entry: ${entry}`);
       })
       .sort(byPath);
   }
 
-  async function blob(appId: string, sha: string): Promise<Uint8Array | null> {
-    const repo = await ensureRepo(appId);
-    try {
-      return await git(["--git-dir", repo, "cat-file", "-p", sha]);
-    } catch {
-      return null;
-    }
-  }
-
-  async function filesIn(
-    appId: string,
-    entries: readonly Pick<DeployGitTreeFile, "path" | "sha">[],
-  ): Promise<DeployGitInputFile[]> {
+  async function filesIn(appId: string, entries: readonly DeployGitBlobRef[]): Promise<DeployGitInputFile[]> {
     if (entries.length === 0) return [];
     const repo = await ensureRepo(appId);
     const shas = [...new Set(entries.map((entry) => entry.sha))];
@@ -272,7 +268,7 @@ export function createDeployGitStore(opts: DeployGitStoreOptions = {}): DeployGi
     return entries.map((entry) => {
       const data = blobs.get(entry.sha);
       if (!data) throw new Error(`missing blob ${entry.sha} for ${entry.path}`);
-      return { path: entry.path, data };
+      return { path: entry.path, data, mode: entry.mode };
     });
   }
 
@@ -305,7 +301,7 @@ export function createDeployGitStore(opts: DeployGitStoreOptions = {}): DeployGi
         );
         const sha = (await git(["rev-parse", "HEAD"], { cwd: workdir })).toString("utf8").trim();
         await git(
-          ["push", "--quiet", repo, `HEAD:refs/deploy-commits/${sha}`, ...(input.ref ? [`+HEAD:${input.ref}`] : [])],
+          ["push", "--quiet", repo, `HEAD:${deployCommitRef(sha)}`, ...(input.ref ? [`+HEAD:${input.ref}`] : [])],
           { cwd: workdir },
         );
         await persistArchive(input.deploymentId, repo);
@@ -326,7 +322,7 @@ export function createDeployGitStore(opts: DeployGitStoreOptions = {}): DeployGi
       const tmp = await mkdtemp(join(tmpdir(), "qm-deploy-git-bundle-"));
       try {
         const bundle = join(tmp, "repo.bundle");
-        await git(["--git-dir", repo, "bundle", "create", bundle, `refs/deploy-commits/${commitSha}`]);
+        await git(["--git-dir", repo, "bundle", "create", bundle, deployCommitRef(commitSha)]);
         return await readFile(bundle);
       } finally {
         await rm(tmp, { recursive: true, force: true });
@@ -344,13 +340,11 @@ export function createDeployGitStore(opts: DeployGitStoreOptions = {}): DeployGi
     },
     async refOf(appId, ref) {
       const repo = await ensureRepo(appId);
-      try {
-        return (await git(["--git-dir", repo, "rev-parse", "--verify", ref])).toString("utf8").trim();
-      } catch {
-        return null;
-      }
+      const { code, stdout } = await gitResult(["--git-dir", repo, "rev-parse", "--verify", "--quiet", ref], {
+        okExitCodes: [0, 1],
+      });
+      return code === 0 ? stdout.toString("utf8").trim() : null;
     },
-    blob,
     repoUrl: ensureRepo,
   };
 }
@@ -367,7 +361,7 @@ async function writeFiles(root: string, files: DeployGitInputFile[]): Promise<vo
     const rel = normalizeRelPath(file.path);
     const target = resolve(root, rel);
     const back = relative(root, target);
-    if (back.startsWith("..") || isAbsolute(back)) throw new Error(`deploy git file escapes worktree: ${file.path}`);
+    if (back.startsWith("..") || isAbsolute(back)) throw new Error(`app git file escapes worktree: ${file.path}`);
     await mkdir(dirname(target), { recursive: true });
     await writeFile(target, typeof file.data === "string" ? file.data : Buffer.from(file.data));
   }

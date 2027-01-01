@@ -1,26 +1,22 @@
 import { swallowAs } from "../util/errors.ts";
+import { isUuid } from "../../plugins/chassis/src/uuid.ts";
 import { isSystemActor, parseScopeId } from "../types.ts";
+import type { ConnectorSource } from "../surfaces/contract.ts";
 
-export interface PrincipalLinkResolver {
-  canonical(key: string): string | undefined;
-  aliases(key: string): readonly string[];
-}
+import { foldPrincipalId, principalLinks } from "./person-refs.ts";
 
-let links: PrincipalLinkResolver | null = null;
+export { foldPrincipalId, installPrincipalLinks, type PrincipalLinkResolver } from "./person-refs.ts";
 
-export function installPrincipalLinks(resolver: PrincipalLinkResolver | null): void {
-  links = resolver;
-}
+export const TRUSTED_SUBJECT_PREFIX = "oidc:";
 
-export function foldPrincipalId(id: string | null | undefined): string {
-  const s = (id ?? "").trim();
-  return s.includes("@") ? s.toLowerCase() : s;
+export function isTrustedSubject(id: string): boolean {
+  return id.startsWith(TRUSTED_SUBJECT_PREFIX);
 }
 
 export function canonicalPerson(id: string): string {
   const key = foldPrincipalId(id);
   if (!key) return id;
-  return links?.canonical(key) ?? id;
+  return principalLinks()?.canonical(key) ?? id;
 }
 
 export class UnattestableActor extends Error {
@@ -35,7 +31,7 @@ export class OutsideAudience extends Error {
 }
 
 export const UNATTESTABLE_ACTOR_FIX =
-  "Link this member to a principal id of 1 to 256 visible ASCII characters with POST /v1/admin/principal-links (docs/principal-links.md).";
+  "Link this member to a principal id of 1 to 256 visible ASCII characters with POST /v1/admin/principal-links.";
 
 export function attestableActor(id: unknown): string | undefined {
   return typeof id === "string" && /^[\x21-\x7e]{1,256}$/.test(id) ? id : undefined;
@@ -46,11 +42,21 @@ export function attestableAudience(actorId: string | undefined, scope: string | 
   return kind === "personal" && !isSystemActor(actorId) && samePerson(actorId, ref);
 }
 
-export type AttestAudience = "personal" | "any";
+export function ownPrivateConversation(
+  actorId: string | undefined,
+  scope: string | undefined,
+  audienceScope: string | undefined,
+): boolean {
+  return attestableAudience(actorId, scope) && attestableAudience(actorId, audienceScope);
+}
+
+export type AttestAudience = "personal" | "any" | "guests";
 
 export interface AttestingTurn {
   actAsActor?: boolean;
   botActor?: boolean;
+  messageId?: string;
+  source?: ConnectorSource;
 }
 
 export function attestsInAudience(
@@ -61,7 +67,9 @@ export function attestsInAudience(
 ): boolean {
   if (turn.botActor === true) return false;
   if (attestableAudience(actorId, scope)) return true;
-  return audience === "any" && turn.actAsActor === true && !!actorId && !isSystemActor(actorId);
+  return (
+    (audience === "any" || audience === "guests") && turn.actAsActor === true && !!actorId && !isSystemActor(actorId)
+  );
 }
 
 export function attestedPerson(id: string | undefined, callee: string): string {
@@ -74,12 +82,25 @@ export function attestedPerson(id: string | undefined, callee: string): string {
 export function personIds(id: string): string[] {
   const key = foldPrincipalId(id);
   if (!key) return [];
-  const canonical = links?.canonical(key) ?? id.trim();
-  return [canonical, ...(links?.aliases(foldPrincipalId(canonical)) ?? [])];
+  const canonical = principalLinks()?.canonical(key) ?? id.trim();
+  return [canonical, ...(principalLinks()?.aliases(foldPrincipalId(canonical)) ?? [])];
+}
+
+export const ACTOR_HEADERS: readonly string[] = ["x-qm-actor", "x-qm-actor-aliases"];
+
+export function attestedActorHeaders(actor: string): Record<string, string> {
+  const aliases = [...new Set(personIds(actor))].filter((id) => id !== actor && attestableActor(id));
+  return { "x-qm-actor": actor, "x-qm-actor-aliases": JSON.stringify(aliases) };
 }
 
 export function ownsWebThread(threadRef: string, id: string): boolean {
   return personIds(id).some((owner) => threadRef.startsWith(`web:${owner}:`));
+}
+
+export function freshWebThread(threadRef: string, id: string): boolean {
+  return personIds(id).some(
+    (owner) => threadRef.startsWith(`web:${owner}:`) && isUuid(threadRef.slice(`web:${owner}:`.length)),
+  );
 }
 
 export function rosterIds(id: string): string[] {
@@ -90,7 +111,7 @@ export function rosterIds(id: string): string[] {
 export function personKey(id: string | null | undefined): string {
   const key = foldPrincipalId(id);
   if (!key) return "";
-  return foldPrincipalId(links?.canonical(key) ?? key);
+  return foldPrincipalId(principalLinks()?.canonical(key) ?? key);
 }
 
 export function samePerson(a: string | null | undefined, b: string | null | undefined): boolean {
@@ -98,9 +119,25 @@ export function samePerson(a: string | null | undefined, b: string | null | unde
   return key !== "" && key === personKey(b);
 }
 
+export function hasAllPeople(presentIds: readonly string[], requiredIds: readonly string[]): boolean {
+  if (!requiredIds.length) return false;
+  const present = new Set(presentIds.map(personKey).filter(Boolean));
+  return requiredIds.every((id) => {
+    const key = personKey(id);
+    return key !== "" && present.has(key);
+  });
+}
+
 export interface RosterPerson {
   principalId?: string;
   slackId?: string;
+}
+
+export function directorySlackId(member: RosterPerson | undefined): string | undefined {
+  if (member?.slackId) return member.slackId;
+  if (member?.principalId && !member.principalId.includes("@") && !member.principalId.includes(":"))
+    return member.principalId;
+  return undefined;
 }
 
 export function personKeys(member: RosterPerson | null | undefined, rawId: string): Set<string> {

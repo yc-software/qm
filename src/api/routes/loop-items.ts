@@ -4,17 +4,19 @@ import type { Loop, LoopItem, LoopSourcePayload } from "../../loops/types.ts";
 import { isAccountType } from "../../connectors/oauth.ts";
 import { canonicalJson } from "../../../cli/src/canonical-json.ts";
 import { errMessage } from "../../util/errors.ts";
+import { MAX_INBOUND_FILES } from "../../core/attachments.ts";
 import { publicFetch } from "../../util/network.ts";
+import { ownPrivateConversation } from "../../directory/person.ts";
 import { sendJson } from "../http.ts";
 import { isObj } from "./shared.ts";
 import { withActor, type ApiCtx, type Route } from "./route.ts";
 import {
   requireLoopAuthority,
   loadAdministrable,
-  loopDeps,
   actingPrincipal,
   forInboxLoopsPeople,
   inboxPreviewEnabled,
+  underLoopLifecycleLock,
   type LoopServiceDeps,
 } from "./loops.ts";
 import { parseScopeId } from "../../types.ts";
@@ -31,11 +33,11 @@ import {
 } from "../../loops/inbox-loop.ts";
 import { THINKING_LEVELS } from "../../model/pi-models.ts";
 import { principalDestination } from "../../reach/reach.ts";
+import { normalizeSchedule, validateUserSchedule } from "../../cron/schedule.ts";
 
 const MAX_ITEMS_PER_INGEST = 50;
 const MAX_SOURCE_PAYLOAD_BYTES = 64_000;
 const MAX_PROPOSAL_BYTES = 32_000;
-const MAX_FOLLOWUP_CHARS = 4_000;
 
 function jsonSize(value: unknown): number {
   return JSON.stringify(value)?.length ?? 0;
@@ -94,7 +96,8 @@ function parseIngestEntry(loop: Loop, raw: unknown): IngestEntryInput | { error:
 
 function readableItems(ctx: ApiCtx, loop: Loop): boolean {
   if (!ctx.capability || parseScopeId(loop.ownerScopeId).kind !== "personal") return true;
-  if (ctx.capability.privateScope === true) return true;
+  const { actorId, scopeId, audienceScopeId } = ctx.capability;
+  if (ownPrivateConversation(actorId, scopeId, audienceScopeId)) return true;
   sendJson(ctx.res, 403, {
     error: "forbidden",
     message: "a personal loop's items are reachable only from its owner's own scope",
@@ -137,7 +140,7 @@ async function ingestItems(ctx: ApiCtx): Promise<void> {
     return sendJson(ctx.res, 400, { error: "bad_request", message: `at most ${MAX_ITEMS_PER_INGEST} items per call` });
   }
   const sessionId = ctx.capability.threadRef
-    ? ((await ctx.deps.sessions?.getByThread(ctx.capability.threadRef))?.id ?? undefined)
+    ? ((await ctx.deps.sessions.getByThread(ctx.capability.threadRef))?.id ?? undefined)
     : undefined;
   const entries: IngestEntryInput[] = [];
   for (const [at, raw] of body.items.entries()) {
@@ -155,7 +158,6 @@ async function loadItem(ctx: ApiCtx): Promise<{
   loop: Loop;
   item: LoopItem;
   actorId: string;
-  liveHuman: () => Promise<boolean>;
 } | null> {
   const loaded = await loadAdministrable(ctx);
   if (!loaded) return null;
@@ -170,8 +172,16 @@ async function loadItem(ctx: ApiCtx): Promise<{
     loop: loaded.loop,
     item,
     actorId: loaded.acting.actorId,
-    liveHuman: loaded.acting.liveHuman,
   };
+}
+
+async function ownerInstructs(ctx: ApiCtx, loop: Loop, actorId: string): Promise<boolean> {
+  if (await ctx.app.samePerson(loop.owner, actorId)) return true;
+  sendJson(ctx.res, 403, {
+    error: "forbidden",
+    message: "a loop's agent works with its owner's authority, so only its owner can instruct it",
+  });
+  return false;
 }
 
 const IMAGE_MAX_BYTES = 8_000_000;
@@ -189,6 +199,11 @@ function imageUrlFromItem(item: LoopItem, ctxIndex: number, imageIndex: number):
   return typeof url === "string" && url.startsWith("https://") ? url : null;
 }
 
+function slackFileUrl(url: string): boolean {
+  const { host, pathname } = new URL(url);
+  return host === "files.slack.com" && (pathname.startsWith("/files-pri/") || pathname.startsWith("/files-tmb/"));
+}
+
 async function serveItemImage(ctx: ApiCtx): Promise<void> {
   const loaded = await loadItem(ctx);
   if (!loaded) return;
@@ -200,11 +215,9 @@ async function serveItemImage(ctx: ApiCtx): Promise<void> {
   }
   const url = imageUrlFromItem(item, ctxIndex, imageIndex);
   if (!url) return sendJson(ctx.res, 404, { error: "not_found", message: "no such image on this item" });
-  const host = new URL(url).hostname;
-  const slackHosted = host === "slack.com" || host.endsWith(".slack.com");
   let authHeader: Record<string, string> = {};
-  if (slackHosted) {
-    const tokens = ctx.deps.loopSourceTokens;
+  if (slackFileUrl(url)) {
+    const tokens = ctx.deps.keychain;
     const token = tokens
       ? ((await tokens.connectorAccessToken("slack.com", loop.owner, "personal")) ??
         (await tokens.connectorAccessToken("slack.com", loop.owner)))
@@ -239,11 +252,7 @@ async function serveItemImage(ctx: ApiCtx): Promise<void> {
 async function getItem(ctx: ApiCtx): Promise<void> {
   const loaded = await loadItem(ctx);
   if (!loaded) return;
-  sendJson(
-    ctx.res,
-    200,
-    await itemDetail(ctx, loaded.deps, loaded.loop, (await loaded.deps.items.get(loaded.item.id)) ?? loaded.item),
-  );
+  sendJson(ctx.res, 200, await itemDetail(ctx, loaded.deps, loaded.loop, loaded.item));
 }
 
 async function itemDetail(ctx: ApiCtx, deps: LoopServiceDeps, loop: Loop, item: LoopItem) {
@@ -306,8 +315,6 @@ async function actOnItem(ctx: ApiCtx): Promise<void> {
   }
 
   if (kind === "prioritize" || kind === "ungroup") {
-    if (ctx.capability)
-      return sendJson(ctx.res, 403, { error: "forbidden", message: "only a person can override triage" });
     const priority = LOOP_ITEM_PRIORITIES.find((value) => value === args.priority);
     if (kind === "prioritize" && !priority)
       return sendJson(ctx.res, 400, { error: "bad_request", message: "priority must be urgent, high, normal, or low" });
@@ -362,7 +369,7 @@ async function actOnItem(ctx: ApiCtx): Promise<void> {
         error: "forbidden",
         message: `a Slack bot's turn cannot ${kind} as the loop's owner`,
       });
-    const tokens = ctx.deps.loopSourceTokens;
+    const tokens = ctx.deps.keychain;
     if (!tokens) return sendJson(ctx.res, 404, { error: "not_found", message: "connectors are not wired" });
     const decisionToken = await deps.items.acquireDecision(item.id);
     if (!decisionToken)
@@ -373,9 +380,8 @@ async function actOnItem(ctx: ApiCtx): Promise<void> {
         return sendJson(ctx.res, 409, { error: "already_actioned", message: "this item was already actioned" });
       if (current.proposal?.at !== item.proposal?.at) return draftChanged();
       item = current;
-      const slackClient = ctx.deps.loopSlackClient;
       const result = await adapter.act(
-        { owner: loop.owner, actor: proposalAuthor, tokens, ...(slackClient ? { slackClient } : {}) },
+        { owner: loop.owner, actor: proposalAuthor, tokens, slackClient: ctx.deps.loopSlackClient },
         item,
         kind,
         args,
@@ -394,16 +400,9 @@ async function actOnItem(ctx: ApiCtx): Promise<void> {
     }
   }
 
-  if (!deps.fire) return sendJson(ctx.res, 404, { error: "not_found", message: "loop firing is not wired" });
   if (!(await requireLoopAuthority(ctx, deps, loop))) return;
-  const turn = await deps.fire.itemAction(
-    loop,
-    item,
-    kind,
-    args,
-    loaded.actorId,
-    (await loaded.liveHuman()) ? undefined : { unattended: true },
-  );
+  if (!(await ownerInstructs(ctx, loop, loaded.actorId))) return;
+  const turn = await deps.fire.itemAction(loop, item, kind, args);
   if (!turn.ok) {
     return sendJson(ctx.res, 502, { error: "action_failed", message: turn.userNote ?? "the agent turn did not run" });
   }
@@ -429,7 +428,7 @@ const followUpOptionsSchema = z.object({
         sizeBytes: z.int().min(1).max(1_000_000_000),
       }),
     )
-    .max(10)
+    .max(MAX_INBOUND_FILES)
     .optional(),
 });
 
@@ -447,24 +446,21 @@ async function followUpOnItem(ctx: ApiCtx): Promise<void> {
   const message = typeof body.message === "string" ? body.message.trim() : "";
   if (!message && !options.attachments?.length)
     return sendJson(ctx.res, 400, { error: "bad_request", message: "message required" });
-  if (message.length > MAX_FOLLOWUP_CHARS) {
-    return sendJson(ctx.res, 400, {
-      error: "bad_request",
-      message: `message must be under ${MAX_FOLLOWUP_CHARS} chars`,
-    });
-  }
   if (typeof body.expectedProposalAt === "number" && item.proposal?.at !== body.expectedProposalAt) {
     return sendJson(ctx.res, 409, {
       error: "draft_changed",
       message: "the draft changed; review it before continuing",
     });
   }
-  if (!deps.fire) return sendJson(ctx.res, 404, { error: "not_found", message: "loop firing is not wired" });
+  if (!(await ownerInstructs(ctx, loop, loaded.actorId))) return;
   try {
-    const next = await deps.fire.followUp(loop, item, message || "Please review the attached files.", loaded.actorId, {
-      ...options,
-      ...((await loaded.liveHuman()) ? {} : { unattended: true as const }),
-    });
+    const next = await deps.fire.followUp(
+      loop,
+      item,
+      message || "Please review the attached files.",
+      loaded.actorId,
+      options,
+    );
     sendJson(ctx.res, 200, await itemDetail(ctx, deps, loop, next ?? item));
   } catch (e) {
     sendJson(ctx.res, 502, { error: "followup_failed", message: errMessage(e) });
@@ -487,8 +483,7 @@ export function cronSummary(cron: Cron | null): {
 }
 
 async function getInboxLoop(ctx: ApiCtx): Promise<void> {
-  const deps = loopDeps(ctx);
-  if (!deps) return sendJson(ctx.res, 404, { error: "not_found", message: "loops are not wired on this deployment" });
+  const deps = ctx.deps.loops;
   const acting = actingPrincipal(ctx);
   if (!acting) return;
   const loop =
@@ -502,123 +497,108 @@ async function getInboxLoop(ctx: ApiCtx): Promise<void> {
 export async function ensureSentChat(ctx: ApiCtx): Promise<void> {
   const owner = ctx.actor?.p;
   if (!owner) return sendJson(ctx.res, 403, { error: "forbidden" });
-  const deps = loopDeps(ctx);
-  if (!deps) return sendJson(ctx.res, 404, { error: "not_found" });
+  const deps = ctx.deps.loops;
   const body = isObj(ctx.body) ? ctx.body : {};
   const threadId = typeof body.threadId === "string" ? body.threadId.trim() : "";
-  if (!threadId || threadId.length > 200 || jsonSize(body) > MAX_SOURCE_PAYLOAD_BYTES)
-    return sendJson(ctx.res, 400, { error: "bad_request" });
-  const text = (key: string, max: number): string => (typeof body[key] === "string" ? body[key].slice(0, max) : "");
+  if (!threadId || jsonSize(body) > MAX_SOURCE_PAYLOAD_BYTES) return sendJson(ctx.res, 400, { error: "bad_request" });
+  const text = (key: string): string => (typeof body[key] === "string" ? body[key] : "");
   const accountType = body.accountType === undefined ? "default" : body.accountType;
   const to = addressList(body.to === undefined ? [] : [body.to]);
   const cc = addressList(body.cc === undefined ? [] : [body.cc]);
   if (!isAccountType(accountType) || to === null || cc === null)
     return sendJson(ctx.res, 400, { error: "bad_request", message: "invalid account or recipient headers" });
   const payload = {
-    title: text("subject", 300),
-    from: text("from", 500),
-    snippet: text("text", 50000),
+    title: text("subject"),
+    from: text("from"),
+    snippet: text("text"),
     gmail: {
       threadId,
       accountType,
-      messageId: text("messageId", 200),
-      subject: text("subject", 300),
+      messageId: text("messageId"),
+      subject: text("subject"),
       to: to ?? [],
       cc: cc ?? [],
-      rfcMessageId: text("rfcMessageId", 400),
+      rfcMessageId: text("rfcMessageId"),
     },
     sentChat: true,
   } as LoopSourcePayload;
   const defaults = await ensureDefaultInboxLoops(deps.store, owner);
-  const loop = defaults.find((entry) => entry.sources?.includes("gmail"))!;
+  const loop = defaults.find((entry) => entry.surface === "inbox:gmail")!;
   const dedupeKey = accountType === "default" ? `sent-chat:${threadId}` : `sent-chat:${accountType}:${threadId}`;
-  let item = (await deps.items.byLoop(loop.id)).find((entry) => entry.sourceKey === dedupeKey);
-  const id = item?.id ?? loopItemId(loop.id, dedupeKey);
+  const id = loopItemId(loop.id, dedupeKey);
+  let item = await deps.items.get(id);
   if (!item) {
     await deps.items.ingest([
       {
         loopId: loop.id,
         dedupeKey,
         source: "gmail",
-        summary: text("subject", 300),
+        summary: text("subject"),
         proposal: { data: { body: "" }, by: "human" },
         sourcePayload: payload,
       },
     ]);
-    item = (await deps.items.get(id)) ?? undefined;
+    item = await deps.items.get(id);
   }
   if (!item) return sendJson(ctx.res, 500, { error: "chat_unavailable" });
-  item = (await deps.items.annotate(id, payload, { summary: text("subject", 300) })) ?? item;
+  item = (await deps.items.annotate(id, payload, { summary: text("subject") })) ?? item;
   if (item.actionKind === "sent") item = (await deps.items.reopen(id, { sentReply: true })) ?? item;
   ctx.res.setHeader("Cache-Control", "no-store");
   sendJson(ctx.res, 200, { item: ledgerItemView(item, loop, !!ctx.capability) });
 }
 
 async function ensureInboxSyncCron(ctx: ApiCtx): Promise<void> {
-  const deps = loopDeps(ctx);
-  if (!deps) return sendJson(ctx.res, 404, { error: "not_found", message: "loops are not wired on this deployment" });
+  const deps = ctx.deps.loops;
   const acting = actingPrincipal(ctx);
   if (!acting) return;
   if (!(await inboxPreviewEnabled(ctx.deps, acting.actorId)))
     return sendJson(ctx.res, 403, { error: "feature_disabled" });
   const body = isObj(ctx.body) ? ctx.body : {};
-  const everyMs =
-    typeof body.everyMs === "number" && Number.isFinite(body.everyMs)
-      ? Math.max(5 * 60 * 1000, Math.min(24 * 60 * 60 * 1000 - 1, Math.floor(body.everyMs)))
-      : INBOX_SYNC_DEFAULT_EVERY_MS;
+  const everyMs = typeof body.everyMs === "number" ? body.everyMs : INBOX_SYNC_DEFAULT_EVERY_MS;
   const enable = body.enabled !== false;
   const owner = acting.actorId;
   try {
-    const defaults = await ensureDefaultInboxLoops(deps.store, owner);
-    const requested = typeof body.loopId === "string" ? body.loopId : null;
-    const targets = defaults.filter((loop) => !requested || loop.id === requested);
-    if (!targets.length) return sendJson(ctx.res, 404, { error: "not_found" });
-    const results: Array<{ loop: Loop | null; syncCron: ReturnType<typeof cronSummary> }> = [];
-    for (const loop of targets) {
-      const sync = async () => {
-        const current = (await deps.store.get(loop.id)) ?? loop;
-        const task = inboxSyncCronAction(inboxSource(current) ?? "gmail");
-        let cron = current.cronId ? await ctx.app.getCron(current.cronId) : null;
-        if (!cron && enable) {
-          cron = await ctx.app.createCron({
-            loopId: loop.id,
-            ownerScopeId: loop.ownerScopeId,
-            owner,
-            createdBy: owner,
-            destination: principalDestination(owner, owner),
-            schedule: { everyMs },
-            title: `${loop.name} sync`,
-            action: task,
-          });
-          await deps.store.update(loop.id, { cronId: cron.id });
-        }
-        if (cron) {
-          if (enable && cron.action !== task)
-            await ctx.app.updateCron(cron.id, { action: task, title: `${loop.name} sync` }, acting);
-          await ctx.app.setCronEnabled(cron.id, enable);
-          if (enable && current.state === "paused") await deps.store.setState(loop.id, "enabled");
-        }
-        results.push({
-          loop: await deps.store.get(loop.id),
-          syncCron: cronSummary(cron ? await ctx.app.getCron(cron.id) : null),
-        });
-      };
-      if (deps.lock) await deps.lock.withLock(`loop-lifecycle:${loop.id}`, sync);
-      else await sync();
-    }
-    sendJson(ctx.res, 200, { ...results[0], loops: results });
+    validateUserSchedule(normalizeSchedule({ everyMs }, Date.now()).schedule);
   } catch (err) {
-    sendJson(ctx.res, 400, { error: "bad_request", message: errMessage(err) });
+    return sendJson(ctx.res, 400, { error: "bad_request", message: errMessage(err) });
   }
-}
-
-function serializeItemAction(handler: (ctx: ApiCtx) => Promise<void>): (ctx: ApiCtx) => Promise<void> {
-  return (ctx) => {
-    const lock = loopDeps(ctx)?.lock;
-    return lock && !ctx.capability
-      ? lock.withLock(`loop-lifecycle:${ctx.params.id ?? ""}`, () => handler(ctx))
-      : handler(ctx);
-  };
+  const defaults = await ensureDefaultInboxLoops(deps.store, owner);
+  const requested = typeof body.loopId === "string" ? body.loopId : null;
+  const targets = defaults.filter((loop) => !requested || loop.id === requested);
+  if (!targets.length) return sendJson(ctx.res, 404, { error: "not_found" });
+  const results: Array<{ loop: Loop | null; syncCron: ReturnType<typeof cronSummary> }> = [];
+  for (const loop of targets) {
+    const sync = async () => {
+      const current = (await deps.store.get(loop.id)) ?? loop;
+      const task = inboxSyncCronAction(inboxSource(current) ?? "gmail");
+      let cron = current.cronId ? await ctx.app.getCron(current.cronId) : null;
+      if (!cron && enable) {
+        cron = await ctx.app.createCron({
+          loopId: loop.id,
+          ownerScopeId: loop.ownerScopeId,
+          owner,
+          createdBy: owner,
+          destination: principalDestination(owner, owner),
+          schedule: { everyMs },
+          title: `${loop.name} sync`,
+          action: task,
+        });
+        await deps.store.update(loop.id, { cronId: cron.id });
+      }
+      if (cron) {
+        if (enable && cron.action !== task)
+          await ctx.app.updateCron(cron.id, { action: task, title: `${loop.name} sync` }, acting);
+        await ctx.app.setCronEnabled(cron.id, enable);
+        if (enable && current.state === "paused") await deps.store.setState(loop.id, "enabled");
+      }
+      results.push({
+        loop: await deps.store.get(loop.id),
+        syncCron: cronSummary(cron ? await ctx.app.getCron(cron.id) : null),
+      });
+    };
+    await deps.lock.withLock(`loop-lifecycle:${loop.id}`, sync);
+  }
+  sendJson(ctx.res, 200, { ...results[0], loops: results });
 }
 
 export const loopItemRoutes: ReadonlyArray<Route<ApiCtx>> = [
@@ -641,14 +621,14 @@ export const loopItemRoutes: ReadonlyArray<Route<ApiCtx>> = [
         path: "/v1/loops/:id/items/:itemId/action",
         browser: "self",
         auth: "either",
-        handle: serializeItemAction(actOnItem),
+        handle: underLoopLifecycleLock(actOnItem),
       },
       {
         method: "POST",
         path: "/v1/loops/:id/items/:itemId/followup",
         browser: "self",
         auth: "either",
-        handle: serializeItemAction(followUpOnItem),
+        handle: underLoopLifecycleLock(followUpOnItem),
       },
     ]),
   ),

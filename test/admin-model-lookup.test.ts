@@ -1,17 +1,24 @@
 import "./support/auto-fake-sprites.ts";
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { buildApp, serverDeps } from "../src/wiring.ts";
+import { afterEach, test } from "node:test";
+import { createServer } from "node:http";
+import { buildApp } from "../src/wiring.ts";
 import { stopAtEnd } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { createInsecureTestServer } from "../src/api/server.ts";
 import type { AddressInfo } from "node:net";
+import { lookupModel, modelLookupInput } from "../src/model/model-lookup.ts";
+import { createModelCredentialStore } from "../src/model/model-credential-store.ts";
+import { setProviderBaseUrls } from "../src/model/provider-endpoints.ts";
+import { verificationUpstream } from "./support/model-verification-upstream.ts";
+import { setModelOverlays } from "../src/model/model-overlay-store.ts";
+import { testMap } from "./support/test-database.ts";
 
 const headers = { "content-type": "application/json", "x-admin-actor": "admin-alice@default-org" };
 test("admin lookup recognizes an existing model without asking for a clone template", async () => {
   const config = testConfig({ anthropicApiKey: "test-only" });
   const built = stopAtEnd(buildApp(config));
-  const server = createInsecureTestServer(built.app, serverDeps(config, built));
+  const server = createInsecureTestServer(built.app, built);
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   try {
     const result = await fetch(
@@ -27,13 +34,6 @@ test("admin lookup recognizes an existing model without asking for a clone templ
     await new Promise<void>((r) => server.close(() => r()));
   }
 });
-
-import { lookupModel } from "../src/model/model-lookup.ts";
-import { createModelCredentialStore } from "../src/model/model-credential-store.ts";
-import { setProviderBaseUrls } from "../src/model/provider-endpoints.ts";
-import { verificationUpstream } from "./support/model-verification-upstream.ts";
-import { setModelOverlays } from "../src/model/model-overlay-store.ts";
-import { afterEach } from "node:test";
 
 afterEach(() => {
   setProviderBaseUrls({});
@@ -141,7 +141,7 @@ test("live lookup is admin-only and builtin enable verifies without a duplicate 
       },
     }),
   );
-  const server = createInsecureTestServer(built.app, serverDeps(config, built));
+  const server = createInsecureTestServer(built.app, built);
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const post = (path: string, body: object, actor = "admin-alice@default-org") =>
@@ -185,7 +185,7 @@ test("enable rechecks serving credentials before mutating the picker", async () 
   let onProbe: () => Promise<void> = async () => {};
   const config = testConfig({ anthropicApiKey: "test-key" });
   const built = stopAtEnd(buildApp(config, { modelVerificationProbe: async () => onProbe() }));
-  const server = createInsecureTestServer(built.app, serverDeps(config, built));
+  const server = createInsecureTestServer(built.app, built);
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/admin/model-registry/claude-opus-4-6/enable`;
   const enable = () =>
@@ -204,7 +204,6 @@ test("enable rechecks serving credentials before mutating the picker", async () 
 });
 
 test("identity schema rejects URL-like and extra inputs before lookup", async () => {
-  const { modelLookupInput } = await import("../src/model/model-lookup.ts");
   for (const body of [
     { provider: "openai", id: "https://example.invalid/model" },
     { provider: "other", id: "model" },
@@ -213,9 +212,6 @@ test("identity schema rejects URL-like and extra inputs before lookup", async ()
   ])
     assert.equal(modelLookupInput.safeParse(body).success, false);
 });
-
-import { createServer } from "node:http";
-import { testMap } from "./support/test-database.ts";
 
 test("real metadata transport authenticates only the configured endpoint and refuses redirects", async () => {
   let mode = "record";

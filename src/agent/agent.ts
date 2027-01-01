@@ -1,10 +1,14 @@
+import type { ModelRoute } from "../model/model-route.ts";
+import type { MessageSource } from "../../plugins/chassis/src/client-surface.ts";
 import type { ModelRequestPurpose } from "../model/provider-endpoints.ts";
 import type { ReplayImageLoader } from "./replay-images.ts";
 import type { ResumableToolCall } from "../core/turn-resume.ts";
 import type { DocumentInput } from "../core/documents.ts";
 import type { RuntimeControl, TurnHandoff } from "./runtime-types.ts";
 import type {
+  ApprovalGrantOffer,
   ApprovedToolCallSpec,
+  ToolApproval,
   AttachmentMeta,
   ClientToolDeclaration,
   ConversationTurn,
@@ -58,18 +62,22 @@ export interface TurnLlmRequestRecord {
   usage?: LlmCallUsage | null;
 }
 
-export interface ScreenSecurityInput {
-  payload: string;
-  signal: AbortSignal;
+interface ModelCallRecorder {
   recordModelCall(rec: { model: string; inputTokens: number; entryCount: number }): void;
   recordLlmRequest?(rec: TurnLlmRequestRecord): void | Promise<void>;
 }
 
-export interface AgentTurnInput {
+export interface ScreenSecurityInput extends ModelCallRecorder {
+  payload: string;
+  signal: AbortSignal;
+}
+
+export interface AgentTurnInput extends ModelCallRecorder {
   loadImage?: ReplayImageLoader;
   session: Session;
   runId?: string;
   cancel?: AbortSignal;
+  runCancel?: AbortSignal | null;
   continueTurn?: boolean;
   resumeUserSeq?: number;
   shutdown?: AbortSignal;
@@ -78,6 +86,8 @@ export interface AgentTurnInput {
   triggerTs?: string;
   entryTs?: string;
   environment?: string;
+  modelRoute?: ModelRoute;
+  turnLocalMemory?: string;
   timezone?: string;
   priorTurns?: ConversationTurn[];
   overheard?: OverheardEntryPayload[];
@@ -92,7 +102,9 @@ export interface AgentTurnInput {
     images?: TurnImage[];
     documents?: DocumentInput[];
     author?: string;
+    speakerId?: string;
     authorName?: string;
+    source?: MessageSource;
     withheld?: boolean;
   }>;
   documents?: DocumentInput[];
@@ -101,6 +113,7 @@ export interface AgentTurnInput {
   runtimeControl?: RuntimeControl;
   runtimeActorId?: string;
   readOnly?: boolean;
+  ephemeral?: boolean;
   botActor?: boolean;
   memoryNotebookOnly?: boolean;
   surfaceTools?: boolean;
@@ -118,8 +131,9 @@ export interface AgentTurnInput {
   goalInbox?: import("./goal.ts").GoalInbox;
   tools: ToolContext;
   mcpTools?: McpToolDescriptor[];
-  toolApprovalGate?(tool: string, callKey?: string): boolean;
+  toolApprovalGate?(tool: string, callKey?: string, grant?: ApprovalGrantOffer): boolean;
   approvalUnavailable?: string;
+  refreshApprovals?(): Promise<string | undefined>;
   emit(item: NewItem): Promise<Item>;
   resumeToolCall?: ResumableToolCall;
   approvedToolCalls?: ApprovedToolCall[];
@@ -128,9 +142,8 @@ export interface AgentTurnInput {
   orgScopeId: ScopeId;
   providerKeys?: ProviderKeys;
   runtimePinned?: boolean;
+  turnStart?: () => Promise<import("../decisions/decisions.ts").DecisionResult[]>;
   onRuntime?(runtime: TurnRuntime): void;
-  recordModelCall(rec: { model: string; inputTokens: number; entryCount: number }): void;
-  recordLlmRequest?(rec: TurnLlmRequestRecord): void | Promise<void>;
   onProgress?(p: { toolCalls: number; tokens?: number }): void;
   onModelRequest?(): void;
   onDelta?(chunk: string): void;
@@ -138,7 +151,9 @@ export interface AgentTurnInput {
   onTextBlockStart?(phase?: "commentary" | "final_answer"): void | Promise<void>;
   onToolCallStart?(name: string): void;
   checkReply?(draft: string): Promise<ReplyVerdict | undefined>;
+  steer?: import("../decisions/steer.ts").Steer;
   onInterimReply?(text: string): boolean | Promise<boolean>;
+  surfaceReplyPending?(result: AgentTurnResult): boolean;
   screenToolResult?(input: ToolResultScreenInput): Promise<ToolResultScreen>;
   governGoal?: import("./goal.ts").GoalGovernor;
 }
@@ -163,33 +178,23 @@ export interface AgentTurnResult {
   prodded?: string[];
   silent?: boolean;
   stopped?: true;
+  interrupted?: true;
   stopScope?: StopScope;
-  stoppedByUser?: true;
-  pendingApprovals?: Array<{
-    command: string;
-    reason: string;
-    kind?: "approval";
-    matched?: string;
-    purpose?: string;
-    approvalKey?: string;
-    grantModes?: { session: boolean; always: boolean };
-    call?: ApprovedToolCallSpec;
-  }>;
+  pendingApprovals?: ToolApproval[];
   pausedOnApproval?: boolean;
   modelCalls?: number;
   cacheUsage?: { cacheRead: number; cacheWrite: number; uncachedInput: number };
 }
 
-export interface DetectInput extends SessionRoute {
+export interface DetectInput extends SessionRoute, ModelCallRecorder {
   session: Session;
   message: string;
   recentContext: string;
   threadOpener?: string;
+  assistant: string;
   systemPrompt: string;
   reactionGuidance?: string;
   history: Item[];
-  recordModelCall(rec: { model: string; inputTokens: number; entryCount: number }): void;
-  recordLlmRequest?(rec: TurnLlmRequestRecord): void | Promise<void>;
 }
 
 export interface DetectResult {
@@ -202,17 +207,21 @@ export type SessionRoute = Partial<
   Pick<AgentTurnInput, "scopeLabel" | "runtime" | "runtimePurpose" | "runtimePinned" | "providerKeys" | "session">
 >;
 
-export interface CompactInput extends SessionRoute {
+export interface CompactInput extends SessionRoute, Pick<ModelCallRecorder, "recordModelCall"> {
   session: Session;
   history: Item[];
-  recordModelCall(rec: { model: string; inputTokens: number; entryCount: number }): void;
 }
 
 export interface ModelUtilities {
   shouldRespond?(input: DetectInput): Promise<DetectResult>;
   compactHistory?(input: CompactInput): Promise<string>;
   contextTokenBudget?(model?: string, cap?: number): number | undefined;
-  oneShot?(systemPrompt: string, prompt: string, purpose?: ModelRequestPurpose): Promise<string | undefined>;
+  oneShot?(
+    systemPrompt: string,
+    prompt: string,
+    purpose?: ModelRequestPurpose,
+    signal?: AbortSignal,
+  ): Promise<string | undefined>;
   judge?(
     systemPrompt: string,
     prompt: string,
@@ -223,7 +232,8 @@ export interface ModelUtilities {
   pickAckEmoji?(text: string, candidates: readonly string[]): Promise<string | undefined>;
   generateTitle?(transcript: string): Promise<string | undefined>;
   summarizeApproval?(command: string, reason: string, purpose?: string): Promise<string | undefined>;
-  suggestNextPrompt?(transcript: string): Promise<string | undefined>;
+  summarizeCronEdit?(change: string, signal?: AbortSignal): Promise<string | undefined>;
+  suggestNextPrompt?(systemPrompt: string, input: string): Promise<string | undefined>;
 }
 
 export interface Agent extends ModelUtilities {

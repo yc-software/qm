@@ -5,7 +5,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { createPostgresAdvisoryLock, createNoopAdvisoryLock } from "../src/persistence/advisory-lock.ts";
-import { testAdvisoryLock } from "./support/test-database.ts";
+import { testAdvisoryLock, createTestMapTables } from "./support/test-database.ts";
+import { personalScope } from "../src/types.ts";
 
 const URL = process.env.DATABASE_URL;
 const skip = URL ? false : "set DATABASE_URL (a Postgres) to run the advisory-lock tests";
@@ -59,18 +60,13 @@ test("pg mutex: DIFFERENT keys run concurrently (independent locks)", { skip }, 
   const pgA = createPgPool(URL!);
   const pgB = createPgPool(URL!);
   try {
-    const lockA = createPostgresAdvisoryLock(pgA, { pollMs: 20 });
-    const lockB = createPostgresAdvisoryLock(pgB, { pollMs: 20 });
-    let active = 0;
-    let maxActive = 0;
-    const body = async () => {
-      active++;
-      maxActive = Math.max(maxActive, active);
-      await sleep(80);
-      active--;
-    };
-    await Promise.all([lockA.withLock("deploy:one", body), lockB.withLock("deploy:two", body)]);
-    assert.equal(maxActive, 2, "different keys did not block each other (ran concurrently)");
+    const lockA = createPostgresAdvisoryLock(pgA);
+    const lockB = createPostgresAdvisoryLock(pgB, { timeoutMs: 0 });
+    const acquired = await lockA.withLock("deploy:one", async () => {
+      assert.equal(await lockB.tryWithLock("deploy:one", async () => true), null);
+      return lockB.withLock("deploy:two", async () => true);
+    });
+    assert.equal(acquired, true, "the second key was acquired while the first was held");
   } finally {
     await pgA.close();
     await pgB.close();
@@ -132,6 +128,11 @@ test("pg sandbox upgrade runs once across cores and never overwrites a newer def
   const pgA = createPgPool(URL!);
   const pgB = createPgPool(URL!);
   const release = Promise.withResolvers<string[]>();
+  await createTestMapTables(URL!, {
+    upgrade_sandbox_records: [],
+    upgrade_sandbox_defaults: [],
+    upgrade_sandbox_marker: [],
+  });
   try {
     const maps = (pg: typeof pgA) => ({
       availableBackends: ["local"] as const,
@@ -142,7 +143,7 @@ test("pg sandbox upgrade runs once across cores and never overwrites a newer def
     });
     const shared = maps(pgA);
     const other = maps(pgB);
-    await shared.defaults.put("personal:cleared", { sandboxId: null });
+    await shared.defaults.put(personalScope("cleared"), { sandboxId: null });
     const entered = Promise.withResolvers<void>();
     let calls = 0;
     const first = upgradeLegacySandboxes({
@@ -160,19 +161,19 @@ test("pg sandbox upgrade runs once across cores and never overwrites a newer def
       lock: createPostgresAdvisoryLock(pgB, { pollMs: 10 }),
       legacyScopes: async () => {
         calls++;
-        return ["personal:late"];
+        return [personalScope("late")];
       },
     });
-    await shared.defaults.put("personal:old", { sandboxId: "newer" });
-    release.resolve(["personal:old", "personal:cleared", "personal:adopted"]);
+    await shared.defaults.put(personalScope("old"), { sandboxId: "newer" });
+    release.resolve([personalScope("old"), personalScope("cleared"), personalScope("adopted")]);
     await Promise.all([first, second]);
     assert.equal(calls, 1);
-    assert.deepEqual(await shared.defaults.get("personal:old"), { sandboxId: "newer" });
-    assert.equal(await shared.defaults.get("personal:late"), null);
-    assert.deepEqual(await other.defaults.get("personal:cleared"), { sandboxId: null });
-    const adopted = await other.defaults.get("personal:adopted");
+    assert.deepEqual(await shared.defaults.get(personalScope("old")), { sandboxId: "newer" });
+    assert.equal(await shared.defaults.get(personalScope("late")), null);
+    assert.deepEqual(await other.defaults.get(personalScope("cleared")), { sandboxId: null });
+    const adopted = await other.defaults.get(personalScope("adopted"));
     assert.ok(adopted?.sandboxId);
-    assert.equal((await other.records.get(adopted.sandboxId))?.backingScopeId, "personal:adopted");
+    assert.equal((await other.records.get(adopted.sandboxId))?.backingScopeId, personalScope("adopted"));
     await upgradeLegacySandboxes({
       ...other,
       lock: createPostgresAdvisoryLock(pgB),
@@ -199,31 +200,31 @@ test(
     const a = createPostgresAdvisoryLock(pgA, { pollMs: 10 });
     const b = createPostgresAdvisoryLock(pgB, { pollMs: 10, timeoutMs: 200 });
     const writer = createPostgresAdvisoryLock(pgWriter, { pollMs: 10, timeoutMs: 100 });
-    const running = a.withSharedLock!(key, async () => {
+    const running = a.withSharedLock(key, async () => {
       entered.resolve();
       await release.promise;
     });
     try {
       await entered.promise;
-      assert.equal(await b.withSharedLock!(key, async () => "concurrent"), "concurrent");
+      assert.equal(await b.withSharedLock(key, async () => "concurrent"), "concurrent");
       await assert.rejects(
         writer.withLock(key, async () => assert.fail("mutated active sandbox")),
         /timeout acquiring/,
       );
-      assert.equal(await writer.tryWithLock!(key, async () => "exclusive"), null);
+      assert.equal(await writer.tryWithLock(key, async () => "exclusive"), null);
       release.resolve();
       await running;
       assert.equal(await writer.withLock(key, async () => "exclusive"), "exclusive");
       await assert.rejects(
-        b.withSharedLock!(key, async () => {
+        b.withSharedLock(key, async () => {
           throw new Error("failed operation");
         }),
         /failed operation/,
       );
-      assert.equal(await writer.tryWithLock!(key, async () => "released"), "released");
+      assert.equal(await writer.tryWithLock(key, async () => "released"), "released");
       await writer.withLock(key, async () => {
         await assert.rejects(
-          b.withSharedLock!(key, async () => assert.fail("entered during mutation")),
+          b.withSharedLock(key, async () => assert.fail("entered during mutation")),
           /timeout acquiring/,
         );
       });
@@ -242,8 +243,8 @@ test("pg nested locks reuse one connection without bypassing sibling exclusion",
   const lock = createPostgresAdvisoryLock({ ...pg, sessionPool: async () => pool }, { pollMs: 5, timeoutMs: 1_000 });
   try {
     assert.equal(
-      await lock.withSharedLock!("resource", () =>
-        lock.withSharedLock!("use", () => lock.withLock("recover", async () => 42)),
+      await lock.withSharedLock("resource", () =>
+        lock.withSharedLock("use", () => lock.withLock("recover", async () => 42)),
       ),
       42,
     );
@@ -261,12 +262,12 @@ test("pg nested locks reuse one connection without bypassing sibling exclusion",
       const entered = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
       let writing = false;
-      const reader = lock.withSharedLock!("mixed", async () => {
+      const reader = lock.withSharedLock("mixed", async () => {
         entered.resolve();
         await release.promise;
       });
       await entered.promise;
-      assert.equal(await lock.tryWithLock!("mixed", async () => true), null);
+      assert.equal(await lock.tryWithLock("mixed", async () => true), null);
       const writer = lock.withLock("mixed", async () => {
         writing = true;
       });
@@ -348,7 +349,7 @@ test("pg contended polling releases connections for unrelated keys", { skip, tim
   try {
     await sleep(20);
     assert.equal(await lock.withLock("unrelated", async () => true), true);
-    assert.equal(await lock.tryWithLock!("unrelated", async () => true), true);
+    assert.equal(await lock.tryWithLock("unrelated", async () => true), true);
   } finally {
     release.resolve();
     await Promise.all([holding, waiting]);
@@ -363,12 +364,12 @@ test("pg multi-key locks reuse one session for nested held keys and release the 
   const lock = createPostgresAdvisoryLock(pg);
   const contender = createPostgresAdvisoryLock(other);
   try {
-    const result = await lock.tryWithLocks!(["inbox:one", "inbox:two"], async () => {
-      assert.equal(await contender.tryWithLock!("inbox:two", async () => "unexpected"), null);
+    const result = await lock.tryWithLocks(["inbox:one", "inbox:two"], async () => {
+      assert.equal(await contender.tryWithLock("inbox:two", async () => "unexpected"), null);
       return lock.withLock("inbox:one", async () => lock.withLock("inbox:two", async () => 42));
     });
     assert.equal(result, 42);
-    assert.equal(await contender.tryWithLocks!(["inbox:one", "inbox:two"], async () => true), true);
+    assert.equal(await contender.tryWithLocks(["inbox:one", "inbox:two"], async () => true), true);
   } finally {
     await pg.close();
     await other.close();
@@ -379,15 +380,53 @@ test("multi-key locks retain unawaited nested work until it finishes", async () 
   const lock = testAdvisoryLock();
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  const outer = lock.tryWithLocks!(["nested"], async () => {
+  const outer = lock.tryWithLocks(["nested"], async () => {
     void lock.withLock("nested", async () => {
       entered.resolve();
       await release.promise;
     });
   });
   await entered.promise;
-  assert.equal(await lock.tryWithLock!("nested", async () => true), null);
+  assert.equal(await lock.tryWithLock("nested", async () => true), null);
   release.resolve();
   await outer;
-  assert.equal(await lock.tryWithLock!("nested", async () => true), true);
+  assert.equal(await lock.tryWithLock("nested", async () => true), true);
+});
+
+test("pg mutex: failed unlock destroys poisoned client and preserves inner errors", { skip }, async () => {
+  const { Pool } = await import("pg");
+  const pool = new Pool({ connectionString: URL, max: 1, connectionTimeoutMillis: 2_000 });
+  const pg = createPgPool(URL!);
+  const other = createPgPool(URL!);
+  let fault: (sql: string) => Promise<unknown> | undefined = (s) =>
+    s.includes("pg_advisory_unlock") ? Promise.reject(new Error("unlock timeout")) : undefined;
+  const connect = async () => {
+    const client = await pool.connect();
+    const run = client.query.bind(client) as (...a: unknown[]) => unknown;
+    return Object.assign(client, {
+      query: (...a: unknown[]) => (typeof a[0] === "string" && fault(a[0])) || run(...a),
+    });
+  };
+  const lock = createPostgresAdvisoryLock({ ...pg, sessionPool: async () => ({ connect }) } as never, { pollMs: 5 });
+  const contender = createPostgresAdvisoryLock(other, { pollMs: 5, timeoutMs: 2_000 });
+  const key = `unlock-poison:${crypto.randomUUID()}`;
+  try {
+    await assert.rejects(() => lock.withLock(key, async () => "ok"), /unlock timeout/);
+    assert.equal(await contender.withLock(key, async () => "free"), "free");
+    await assert.rejects(() => lock.withLock(key, () => Promise.reject(new Error("inner boom"))), /inner boom/);
+    assert.equal(await contender.withLock(key, async () => "free-again"), "free-again");
+    fault = (s) => (s.includes("pg_advisory_unlock") ? Promise.resolve({ rows: [{ unlocked: false }] }) : undefined);
+    await lock.tryWithLocks([key], async () => {
+      await lock.withLock(`${key}:in`, async () => "not-held");
+      await assert.rejects(() => lock.withLock(key, async () => "x"), /advisory lock session is broken/);
+      await assert.rejects(() => lock.withLock(`${key}:after`, async () => "x"), /advisory lock session is broken/);
+    });
+    assert.equal(await contender.withLock(key, async () => "free-not-held"), "free-not-held");
+    fault = (s) => (s.includes("pg_try_advisory_lock") ? Promise.reject(new Error("lock err")) : undefined);
+    await assert.rejects(() => lock.withLock(key, async () => "never"), /lock err/);
+    fault = () => undefined;
+    assert.equal(await lock.withLock(key, async () => "recovered"), "recovered");
+  } finally {
+    await Promise.all([pool.end(), pg.close(), other.close()]);
+  }
 });

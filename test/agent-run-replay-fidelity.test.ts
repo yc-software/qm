@@ -10,62 +10,33 @@ import type { ToolContext } from "../src/tools/primitives.ts";
 import type { ScopeId } from "../src/types.ts";
 import { type RunSignalStore } from "../src/runs/run-signal-store.ts";
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
-import { artifactImageLoader } from "../src/agent/replay-images.ts";
+import { artifactImageLoader, restoreReplayImages, type ReplayImageLoader } from "../src/agent/replay-images.ts";
 import { createPostgresToolOutputStore, type ToolOutputStore } from "../src/sessions/tool-output.ts";
 import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { replyEvents, sse, withoutCacheControl } from "./support/gateway-stream.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
-import { seedTestTenant } from "./support/test-tenant.ts";
+import { personalScope } from "../src/types.ts";
 
 type Body = { messages?: unknown[]; input?: unknown[] };
 type Reply = Array<Record<string, unknown>>;
 
-function anthropicSse(blocks: Reply, stop: string): Response {
-  const events: Array<Record<string, unknown>> = [
-    {
-      type: "message_start",
-      message: {
-        id: "msg",
-        type: "message",
-        role: "assistant",
-        content: [],
-        model: "m",
-        stop_reason: null,
-        usage: { input_tokens: 5, output_tokens: 0 },
-      },
-    },
-  ];
-  blocks.forEach((block, index) => {
-    if (block.type === "thinking") {
-      events.push({ type: "content_block_start", index, content_block: { type: "thinking", thinking: "" } });
-      events.push({ type: "content_block_delta", index, delta: { type: "thinking_delta", thinking: block.thinking } });
-      events.push({
-        type: "content_block_delta",
-        index,
-        delta: { type: "signature_delta", signature: block.signature },
-      });
-    } else if (block.type === "text") {
-      events.push({ type: "content_block_start", index, content_block: { type: "text", text: "" } });
-      events.push({ type: "content_block_delta", index, delta: { type: "text_delta", text: block.text } });
-    } else {
-      events.push({
-        type: "content_block_start",
-        index,
-        content_block: { type: "tool_use", id: block.id, name: block.name, input: {} },
-      });
-      events.push({
-        type: "content_block_delta",
-        index,
-        delta: { type: "input_json_delta", partial_json: JSON.stringify(block.input) },
-      });
-    }
-    events.push({ type: "content_block_stop", index });
-  });
-  events.push({ type: "message_delta", delta: { stop_reason: stop }, usage: { output_tokens: 3 } });
-  events.push({ type: "message_stop" });
-  const body = events.map((event) => `event: ${event.type as string}\ndata: ${JSON.stringify(event)}\n\n`).join("");
-  return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
-}
+const anthropicSse = (blocks: Reply, stop: string): Response => sse(replyEvents(blocks, stop));
+
+const reasoning = (id: string, text: string) => ({
+  type: "reasoning",
+  id,
+  summary: [{ type: "summary_text", text }],
+  encrypted_content: `enc-${id}`,
+});
+
+const message = (id: string, text: string) => ({
+  type: "message",
+  id,
+  role: "assistant",
+  status: "completed",
+  content: [{ type: "output_text", text, annotations: [] }],
+});
 
 function openaiSse(items: Reply): Response {
   const events: Array<Record<string, unknown>> = [{ type: "response.created", response: { id: "resp" } }];
@@ -93,16 +64,6 @@ function jsonb(value: unknown): unknown {
   if (!value || typeof value !== "object") return value;
   const keys = Object.keys(value).sort((a, b) => a.length - b.length || Buffer.compare(Buffer.from(a), Buffer.from(b)));
   return Object.fromEntries(keys.map((key) => [key, jsonb((value as Record<string, unknown>)[key])]));
-}
-
-function withoutCacheControl(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(withoutCacheControl);
-  if (!value || typeof value !== "object") return value;
-  return Object.fromEntries(
-    Object.entries(value)
-      .filter(([key]) => key !== "cache_control")
-      .map(([key, v]) => [key, withoutCacheControl(v)]),
-  );
 }
 
 async function runTurn(
@@ -137,7 +98,7 @@ async function runTurn(
           return ["user#1: the budget doc is in shared/q2.md"];
         },
       } as unknown as ToolContext,
-      scopeLabel: "personal:tester" as AgentTurnInput["scopeLabel"],
+      scopeLabel: personalScope("tester") as AgentTurnInput["scopeLabel"],
       orgScopeId: "org:test" as AgentTurnInput["orgScopeId"],
       emit: async (item) => {
         const body = jsonb(item.body ?? {}) as Record<string, unknown>;
@@ -171,6 +132,7 @@ test("the next turn's anthropic request replays the previous turn byte-for-byte:
     "where is the budget doc?",
     [],
     [() => anthropicSse(step1, "tool_use"), () => anthropicSse(step2, "end_turn")],
+    { turnWallClockMs: 900_000 },
   );
   assert.equal(first.result.reply, "It is in shared/q2.md.");
   assert.equal(first.bodies.length, 2);
@@ -188,6 +150,7 @@ test("the next turn's anthropic request replays the previous turn byte-for-byte:
   ]);
   const before = withoutCacheControl(first.bodies[1]!.messages) as unknown[];
   const after = withoutCacheControl(second.bodies[0]!.messages) as unknown[];
+  assert.match(JSON.stringify(before), /\[clock\] under 1 min elapsed this turn, 14 min left before it is stopped/);
   const finalAssistant = {
     role: "assistant",
     content: [
@@ -276,19 +239,6 @@ test("connector tool_search and mcp_call calls replay byte-for-byte on the next 
 });
 
 test("the next turn's OpenAI Responses request replays the previous turn's reasoning items, messages and calls exactly", async () => {
-  const reasoning = (id: string, text: string) => ({
-    type: "reasoning",
-    id,
-    summary: [{ type: "summary_text", text }],
-    encrypted_content: `enc-${id}`,
-  });
-  const message = (id: string, text: string) => ({
-    type: "message",
-    id,
-    role: "assistant",
-    status: "completed",
-    content: [{ type: "output_text", text, annotations: [] }],
-  });
   const step1: Reply = [
     reasoning("rs_1", "Search history."),
     message("msg_1", "Checking the history first."),
@@ -387,7 +337,7 @@ test("user and steer images replay as the exact image blocks the model saw, rest
   ] as const)
     await files.put({
       id,
-      ownerScopeId: "personal:tester" as never,
+      ownerScopeId: personalScope("tester") as never,
       createdBy: "tester",
       name: `${id}.png`,
       path: `${id}.png`,
@@ -507,7 +457,7 @@ test("a replayed image is read from the file store once, not on every turn", asy
   const files = createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore());
   await files.put({
     id: "art-once",
-    ownerScopeId: "personal:tester" as never,
+    ownerScopeId: personalScope("tester") as never,
     createdBy: "tester",
     name: "once.png",
     path: "once.png",
@@ -517,18 +467,34 @@ test("a replayed image is read from the file store once, not on every turn", asy
     createdAt: 1,
   });
   let opens = 0;
-  const open = files.open.bind(files);
-  files.open = async (id) => {
+  const openArtifact = files.openArtifact!.bind(files);
+  files.openArtifact = async (artifact, range) => {
     opens += 1;
-    return open(id);
+    return openArtifact(artifact, range);
   };
-  const load = artifactImageLoader(files, () => true);
-  const first = await load({ artifactId: "art-once", mimeType: "image/png" }, 10_000_000);
-  const second = await load({ artifactId: "art-once", mimeType: "image/png" }, 10_000_000);
+  const batch = await artifactImageLoader(files, () => true)(["art-once"]);
+  const first = await batch.image({ artifactId: "art-once", mimeType: "image/png" }, 10_000_000);
+  const second = await batch.image({ artifactId: "art-once", mimeType: "image/png" }, 10_000_000);
   assert.deepEqual([first, second, opens], [{ data: PNG_A, sizeBytes: 70 }, { data: PNG_A, sizeBytes: 70 }, 1]);
-});
 
-const PG_URL = process.env.DATABASE_URL;
+  let readable = true;
+  const revokedWhileLoading: ReplayImageLoader = async (ids) => {
+    const loading = await artifactImageLoader(files, () => readable)(ids);
+    return {
+      ...loading,
+      image: async (ref, budget) => {
+        readable = false;
+        return loading.image(ref, budget);
+      },
+    };
+  };
+  const ref = { artifactId: "art-once", mimeType: "image/png" };
+  const [replayed] = await restoreReplayImages(
+    [{ role: "user", content: [{ type: "image", ref }], timestamp: 0 }],
+    revokedWhileLoading,
+  );
+  assert.deepEqual(replayed!.content, [{ type: "text", text: "[image could not be loaded for replay]" }]);
+});
 
 async function withPgSession(
   fn: (ctx: {
@@ -537,19 +503,13 @@ async function withPgSession(
     toolOutput: ToolOutputStore;
   }) => Promise<void>,
 ): Promise<void> {
-  const { randomUUID } = await import("node:crypto");
   const { createPostgresSessionStore } = await import("../src/sessions/postgres-session-store.ts");
   const pg = (await import("pg")).default;
-  const admin = new pg.Pool({ connectionString: PG_URL });
-  const schema = `replay_pg_${randomUUID().replaceAll("-", "")}`;
-  await admin.query(`CREATE SCHEMA ${schema}`);
-  const url = new globalThis.URL(PG_URL!);
-  url.searchParams.set("options", `${url.searchParams.get("options") ?? ""} -c search_path=${schema}`.trim());
-  await seedTestTenant(url.toString());
-  const store = createPostgresSessionStore(url.toString());
-  const raw = new pg.Pool({ connectionString: url.toString() });
+  const url = testDatabaseUrl();
+  const store = createPostgresSessionStore(url);
+  const raw = new pg.Pool({ connectionString: url });
   try {
-    const session = await store.getOrCreateByThread("web:replay", "dm", "personal:tester" as ScopeId);
+    const session = await store.getOrCreateByThread("web:replay", "dm", personalScope("tester") as ScopeId);
     const writer = { sessionId: session.id };
     await raw.query("INSERT INTO qm_settings(key,value) VALUES('tool_result_inline_tokens','256')");
     await fn({
@@ -562,8 +522,6 @@ async function withPgSession(
     });
   } finally {
     await raw.end();
-    await admin.query(`DROP SCHEMA ${schema} CASCADE`);
-    await admin.end();
   }
 }
 
@@ -574,110 +532,112 @@ const pgTools = {
   },
 } as unknown as ToolContext;
 
-test(
-  "after a round trip through Postgres items, the next anthropic request replays a cut result and a delivery byte-for-byte",
-  { skip: PG_URL ? false : "set DATABASE_URL" },
-  async () => {
-    await withPgSession(async ({ emit, history, toolOutput }) => {
-      const step1: Reply = [
-        { type: "thinking", thinking: "I should search history.", signature: "sig-one" },
-        { type: "text", text: "Checking." },
-        {
-          type: "tool_use",
-          id: "toolu_1",
-          name: "history",
-          input: { query: "budget", type: "dm", nested: { a: [1] } },
-        },
-        { type: "tool_use", id: "toolu_2", name: "history", input: { limit: "many" } },
-      ];
-      const step2: Reply = [
-        { type: "thinking", thinking: "Found it.", signature: "sig-two" },
-        { type: "text", text: "Done." },
-      ];
-      const tools = { ...pgTools, toolOutput } as ToolContext;
-      const first = await runTurn(
-        "where is the budget doc?",
-        [],
-        [() => anthropicSse(step1, "tool_use"), () => anthropicSse(step2, "end_turn")],
-        { emit, tools },
-      );
-      await emit({ kind: "AgentMessage", text: "Daily digest", body: { via: "cron" } });
-      const second = await runTurn(
-        "and Q3?",
-        await history(),
-        [() => anthropicSse([{ type: "text", text: "None." }], "end_turn")],
-        { emit, tools },
-      );
-      const before = withoutCacheControl(first.bodies[1]!.messages) as unknown[];
-      const after = withoutCacheControl(second.bodies[0]!.messages) as unknown[];
-      assert.ok(!JSON.stringify(before).includes(bigResult.trim()));
-      assert.match(JSON.stringify(before), /tool-output\/md5\/[0-9a-f]{32}/);
-      assert.equal(JSON.stringify(after.slice(0, before.length)), JSON.stringify(before));
-      assert.deepEqual(after.slice(before.length), [
-        {
-          role: "assistant",
-          content: [
-            { type: "thinking", thinking: "Found it.", signature: "sig-two" },
-            { type: "text", text: "Done." },
-          ],
-        },
-        { role: "user", content: [{ type: "text", text: '<message from="agent" via="cron">Daily digest</message>' }] },
-        { role: "user", content: [{ type: "text", text: "and Q3?" }] },
-      ]);
-    });
-  },
-);
-
-test(
-  "after a round trip through Postgres items, the next OpenAI Responses request replays the previous turn exactly",
-  { skip: PG_URL ? false : "set DATABASE_URL" },
-  async () => {
-    await withPgSession(async ({ emit, history }) => {
-      const reasoning = (id: string, text: string) => ({
-        type: "reasoning",
-        id,
-        summary: [{ type: "summary_text", text }],
-        encrypted_content: `enc-${id}`,
-      });
-      const message = (id: string, text: string) => ({
-        type: "message",
-        id,
+test("after a round trip through Postgres items, the next anthropic request replays a cut result and a delivery byte-for-byte", async () => {
+  await withPgSession(async ({ emit, history, toolOutput }) => {
+    const step1: Reply = [
+      { type: "thinking", thinking: "I should search history.", signature: "sig-one" },
+      { type: "text", text: "Checking." },
+      {
+        type: "tool_use",
+        id: "toolu_1",
+        name: "history",
+        input: { query: "budget", type: "dm", nested: { a: [1] } },
+      },
+      { type: "tool_use", id: "toolu_2", name: "history", input: { limit: "many" } },
+    ];
+    const step2: Reply = [
+      { type: "thinking", thinking: "Found it.", signature: "sig-two" },
+      { type: "text", text: "Done." },
+    ];
+    const tools = { ...pgTools, toolOutput } as ToolContext;
+    const first = await runTurn(
+      "where is the budget doc?",
+      [],
+      [() => anthropicSse(step1, "tool_use"), () => anthropicSse(step2, "end_turn")],
+      { emit, tools },
+    );
+    await emit({ kind: "AgentMessage", text: "Daily digest", body: { via: "cron" } });
+    const second = await runTurn(
+      "and Q3?",
+      await history(),
+      [() => anthropicSse([{ type: "text", text: "None." }], "end_turn")],
+      { emit, tools },
+    );
+    const before = withoutCacheControl(first.bodies[1]!.messages) as unknown[];
+    const after = withoutCacheControl(second.bodies[0]!.messages) as unknown[];
+    assert.ok(!JSON.stringify(before).includes(bigResult.trim()));
+    assert.match(JSON.stringify(before), /tool-output\/md5\/[0-9a-f]{32}/);
+    assert.equal(JSON.stringify(after.slice(0, before.length)), JSON.stringify(before));
+    assert.deepEqual(after.slice(before.length), [
+      {
         role: "assistant",
-        status: "completed",
-        content: [{ type: "output_text", text, annotations: [] }],
-      });
-      const overrides: Partial<AgentTurnInput> = {
-        runtime: { modelId: "gpt-5.4" },
-        providerKeys: { openai: "sk-openai" },
-        emit,
-        tools: pgTools,
-      };
-      const step1: Reply = [
-        reasoning("rs_1", "Search history."),
-        {
-          type: "function_call",
-          id: "fc_1",
-          call_id: "call_1",
-          name: "history",
-          arguments: '{"type":"dm","query":"budget"}',
-        },
-      ];
-      const first = await runTurn(
-        "where is the budget doc?",
-        [],
-        [() => openaiSse(step1), () => openaiSse([reasoning("rs_2", ""), message("msg_2", "Done.")])],
-        overrides,
-      );
-      const second = await runTurn(
-        "and Q3?",
-        await history(),
-        [() => openaiSse([message("msg_3", "None.")])],
-        overrides,
-      );
-      const before = first.bodies[1]!.input!;
-      const after = second.bodies[0]!.input!;
-      assert.ok(JSON.stringify(before).includes(bigResult.trim()));
-      assert.equal(JSON.stringify(after.slice(0, before.length)), JSON.stringify(before));
-    });
-  },
-);
+        content: [
+          { type: "thinking", thinking: "Found it.", signature: "sig-two" },
+          { type: "text", text: "Done." },
+        ],
+      },
+      { role: "user", content: [{ type: "text", text: '<message from="agent" via="cron">Daily digest</message>' }] },
+      { role: "user", content: [{ type: "text", text: "and Q3?" }] },
+    ]);
+  });
+});
+
+test("after a round trip through Postgres items, the next OpenAI Responses request replays the previous turn exactly", async () => {
+  await withPgSession(async ({ emit, history }) => {
+    const overrides: Partial<AgentTurnInput> = {
+      runtime: { modelId: "gpt-5.4" },
+      providerKeys: { openai: "sk-openai" },
+      emit,
+      tools: pgTools,
+    };
+    const step1: Reply = [
+      reasoning("rs_1", "Search history."),
+      {
+        type: "function_call",
+        id: "fc_1",
+        call_id: "call_1",
+        name: "history",
+        arguments: '{"type":"dm","query":"budget"}',
+      },
+    ];
+    const first = await runTurn(
+      "where is the budget doc?",
+      [],
+      [() => openaiSse(step1), () => openaiSse([reasoning("rs_2", ""), message("msg_2", "Done.")])],
+      overrides,
+    );
+    const second = await runTurn("and Q3?", await history(), [() => openaiSse([message("msg_3", "None.")])], overrides);
+    const before = first.bodies[1]!.input!;
+    const after = second.bodies[0]!.input!;
+    assert.ok(JSON.stringify(before).includes(bigResult.trim()));
+    assert.equal(JSON.stringify(after.slice(0, before.length)), JSON.stringify(before));
+  });
+});
+
+test("steering adds its guardrails to the next tool result, records them, and the next turn replays them byte-for-byte", async () => {
+  const note = {
+    text: "[guardrails for this work]\nSC-X-1 (high) Check it\nDo: check\nNever: skip",
+    guides: ["guardrails chosen", "guardrail SC-X-1"],
+  };
+  const steer = async () => note;
+  const first = await runTurn(
+    "fix the export",
+    [],
+    [
+      () =>
+        anthropicSse([{ type: "tool_use", id: "toolu_1", name: "history", input: { query: "export" } }], "tool_use"),
+      () => anthropicSse([{ type: "text", text: "Done." }], "end_turn"),
+    ],
+    { steer },
+    undefined,
+    () => new Promise((resolve) => setTimeout(resolve, 20)),
+  );
+  assert.match(JSON.stringify(first.bodies[1]!.messages), /SC-X-1 \(high\) Check it\\nDo: check\\nNever: skip/);
+  assert.deepEqual(first.emitted.find((e) => e.kind === "ToolResult")?.body?.guides, note.guides);
+  const second = await runTurn("thanks", forModelContext(first.emitted), [
+    () => anthropicSse([{ type: "text", text: "Sure." }], "end_turn"),
+  ]);
+  const before = withoutCacheControl(first.bodies[1]!.messages) as unknown[];
+  const after = withoutCacheControl(second.bodies[0]!.messages) as unknown[];
+  assert.equal(JSON.stringify(after.slice(0, before.length)), JSON.stringify(before));
+});

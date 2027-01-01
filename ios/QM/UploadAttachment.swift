@@ -155,7 +155,7 @@ enum AttachmentUpload {
     }
   }
 
-  static func read(_ url: URL, name suppliedName: String? = nil, type: UTType? = nil) throws
+  static func read(_ url: URL, name suppliedName: String? = nil) throws
     -> PreparedAttachment
   {
     try Task.checkCancellation()
@@ -187,10 +187,7 @@ enum AttachmentUpload {
     var hash = SHA256()
     while let chunk = try handle.read(upToCount: 1_048_576), !chunk.isEmpty {
       try Task.checkCancellation()
-      guard chunk.count <= maximumBytes - size else {
-        throw QMError.message(
-          "Files up to 1 GB can be attached.")
-      }
+      try validate(size: size + chunk.count, name: name)
       try output.write(contentsOf: chunk)
       size += chunk.count
       hash.update(data: chunk)
@@ -200,7 +197,7 @@ enum AttachmentUpload {
     retained = true
     return PreparedAttachment(
       name: name,
-      mimetype: type?.preferredMIMEType ?? values.contentType?.preferredMIMEType
+      mimetype: values.contentType?.preferredMIMEType
         ?? UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
         ?? "application/octet-stream",
       url: staging, size: size,
@@ -229,7 +226,6 @@ struct PickedMedia: Transferable {
 
 @MainActor enum AttachmentSource {
   case file(URL)
-  case image(NSItemProvider)
   case media(name: String, load: @Sendable () async throws -> URL)
 
   static func photos(_ items: [PhotosPickerItem], date: Date = Date()) -> [AttachmentSource] {
@@ -255,6 +251,32 @@ struct PickedMedia: Transferable {
     }
   }
 
+  static func pastedImages(_ pasteboard: UIPasteboard, date: Date = Date()) -> [AttachmentSource] {
+    guard pasteboard.hasImages else { return [] }
+    let kept: [UTType] = [.png, .jpeg, .gif, .webP]
+    let images = (0..<pasteboard.numberOfItems).compactMap { index -> (Data?, UTType)? in
+      let item = IndexSet(integer: index)
+      let types = (pasteboard.types(forItemSet: item)?.first ?? []).compactMap(UTType.init)
+        .filter { $0.conforms(to: .image) }
+      guard let type = types.first(where: kept.contains) ?? types.first else { return nil }
+      return (pasteboard.data(forPasteboardType: type.identifier, inItemSet: item)?.first, type)
+    }
+    return images.enumerated().map { ordinal, image in
+      .media(name: mediaName(video: false, ordinal: ordinal, date: date)) {
+        let (data, type) = image
+        let original = kept.contains(type)
+        guard
+          let bytes = original
+            ? data : data.flatMap(UIImage.init(data:))?.jpegData(compressionQuality: 0.9)
+        else { throw QMError.message("The pasted image could not be read. Copy it again.") }
+        let url = PickedMedia.scratch(
+          (original ? type : .jpeg).preferredFilenameExtension ?? "jpeg")
+        try bytes.write(to: url, options: .completeFileProtection)
+        return url
+      }
+    }
+  }
+
   nonisolated static func mediaName(video: Bool, ordinal: Int, date: Date) -> String {
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -266,7 +288,6 @@ struct PickedMedia: Transferable {
   var name: String {
     switch self {
     case .file(let url): return url.lastPathComponent
-    case .image(let provider): return provider.suggestedName ?? "Pasted image"
     case .media(let name, _): return name
     }
   }
@@ -281,130 +302,13 @@ struct PickedMedia: Transferable {
       let suffix = url.pathExtension
       return try await AttachmentUpload.prepare(
         url, name: suffix.isEmpty ? name : "\(name).\(suffix)")
-    case .image(let provider):
-      guard
-        let type = provider.registeredTypeIdentifiers.compactMap(UTType.init)
-          .first(where: { $0.conforms(to: .image) })
-      else { throw QMError.message("The clipboard does not contain a supported image.") }
-      var filename = FilePreviewResource.filename(provider.suggestedName ?? "Pasted image")
-      if URL(fileURLWithPath: filename).pathExtension.isEmpty,
-        let suffix = type.preferredFilenameExtension
-      {
-        filename += ".\(suffix)"
-      }
-      let name = filename
-      return try await withCheckedThrowingContinuation { continuation in
-        provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, error in
-          do {
-            guard let url else {
-              throw error ?? QMError.message("The image could not be read. Copy it and try again.")
-            }
-            continuation.resume(returning: try AttachmentUpload.read(url, name: name, type: type))
-          } catch {
-            continuation.resume(throwing: error)
-          }
-        }
-      }
-    }
-  }
-}
-
-struct AttachmentPicker: View {
-  let uploading: Bool
-  @Binding var error: String?
-  let onSelect: ([AttachmentSource]) -> Void
-  @State private var showingImporter = false
-  @State private var showingPhotos = false
-  @State private var showingCamera = false
-  @State private var photoSelection: [PhotosPickerItem] = []
-
-  var body: some View {
-    Menu {
-      Button("Photo library", systemImage: "photo.on.rectangle") { showingPhotos = true }
-      if UIImagePickerController.isSourceTypeAvailable(.camera) {
-        Button("Take photo", systemImage: "camera") { showingCamera = true }
-      }
-      Button("Choose files", systemImage: "doc") { showingImporter = true }
-      PasteButton(supportedContentTypes: [.image]) { providers in
-        onSelect(providers.map(AttachmentSource.image))
-      }
-    } label: {
-      Image(systemName: "paperclip").font(.system(size: 20)).frame(width: 44, height: 44)
-    }
-    .accessibilityLabel(uploading ? "Uploading attachments" : "Attach files")
-    .disabled(uploading)
-    .photosPicker(
-      isPresented: $showingPhotos, selection: $photoSelection,
-      maxSelectionCount: AttachmentUpload.maximumFiles, matching: .any(of: [.images, .videos]),
-      preferredItemEncoding: .compatible
-    )
-    .onChange(of: photoSelection) { _, items in
-      guard !items.isEmpty else { return }
-      photoSelection = []
-      guard !uploading else { return }
-      onSelect(AttachmentSource.photos(items))
-    }
-    .fullScreenCover(isPresented: $showingCamera) {
-      CameraPicker(onSelect: onSelect) { showingCamera = false }.ignoresSafeArea()
-    }
-    .fileImporter(
-      isPresented: $showingImporter, allowedContentTypes: [.item], allowsMultipleSelection: true
-    ) {
-      result in
-      switch result {
-      case .success(let urls):
-        guard !urls.isEmpty, !uploading else { return }
-        onSelect(urls.map(AttachmentSource.file))
-      case .failure(let failure):
-        let nsError = failure as NSError
-        if nsError.domain != NSCocoaErrorDomain || nsError.code != NSUserCancelledError {
-          error = failure.localizedDescription
-        }
-      }
-    }
-  }
-}
-
-struct CameraPicker: UIViewControllerRepresentable {
-  let onSelect: ([AttachmentSource]) -> Void
-  let dismiss: () -> Void
-
-  func makeUIViewController(context: Context) -> UIImagePickerController {
-    let controller = UIImagePickerController()
-    controller.sourceType = .camera
-    controller.delegate = context.coordinator
-    return controller
-  }
-
-  func updateUIViewController(_ controller: UIImagePickerController, context: Context) {}
-
-  func makeCoordinator() -> Coordinator { Coordinator(picker: self) }
-
-  final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate
-  {
-    let picker: CameraPicker
-
-    init(picker: CameraPicker) { self.picker = picker }
-
-    func imagePickerController(
-      _ controller: UIImagePickerController,
-      didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
-    ) {
-      picker.onSelect([.camera(info[.originalImage] as? UIImage)])
-      picker.dismiss()
-    }
-
-    func imagePickerControllerDidCancel(_ controller: UIImagePickerController) {
-      picker.dismiss()
     }
   }
 }
 
 extension ChatModel {
   func addAttachments(_ sources: [AttachmentSource]) {
-    guard !conversation.isSubagent, attachmentUploadTask == nil, !sending, !uploading,
-      !sources.isEmpty
-    else { return }
+    guard attachmentUploadTask == nil, !sources.isEmpty else { return }
     attachmentUploadTask = Task {
       await uploadAttachments(sources)
       if !Task.isCancelled { attachmentUploadTask = nil }
@@ -432,28 +336,29 @@ extension ChatModel {
     let cacheGeneration = AttachmentCache.generation
     let account = attachmentAccount
     var failures: [String] = []
+    func current() throws -> Bool {
+      try Task.checkCancellation()
+      return generation == client.generation
+    }
     for source in sources {
       do {
-        try Task.checkCancellation()
-        guard generation == client.generation else { break }
+        guard try current() else { break }
         guard attachments.count < AttachmentUpload.maximumFiles else {
           failures.append(
-            "Up to 10 files can be attached. Remove an attachment before adding more.")
+            "Up to \(AttachmentUpload.maximumFiles) files can be attached. Remove an attachment before adding more."
+          )
           break
         }
         uploadingName = source.name
         let prepared = try await source.prepare()
-        try Task.checkCancellation()
-        guard generation == client.generation else { break }
+        guard try current() else { break }
         if attachments.contains(where: { $0.localSHA == prepared.sha }) { continue }
         try await Task.detached {
           try AttachmentCache.write(prepared, account: account, generation: cacheGeneration)
         }.value
-        try Task.checkCancellation()
-        guard generation == client.generation else { break }
+        guard try current() else { break }
         let blob = try await client.upload(prepared)
-        try Task.checkCancellation()
-        guard generation == client.generation else { break }
+        guard try current() else { break }
         guard !blob.blobId.isEmpty, blob.sizeBytes == prepared.size else {
           throw QMError.message(
             "The server could not confirm this upload. Try attaching the file again.")

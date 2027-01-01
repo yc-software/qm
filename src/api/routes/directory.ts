@@ -1,18 +1,33 @@
-import { isPrincipalType, PRINCIPAL_TYPES } from "../../types.ts";
+import { isPrincipalType, PRINCIPAL_TYPES, scopeId, scopeLabel, personalScope } from "../../types.ts";
 import type { DirectoryMember } from "../../directory/directory-store.ts";
 import { canonicalPerson } from "../../directory/person.ts";
 import { cleanDisplayName } from "../../identity/user-store.ts";
-import { personLabel } from "../../identity/person-names.ts";
+import { personLabel, resolvePersonalScopes } from "../../identity/person-names.ts";
 import { sendJson } from "../http.ts";
-import { audit, isObj, orgScope } from "./shared.ts";
-import { withActor, type ApiCtx, type Route } from "./route.ts";
-import { trimTrailingSlashes } from "../../util/text.ts";
+import { audit, isObj, orgScope, personalCapability, resolveSelfRead } from "./shared.ts";
+import { swallowAs } from "../../util/errors.ts";
+import { selfReadAudience } from "../../auth/self-read-audience.ts";
+import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
 
 const numOrUndef = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+const strings = (v: unknown): string[] | undefined =>
+  Array.isArray(v) ? v.filter((s): s is string => typeof s === "string") : undefined;
+const memberPairs = <K extends string>(v: unknown, key: K): Array<Record<K | "principalId", string>> | undefined =>
+  Array.isArray(v)
+    ? v.filter(
+        (m): m is Record<K | "principalId", string> =>
+          isObj(m) && typeof m[key] === "string" && typeof m.principalId === "string",
+      )
+    : undefined;
+
+function httpsOrigin(value: unknown): string | undefined | null {
+  if (value === undefined || value === null || value === "") return undefined;
+  const url = typeof value === "string" && URL.canParse(value) ? new URL(value) : undefined;
+  return url?.protocol === "https:" && url.href === `${url.origin}/` ? url.origin : null;
+}
 
 async function deactivatePrincipal(ctx: ApiCtx): Promise<void> {
   const { res, deps } = ctx;
-  if (!deps.identity) return sendJson(res, 404, { error: "not_found" });
   const id = ctx.params.id!;
   if (!id) return sendJson(res, 404, { error: "not_found" });
   await deps.identity.deactivate(id);
@@ -22,7 +37,6 @@ async function deactivatePrincipal(ctx: ApiCtx): Promise<void> {
 
 async function reactivatePrincipal(ctx: ApiCtx): Promise<void> {
   const { res, deps } = ctx;
-  if (!deps.identity) return sendJson(res, 404, { error: "not_found" });
   const id = ctx.params.id!;
   if (!id) return sendJson(res, 404, { error: "not_found" });
   await deps.identity.reactivate(id);
@@ -34,9 +48,9 @@ async function canonicalPrincipal(ctx: ApiCtx): Promise<void> {
   const { res, deps } = ctx;
   const id = ctx.params.id!;
   if (!id) return sendJson(res, 404, { error: "not_found" });
-  await deps.identity?.refresh();
+  await deps.identity.refresh();
   const canonicalId = canonicalPerson(id);
-  const user = await deps.users?.get(canonicalId);
+  const user = await deps.users.get(canonicalId);
   const label = personLabel(canonicalId, { user });
   return sendJson(res, 200, {
     principalId: id,
@@ -48,7 +62,6 @@ async function canonicalPrincipal(ctx: ApiCtx): Promise<void> {
 
 async function recordProfile(ctx: ApiCtx): Promise<void> {
   const { res, deps } = ctx;
-  if (!deps.users) return sendJson(res, 404, { error: "not_found" });
   const b = isObj(ctx.body) ? ctx.body : {};
   const principalId = typeof b.principalId === "string" ? b.principalId.trim() : "";
   const displayName = cleanDisplayName(b.displayName);
@@ -69,7 +82,9 @@ async function pushDirectory(ctx: ApiCtx): Promise<void> {
     groupMembers?: unknown;
     groupIds?: unknown;
     groupRosterIds?: unknown;
+    groupObservedIds?: unknown;
     workspaceUrl?: unknown;
+    appIconUrl?: unknown;
     membersSyncedAt?: unknown;
     channelsSyncedAt?: unknown;
     partialChannels?: unknown;
@@ -100,8 +115,14 @@ async function pushDirectory(ctx: ApiCtx): Promise<void> {
       message: `member type must be one of: ${PRINCIPAL_TYPES.join(", ")}`,
     });
   }
-  const workspaceUrl = typeof b.workspaceUrl === "string" ? trimTrailingSlashes(b.workspaceUrl) : "";
-  if (/^https:\/\/[^\s/]+$/.test(workspaceUrl)) await app.setDirectoryWorkspaceUrl(workspaceUrl);
+  const workspaceUrl = httpsOrigin(b.workspaceUrl);
+  if (workspaceUrl === null)
+    return sendJson(res, 400, { error: "bad_request", message: "workspaceUrl must be an https origin" });
+  if (workspaceUrl)
+    await app.setDirectoryWorkspace(tenantOf(ctx), {
+      workspaceUrl,
+      appIconUrl: typeof b.appIconUrl === "string" ? b.appIconUrl : null,
+    });
   let memberCount: number | undefined;
   if (Array.isArray(b.members)) {
     const members = b.members
@@ -117,7 +138,7 @@ async function pushDirectory(ctx: ApiCtx): Promise<void> {
         ...(typeof m.avatarUrl === "string" && m.avatarUrl.startsWith("https://") ? { avatarUrl: m.avatarUrl } : {}),
         ...(typeof m.isBot === "boolean" ? { isBot: m.isBot } : {}),
       }));
-    await app.upsertDirectory(members, numOrUndef(b.membersSyncedAt));
+    await app.upsertDirectory(tenantOf(ctx), members, numOrUndef(b.membersSyncedAt));
     memberCount = members.length;
   }
   let channelCount: number | undefined;
@@ -126,27 +147,13 @@ async function pushDirectory(ctx: ApiCtx): Promise<void> {
       (c): c is { channelId: string; name: string; isPrivate?: boolean; isExternal?: boolean } =>
         isObj(c) && typeof c.channelId === "string" && typeof c.name === "string",
     );
-    const channelMembers = Array.isArray(b.channelMembers)
-      ? b.channelMembers.filter(
-          (m): m is { channelId: string; principalId: string } =>
-            isObj(m) && typeof m.channelId === "string" && typeof m.principalId === "string",
-        )
-      : undefined;
-    const channelRosterIds = Array.isArray(b.channelRosterIds)
-      ? b.channelRosterIds.filter((channelId): channelId is string => typeof channelId === "string")
-      : undefined;
-    const channelRevocations = Array.isArray(b.channelRevocations)
-      ? b.channelRevocations.filter(
-          (m): m is { channelId: string; principalId: string } =>
-            isObj(m) && typeof m.channelId === "string" && typeof m.principalId === "string",
-        )
-      : undefined;
     const applied = await app.upsertChannels(
+      tenantOf(ctx),
       channels,
-      channelMembers,
+      memberPairs(b.channelMembers, "channelId"),
       numOrUndef(b.channelsSyncedAt),
-      channelRosterIds,
-      channelRevocations,
+      strings(b.channelRosterIds),
+      memberPairs(b.channelRevocations, "channelId"),
       b.partialChannels === true,
     );
     if (b.partialChannels && !applied) return sendJson(res, 409, { error: "stale_directory_observation" });
@@ -154,17 +161,15 @@ async function pushDirectory(ctx: ApiCtx): Promise<void> {
   }
   let groupMemberCount: number | undefined;
   if (Array.isArray(b.groupMembers)) {
-    const groupMembers = b.groupMembers.filter(
-      (m): m is { groupId: string; principalId: string } =>
-        isObj(m) && typeof m.groupId === "string" && typeof m.principalId === "string",
+    const groupMembers = memberPairs(b.groupMembers, "groupId") ?? [];
+    await app.upsertGroups(
+      tenantOf(ctx),
+      groupMembers,
+      numOrUndef(b.groupsSyncedAt),
+      strings(b.groupIds),
+      strings(b.groupRosterIds),
+      strings(b.groupObservedIds),
     );
-    const groupIds = Array.isArray(b.groupIds)
-      ? b.groupIds.filter((groupId): groupId is string => typeof groupId === "string")
-      : undefined;
-    const groupRosterIds = Array.isArray(b.groupRosterIds)
-      ? b.groupRosterIds.filter((groupId): groupId is string => typeof groupId === "string")
-      : undefined;
-    await app.upsertGroups(groupMembers, numOrUndef(b.groupsSyncedAt), groupIds, groupRosterIds);
     groupMemberCount = groupMembers.length;
   }
   return sendJson(res, 200, {
@@ -183,7 +188,7 @@ async function directoryMeta(ctx: ApiCtx): Promise<void> {
 const SLACK_ID_RE = /^[UW][A-Z0-9]{8,}$/;
 async function resolveDirectory(ctx: ApiCtx): Promise<void> {
   const { res, app, url } = ctx;
-  const q = (url.searchParams.get("q") ?? "").trim().slice(0, 80);
+  const q = (url.searchParams.get("q") ?? "").trim();
   if (!q) return sendJson(res, 400, { error: "bad_request", message: "q (a name to resolve) required" });
   const r = await app.resolveRecipient(q);
   let found: DirectoryMember[] = [];
@@ -191,24 +196,62 @@ async function resolveDirectory(ctx: ApiCtx): Promise<void> {
   else if (r.kind === "ambiguous") found = r.candidates;
   const matches = found.map((m) => {
     const slackId = m.slackId ?? (SLACK_ID_RE.test(m.principalId) ? m.principalId : undefined);
-    return slackId ? { ...m, slackId } : m;
+    const scopeId = personalScope(m.principalId);
+    return slackId ? { ...m, slackId, scopeId } : { ...m, scopeId };
   });
   return sendJson(res, 200, { matches });
 }
 
+async function suggestedPeople(ctx: ApiCtx): Promise<void> {
+  const viewer = personalCapability(ctx)?.actorId;
+  if (!viewer) return sendJson(ctx.res, 400, { error: "bad_request", message: "a person is required" });
+  const limit = Number(ctx.url.searchParams.get("limit"));
+  if (!Number.isSafeInteger(limit) || limit < 1)
+    return sendJson(ctx.res, 400, { error: "bad_request", message: "limit must be a positive integer" });
+  const people = await ctx.app.suggestedPeople(tenantOf(ctx), viewer, limit);
+  return sendJson(ctx.res, 200, {
+    matches: people.map((member) => ({ ...member, scopeId: personalScope(member.principalId) })),
+  });
+}
+
+async function audienceChannels(
+  ctx: Pick<ApiCtx, "app" | "capability">,
+  viewer: string,
+  channelIds?: readonly string[],
+) {
+  const audience = selfReadAudience(ctx.capability, viewer);
+  return (await ctx.app.directoryChannelsFor(viewer, channelIds)).filter(
+    (channel) =>
+      audience.inOwnPrivate || !channel.isPrivate || scopeId("channel", channel.channelId) === audience.roomScope,
+  );
+}
+
+function rankMatch(name: string, term: string): number {
+  const lower = name.toLowerCase();
+  if (lower === term) return 0;
+  return lower.startsWith(term) ? 1 : 2;
+}
+
 async function channelsFor(ctx: ApiCtx): Promise<void> {
-  const principalId = (ctx.url.searchParams.get("principalId") ?? "").trim();
-  if (!principalId) return sendJson(ctx.res, 400, { error: "bad_request", message: "principalId required" });
+  const access = resolveSelfRead(ctx, { botMessage: "bot turns cannot list channels" });
+  if (!access) return;
+  const { principalId } = access;
   const typed = (ctx.url.searchParams.get("q") ?? "").trim().toLowerCase();
   const term = typed.startsWith("#") ? typed.slice(1) : typed;
-  const rank = (name: string) => {
-    const lower = name.toLowerCase();
-    if (lower === term) return 0;
-    return lower.startsWith(term) ? 1 : 2;
-  };
-  const channels = (await ctx.app.directoryChannelsFor(principalId))
-    .filter((channel) => channel.name.toLowerCase().includes(term))
-    .sort((a, b) => rank(a.name) - rank(b.name) || Number(a.name > b.name) - Number(a.name < b.name))
+  let visible = (await audienceChannels(ctx, principalId)).filter((channel) =>
+    channel.name.toLowerCase().includes(term),
+  );
+  if (ctx.url.searchParams.get("member") === "1" && visible.length) {
+    const memberships = await ctx.app.channelMemberships(
+      visible.map((channel) => channel.channelId),
+      principalId,
+    );
+    visible = visible.filter((channel) => memberships.get(channel.channelId)?.member === true);
+  }
+  const channels = visible
+    .sort(
+      (a, b) => rankMatch(a.name, term) - rankMatch(b.name, term) || Number(a.name > b.name) - Number(a.name < b.name),
+    )
     .map((channel) => ({
       scopeId: `channel:${channel.channelId}`,
       channelId: channel.channelId,
@@ -216,6 +259,96 @@ async function channelsFor(ctx: ApiCtx): Promise<void> {
       isPrivate: channel.isPrivate === true,
     }));
   return sendJson(ctx.res, 200, { channels });
+}
+
+async function teamsFor(ctx: ApiCtx): Promise<void> {
+  const access = resolveSelfRead(ctx, { botMessage: "bot turns cannot list teams" });
+  if (!access) return;
+  const tenant = tenantOf(ctx);
+  let rows = (await ctx.deps.teams?.list(tenant)) ?? [];
+  if (ctx.url.searchParams.get("member") === "1" && rows.length) {
+    const memberIds = await ctx.deps.teams!.memberTeams(
+      tenant,
+      access.principalId,
+      rows.map((team) => team.id),
+    );
+    rows = rows.filter((team) => memberIds.has(team.id));
+  }
+  const teams = rows
+    .map((team) => ({
+      id: team.id,
+      scopeId: scopeId("team", team.id),
+      name: team.name,
+      memberCount: team.memberCount,
+    }))
+    .sort((a, b) => {
+      const an = a.name.toLowerCase();
+      const bn = b.name.toLowerCase();
+      return Number(an > bn) - Number(an < bn) || Number(a.id > b.id) - Number(a.id < b.id);
+    });
+  return sendJson(ctx.res, 200, { teams });
+}
+
+export async function viewerScopeLabels(
+  ctx: Pick<ApiCtx, "app" | "capability" | "deps" | "tenant">,
+  viewer: string | undefined,
+  scopes: string[],
+): Promise<{ labels: Record<string, string>; names: Record<string, string> }> {
+  const channelIds = viewer
+    ? [
+        ...new Set(
+          scopes
+            .filter((scope) => scope.startsWith("channel:"))
+            .map((scope) => scope.slice("channel:".length))
+            .filter(Boolean),
+        ),
+      ]
+    : [];
+  const teamIds = [
+    ...new Set(
+      scopes
+        .filter((scope) => scope.startsWith("team:"))
+        .map((scope) => scope.slice("team:".length))
+        .filter(Boolean),
+    ),
+  ];
+  const [resolvedPeople, visibleChannels, teamNames] = await Promise.all([
+    resolvePersonalScopes({ users: ctx.deps.users, directory: ctx.deps.directory }, scopes),
+    channelIds.length
+      ? audienceChannels(ctx, viewer!, channelIds).catch(swallowAs("scope labels: channels", []))
+      : Promise.resolve([]),
+    ctx.deps.teams && teamIds.length
+      ? ctx.deps.teams
+          .namesByIds(tenantOf(ctx as ApiCtx), teamIds)
+          .catch(swallowAs("scope labels: team names", new Map()))
+      : Promise.resolve(new Map<string, string>()),
+  ]);
+  const labels: Record<string, string> = {};
+  const names: Record<string, string> = {};
+  for (const scope of scopes) {
+    if (scope.startsWith("channel:")) continue;
+    const info = resolvedPeople.get(scope);
+    labels[scope] = info?.label ?? scopeLabel(scope);
+    if (info?.name) names[scope] = info.name;
+  }
+  const requested = new Set(scopes);
+  for (const channel of visibleChannels) {
+    const scope = scopeId("channel", channel.channelId);
+    if (requested.has(scope)) labels[scope] = channel.name.startsWith("#") ? channel.name : `#${channel.name}`;
+  }
+  for (const [id, name] of teamNames) {
+    const scope = scopeId("team", id);
+    if (requested.has(scope)) labels[scope] = name;
+  }
+  return { labels, names };
+}
+
+async function scopeLabels(ctx: ApiCtx): Promise<void> {
+  if (ctx.capability?.botActor) return sendJson(ctx.res, 403, { error: "forbidden" });
+  const viewer = personalCapability(ctx)?.actorId;
+  const rawScopes = new URL(ctx.req.url ?? "/", "http://localhost").searchParams.getAll("scope");
+  const { labels, names } = await viewerScopeLabels(ctx, viewer, rawScopes);
+  return sendJson(ctx.res, 200, { labels, names });
 }
 
 async function channelMembership(ctx: ApiCtx): Promise<void> {
@@ -233,8 +366,16 @@ export const directoryRoutes: ReadonlyArray<Route<ApiCtx>> = [
     path: "/v1/directory/channels",
     browser: true,
     actor: "query.principalId",
-    auth: "source",
+    auth: "either",
     handle: channelsFor,
+  },
+  {
+    method: "GET",
+    path: "/v1/directory/teams",
+    browser: true,
+    actor: "query.principalId",
+    auth: "either",
+    handle: teamsFor,
   },
   {
     method: "GET",
@@ -250,6 +391,23 @@ export const directoryRoutes: ReadonlyArray<Route<ApiCtx>> = [
     actor: "person",
     auth: "either",
     handle: resolveDirectory,
+  },
+  {
+    method: "GET",
+    path: "/v1/directory/suggested",
+    browser: true,
+    actor: "person",
+    auth: "either",
+    handle: suggestedPeople,
+  },
+  {
+    method: "GET",
+    path: "/v1/scope-labels",
+    browser: true,
+    actor: "person",
+    auth: "either",
+    internalAudience: true,
+    handle: scopeLabels,
   },
   ...withActor("system", [
     { method: "POST", path: "/v1/principals/:id/deactivate", auth: "source", handle: deactivatePrincipal },

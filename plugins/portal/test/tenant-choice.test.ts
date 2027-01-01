@@ -3,10 +3,12 @@ import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
-import { generateKeyPair, exportJWK, SignJWT } from "jose";
-import { deriveKey, open, seal, readCookie } from "../src/session.ts";
+import { compactVerify, generateKeyPair, exportJWK, SignJWT } from "jose";
+import { open, seal } from "../../chassis/src/sealed.ts";
+import { deriveKey, readCookie } from "../src/session.ts";
 import { verifyPortalIdentity } from "../../chassis/src/portal-identity.ts";
 import { trustedPrincipal } from "../src/trusted-entry.ts";
+import { openDesktopInstall } from "../src/desktop-login.ts";
 
 const secret = "tenant-choice-session-test-secret";
 const identitySecret = "tenant-choice-identity-secret-0123456789";
@@ -19,30 +21,41 @@ const alpha = "00000000-0000-4000-8000-00000000000a";
 const beta = "00000000-0000-4000-8000-00000000000b";
 let tenants: unknown[] = [];
 let nonce = "";
+let authTime: number | undefined;
 let audience = "portal-client";
 let shared = true;
 let email: string | null = "founder@company.test";
 let principalTenants: unknown[] = [];
 let canonicalStatus = 200;
+let canonicalAs: string | undefined;
+let linkTenants: Record<string, string> = {};
 let admitted = true;
+let orgs: unknown = undefined;
+let selfServe = false;
+const selfServed: Array<Record<string, unknown>> = [];
+const orgTenants: Record<string, string> = {};
+let companyMembers: Record<string, string> = {};
+let unconfigured: string | undefined;
+const companyLookups: Array<Record<string, string>> = [];
 const principalLookups: string[] = [];
 const claimed = new Set<string>();
 const admissions: Array<string | undefined> = [];
 const surface: Array<string | undefined> = [];
-const coreCalls: Array<{ path: string; tenant: string | undefined }> = [];
+const coreCalls: Array<{ path: string; tenant: string | undefined; principal?: string }> = [];
 
-function identityTenant(header: unknown): string | undefined {
-  return typeof header === "string" ? verifyPortalIdentity(header, identitySecret, Date.now())?.t : undefined;
+function identityOf(header: unknown) {
+  return typeof header === "string" ? verifyPortalIdentity(header, identitySecret, Date.now()) : null;
 }
 
 const upstream = createServer((req, res) => {
   void (async () => {
     const path = new URL(req.url!, origin).pathname;
-    coreCalls.push({ path, tenant: identityTenant(req.headers["x-portal-identity"]) });
+    const identity = identityOf(req.headers["x-portal-identity"]);
+    coreCalls.push({ path, tenant: identity?.t, principal: identity?.p });
     res.setHeader("content-type", "application/json");
     if (path === "/keys") return void res.end(JSON.stringify({ keys: [jwk] }));
     if (path === "/token") {
-      const idToken = await new SignJWT({ nonce })
+      const idToken = await new SignJWT({ nonce, auth_time: authTime })
         .setProtectedHeader({ alg: "EdDSA", kid: "test-key" })
         .setIssuer(upstreamUrl)
         .setAudience(audience)
@@ -53,14 +66,42 @@ const upstream = createServer((req, res) => {
       return void res.end(JSON.stringify({ access_token: "test-access", id_token: idToken }));
     }
     if (path === "/userinfo")
-      return void res.end(JSON.stringify({ sub: "idp-subject", ...(email ? { email, email_verified: true } : {}) }));
+      return void res.end(
+        JSON.stringify({
+          sub: "idp-subject",
+          ...(email ? { email, email_verified: true } : {}),
+          ...(orgs !== undefined ? { orgs } : {}),
+        }),
+      );
+    if (path === "/v1/auth/broker/self-serve") {
+      let raw = "";
+      for await (const chunk of req) raw += String(chunk);
+      const { assertion } = JSON.parse(raw) as { assertion: string };
+      const { payload } = await compactVerify(assertion, Buffer.from(identitySecret));
+      const claims = JSON.parse(Buffer.from(payload).toString()) as Record<string, unknown>;
+      selfServed.push(claims);
+      const org = claims.externalOrg as { id: string };
+      return void res.end(JSON.stringify({ tenant: orgTenants[org.id] ?? null, created: true }));
+    }
+    if (path.startsWith("/v1/principals/") && canonicalAs)
+      return void res.end(JSON.stringify({ canonicalId: canonicalAs }));
+    if (path === "/v1/auth/broker/link-tenant") {
+      const link = new URL(req.url!, origin).searchParams;
+      return void res.end(JSON.stringify({ tenant: linkTenants[`${link.get("kind")} ${link.get("id")}`] ?? null }));
+    }
     if (path.startsWith("/v1/principals/") && canonicalStatus !== 200) {
       res.statusCode = canonicalStatus;
       return void res.end(JSON.stringify({ error: "unauthorized" }));
     }
+    if (path === "/v1/auth/broker/org-tenant") {
+      const { _sourceAuthNonce: _, ...query } = Object.fromEntries(new URL(req.url!, origin).searchParams);
+      companyLookups.push(query);
+      const member = query.principal === trustedPrincipal(upstreamUrl, "idp-subject");
+      return void res.end(JSON.stringify({ tenant: (member && companyMembers[query.org!]) || null }));
+    }
     if (path === "/v1/auth/broker/principal-tenants") {
       principalLookups.push(new URL(req.url!, origin).searchParams.get("principal") ?? "");
-      return void res.end(JSON.stringify({ tenants: principalTenants, shared }));
+      return void res.end(JSON.stringify({ tenants: principalTenants, shared, selfServe }));
     }
     if (path === "/v1/auth/broker/claim") {
       let raw = "";
@@ -77,22 +118,14 @@ const upstream = createServer((req, res) => {
         JSON.stringify(host === "alpha-dash.apps.test" ? { tenant: alpha, app: true } : { tenant: null }),
       );
     }
-    if (path === "/v1/auth/broker/workspace") {
-      const handle = new URL(req.url!, origin).searchParams.get("handle");
-      const workspaces: Record<string, unknown> = {
-        beta7: {
-          tenant: beta,
-          trustedClient: { clientId: "company-client", clientSecret: "company-client-secret-0123456789abcdef" },
-        },
-        alpha1: { tenant: alpha },
-      };
-      return void res.end(JSON.stringify(workspaces[handle ?? ""] ?? { tenant: null }));
-    }
     if (path === "/v1/auth/broker/email-allowed") {
-      admissions.push(identityTenant(req.headers["x-portal-identity"]));
+      admissions.push(identityOf(req.headers["x-portal-identity"])?.t);
       return void res.end(JSON.stringify({ allowed: admitted }));
     }
-    surface.push(identityTenant(req.headers["x-portal-identity"]));
+    if (path === "/v1/admin/whoami") return void res.end(JSON.stringify({ isAdmin: true, role: "org_admin" }));
+    if (path === "/v1/surface-config" && identity?.t !== undefined && identity.t === unconfigured)
+      return void res.end(JSON.stringify({ modelProviderConfigured: false }));
+    surface.push(identityOf(req.headers["x-portal-identity"])?.t);
     res.end(JSON.stringify({ path }));
   })().catch(() => {
     res.statusCode = 500;
@@ -152,11 +185,12 @@ function sessionOf(response: Response): Record<string, unknown> | null {
   return open(readCookie(cookieFrom(response, "portal_session") ?? "", "portal_session"), sessionKey);
 }
 
-async function callback(): Promise<Response> {
-  const login = await fetch(`${base}/auth/login?returnTo=%2F`, { redirect: "manual" });
+async function callback(returnTo = "/", authAge?: number): Promise<Response> {
+  const login = await fetch(`${base}/auth/login?returnTo=${encodeURIComponent(returnTo)}`, { redirect: "manual" });
   const tmpCookie = cookieFrom(login, "portal_oidc_tmp")!;
   const tmp = open(readCookie(tmpCookie, "portal_oidc_tmp"), tmpKey)!;
   nonce = tmp.nonce as string;
+  authTime = authAge === undefined ? undefined : (tmp.iat as number) - authAge;
   return fetch(`${base}/auth/callback?code=test&state=${tmp.state as string}`, {
     headers: { cookie: tmpCookie },
     redirect: "manual",
@@ -236,6 +270,38 @@ test("an email in two tenants picks one on the chooser and signs in under it", a
   assert.deepEqual(admissions, [beta]);
 });
 
+const navBody = (path: string, headers: Record<string, string>, method = "GET", body?: string) =>
+  new Promise<string>((resolve, reject) =>
+    request(
+      `${base}${path}`,
+      { method, headers: { "sec-fetch-dest": "document", "sec-fetch-mode": "navigate", ...headers } },
+      (res) => {
+        let out = "";
+        res.on("data", (c: Buffer) => (out += c));
+        res.on("end", () => resolve(out));
+      },
+    )
+      .on("error", reject)
+      .end(body),
+  );
+
+test("only a sign-in the identity provider just performed opens the app without the confirmation card", async () => {
+  tenants = [{ id: alpha }];
+  const desktop = `/auth/desktop?challenge=${"c".repeat(43)}&state=${"s".repeat(43)}`;
+  const follow = async (signedIn: Response) => {
+    assert.equal(signedIn.status, 302);
+    assert.equal(signedIn.headers.get("location"), desktop);
+    const cookie = ["portal_session", "portal_fresh_sign_in"].map((name) => cookieFrom(signedIn, name)).filter(Boolean);
+    return navBody(desktop, { cookie: cookie.join("; ") });
+  };
+  assert.match(
+    await follow(await callback(desktop, 0)),
+    /href="qm-desktop:\/\/auth\/callback\?code=[^"]+&amp;state=s{43}&amp;iss=http%3A%2F%2Fportal\.test"/,
+  );
+  for (const reused of [await callback(desktop, 60), await callback(desktop)])
+    assert.match(await follow(reused), /<form method="post"/);
+});
+
 test("a tampered session tenant is refused", () => {
   const now = Math.floor(Date.now() / 1000);
   const forged = seal(
@@ -267,13 +333,15 @@ test("a signed-in person's admin, connect, drop, desktop and branding calls all 
   const verifier = "v".repeat(43);
   const challenge = createHash("sha256").update(verifier).digest("base64url");
   const state = "s".repeat(43);
-  const page = await fetch(`${base}/auth/desktop?challenge=${challenge}&state=${state}`, {
-    method: "POST",
-    headers: { cookie, origin },
-  });
-  const code = new URL(/href="([^"]+)"/.exec(await page.text())![1]!.replaceAll("&amp;", "&")).searchParams.get(
-    "code",
-  )!;
+  const desk = `/auth/desktop?challenge=${challenge}&state=${state}`;
+  const confirm = /name="confirm" value="([^"]+)"/.exec(await navBody(desk, { cookie }))![1]!;
+  const html = await navBody(
+    desk,
+    { cookie, origin, "sec-fetch-site": "same-origin" },
+    "POST",
+    `confirm=${encodeURIComponent(confirm)}`,
+  );
+  const code = new URL(/href="([^"]+)"/.exec(html)![1]!.replaceAll("&amp;", "&")).searchParams.get("code")!;
   const redeemed = await fetch(`${base}/auth/desktop/redeem`, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -283,13 +351,16 @@ test("a signed-in person's admin, connect, drop, desktop and branding calls all 
   assert.equal(sessionOf(redeemed)?.t, beta);
 });
 
-async function trustedCallback(as: string | null): Promise<Response> {
+async function trustedCallback(as: string | null, returnTo = "/", fresh = false): Promise<Response> {
   email = as;
   audience = "trusted-client";
-  const login = await fetch(`${base}/auth/trusted/login?returnTo=%2F`, { redirect: "manual" });
+  const login = await fetch(`${base}/auth/trusted/login?returnTo=${encodeURIComponent(returnTo)}`, {
+    redirect: "manual",
+  });
   const tmpCookie = cookieFrom(login, "portal_trusted_tmp")!;
   const tmp = open(readCookie(tmpCookie, "portal_trusted_tmp"), deriveKey(secret, "trusted-entry-tmp"))!;
   nonce = tmp.nonce as string;
+  authTime = fresh ? (tmp.iat as number) : undefined;
   try {
     return await fetch(`${base}/auth/trusted/callback?code=test&state=${tmp.state as string}`, {
       headers: { cookie: tmpCookie },
@@ -337,6 +408,207 @@ test("a trusted sign-in on a shared host picks the tenant by the provider's emai
     /<div class="actions">\s*<a class="btn ghost workspace" href="\/auth\/login">Sign in with a different account<\/a>\s*<\/div>/,
   );
   assert.equal(sessionOf(nobody), null);
+});
+
+test("a trusted founder with no workspace opens or joins their company's, and picks among several companies", async () => {
+  shared = true;
+  tenants = [];
+  principalTenants = [];
+  selfServed.length = 0;
+  Object.assign(orgTenants, { "42": alpha, "43": beta });
+  selfServe = true;
+  const principal = trustedPrincipal(upstreamUrl, "idp-subject");
+  try {
+    orgs = [{ id: "42", name: "Acme" }, { id: "" }, "junk"];
+    const one = await trustedCallback("founder@acme.test");
+    assert.equal(one.status, 302);
+    assert.deepEqual([sessionOf(one)?.sub, sessionOf(one)?.t], [principal, alpha]);
+    assert.equal(selfServed.length, 1);
+    assert.deepEqual(
+      [selfServed[0]!.purpose, selfServed[0]!.issuer, selfServed[0]!.subject, selfServed[0]!.email, selfServed[0]!.org],
+      ["trusted-self-serve", upstreamUrl, "idp-subject", "founder@acme.test", "org:acme"],
+    );
+    assert.deepEqual(selfServed[0]!.externalOrg, { id: "42", name: "Acme" });
+
+    orgs = [
+      { id: "42", name: "Acme" },
+      { id: "43", name: "Beta Labs" },
+    ];
+    const several = await trustedCallback("founder@acme.test");
+    assert.equal(several.status, 200);
+    const page = await several.text();
+    assert.match(page, /Pick the one to open a workspace for\.[\s\S]*Acme[\s\S]*Beta Labs/);
+    assert.equal(selfServed.length, 1, "nothing is created until the founder picks");
+    const cookie = cookieFrom(several, "portal_tenant_choice")!;
+    const offered = [...page.matchAll(/name="tenant" value="(org:[^"]+)"/g)].map((m) => m[1]!);
+    assert.equal(offered.length, 2);
+    assert.equal((await choose(cookie, alpha)).status, 400, "a workspace id is not one of the offered companies");
+    assert.equal((await choose(cookie, "org:43")).status, 400, "an organization id alone is not an offer");
+    const chosen = await choose(cookie, offered[1]!);
+    assert.equal(chosen.status, 302);
+    assert.deepEqual([sessionOf(chosen)?.sub, sessionOf(chosen)?.t], [principal, beta]);
+    assert.deepEqual(selfServed.at(-1)!.externalOrg, { id: "43", name: "Beta Labs" });
+
+    orgs = Array.from({ length: 40 }, (_, i) => ({ id: `${i}`, name: `Company ${i} ${"x".repeat(200)}` }));
+    const many = await trustedCallback("founder@acme.test");
+    assert.equal((await many.text()).match(/name="tenant" value="org:/g)?.length, 40, "every organization is offered");
+    assert.ok(cookieFrom(many, "portal_tenant_choice")!.length <= 4096);
+
+    tenants = [{ id: beta, brandName: "Beta Labs" }];
+    selfServed.length = 0;
+    const member = await trustedCallback("founder@acme.test");
+    assert.deepEqual([member.status, sessionOf(member)?.t], [302, beta]);
+    assert.equal(selfServed.length, 0, "a founder who already has a workspace is not given another");
+
+    tenants = [];
+    orgs = [];
+    const staff = await trustedCallback("staff@acme.test");
+    assert.equal(staff.status, 403);
+    assert.match(await staff.text(), /No QM workspace for this account yet/);
+    assert.equal(selfServed.length, 0);
+
+    orgs = [{ id: "42", name: "Acme" }];
+    selfServe = false;
+    const off = await trustedCallback("founder@acme.test");
+    assert.equal(off.status, 403, "with self-serve off in core the founder still gets the no-workspace page");
+    assert.equal(selfServed.length, 0);
+  } finally {
+    orgs = undefined;
+    selfServe = false;
+  }
+});
+
+test("a Mac download for a named company signs in to that company, and never to another one", async () => {
+  shared = true;
+  tenants = [
+    { id: alpha, brandName: "Acme" },
+    { id: beta, brandName: "Beta Labs" },
+  ];
+  principalTenants = [];
+  selfServe = true;
+  selfServed.length = 0;
+  companyLookups.length = 0;
+  const gamma = "00000000-0000-4000-8000-00000000000c";
+  Object.assign(orgTenants, { "44": gamma });
+  companyMembers = { "42": alpha, "43": beta };
+  orgs = [
+    { id: "42", name: "Acme" },
+    { id: "43", name: "Beta Labs" },
+    { id: "44", name: "Gamma" },
+  ];
+  const download = (company: string) => `/api/desktop/download?company=${company}`;
+  try {
+    const picked = await trustedCallback("founder@acme.test", download("43"), true);
+    assert.equal(picked.status, 302, "no workspace picker for a named company");
+    assert.equal(picked.headers.get("location"), download("43"));
+    assert.equal(sessionOf(picked)?.t, beta);
+    assert.ok(cookieFrom(picked, "portal_fresh_sign_in"), "the app opens without a second confirmation");
+    assert.deepEqual(companyLookups.at(-1), {
+      issuer: upstreamUrl,
+      org: "43",
+      principal: trustedPrincipal(upstreamUrl, "idp-subject"),
+      email: "founder@acme.test",
+    });
+    assert.equal(selfServed.length, 0);
+
+    const desktop = `/auth/desktop?challenge=${"c".repeat(43)}&state=${"s".repeat(43)}&company=42`;
+    const app = await trustedCallback("founder@acme.test", desktop);
+    assert.deepEqual([app.status, app.headers.get("location"), sessionOf(app)?.t], [302, desktop, alpha]);
+    assert.equal(cookieFrom(app, "portal_fresh_sign_in"), undefined, "a silent sign-in still asks to confirm");
+
+    const fresh = await trustedCallback("founder@acme.test", download("44"));
+    assert.equal(sessionOf(fresh)?.t, gamma, "a company the provider vouches for gets its workspace opened");
+    assert.deepEqual(selfServed.at(-1)!.externalOrg, { id: "44", name: "Gamma" });
+
+    selfServed.length = 0;
+    const refused = await trustedCallback("founder@acme.test", download("99"));
+    assert.equal(refused.status, 403);
+    assert.match(await refused.text(), /can&#39;t open that company|can't open that company/);
+    assert.equal(sessionOf(refused), null, "no session in some other workspace");
+    selfServe = false;
+    const off = await trustedCallback("founder@acme.test", download("44"));
+    assert.deepEqual([off.status, sessionOf(off)], [403, null]);
+    assert.equal(selfServed.length, 0);
+
+    const unnamed = await trustedCallback("founder@acme.test", "/api/desktop/download");
+    assert.equal(unnamed.status, 200, "without a company the usual picker still decides");
+
+    const signedOut = await fetch(`${base}/auth/login?returnTo=${encodeURIComponent(download("43"))}`, {
+      redirect: "manual",
+    });
+    assert.equal(new URL(signedOut.headers.get("location")!, base).pathname, "/auth/trusted/login");
+  } finally {
+    orgs = undefined;
+    selfServe = false;
+    companyMembers = {};
+  }
+});
+
+test("a signed-in download names the company's workspace in its install token, or refuses", async () => {
+  const principal = trustedPrincipal(upstreamUrl, "idp-subject");
+  const now = Math.floor(Date.now() / 1000);
+  const session = { k: "session", sub: principal, org: "acme", auth: now, iat: now, exp: now + 3600, t: alpha };
+  const cookie = `portal_session=${seal(session, sessionKey)}`;
+  companyMembers = { "42": alpha, "43": beta };
+  const get = (path: string) =>
+    fetch(`${base}${path}`, { headers: { cookie, accept: "text/html" }, redirect: "manual" });
+  const installFor = async (path: string) => {
+    const response = await get(path);
+    assert.equal(response.status, 303);
+    const location = new URL(response.headers.get("location")!, origin);
+    return {
+      company: location.searchParams.get("company"),
+      tenant: (await openDesktopInstall(location.searchParams.get("install")!, secret, origin, "acme", 86400))?.session
+        .t,
+    };
+  };
+  try {
+    assert.deepEqual(await installFor("/api/desktop/download?company=43"), { company: "43", tenant: beta });
+    assert.deepEqual(await installFor("/api/desktop/download?company=42"), { company: "42", tenant: alpha });
+    assert.deepEqual(await installFor("/api/desktop/download"), { company: null, tenant: alpha });
+    unconfigured = "00000000-0000-4000-8000-00000000000d";
+    const elsewhere = `portal_session=${seal({ ...session, t: unconfigured }, sessionKey)}`;
+    const minted = await fetch(`${base}/api/desktop/download?company=43`, {
+      headers: { cookie: elsewhere, accept: "text/html" },
+      redirect: "manual",
+    });
+    const served = await fetch(`${base}${minted.headers.get("location")}`, {
+      headers: { cookie: elsewhere, accept: "text/html" },
+      redirect: "manual",
+    });
+    assert.deepEqual([served.status, served.headers.get("location")], [404, null], "passed on, not sent to onboarding");
+    const refreshOnce = async (path: string) => {
+      const first = await get(path);
+      const login = new URL(first.headers.get("location")!, origin);
+      assert.deepEqual([first.status, login.pathname], [303, "/auth/trusted/login"]);
+      return login.searchParams.get("returnTo")!;
+    };
+    const refused = await get(await refreshOnce("/api/desktop/download?company=99"));
+    assert.equal(refused.status, 403, "a refreshed sign-in that still lacks the company stops");
+    assert.match(await refused.text(), /action="\/auth\/logout"/);
+    const desktop = `/auth/desktop?challenge=${"c".repeat(43)}&state=${"s".repeat(43)}&company=99&company_signin=1`;
+    assert.match(await navBody(desktop, { cookie }), /can&#39;t open that company|can't open that company/);
+
+    const gamma = "00000000-0000-4000-8000-00000000000c";
+    Object.assign(orgTenants, { "44": gamma });
+    orgs = [{ id: "44", name: "Gamma" }];
+    selfServe = true;
+    const back = await refreshOnce("/api/desktop/download?company=44");
+    const refreshed = await trustedCallback("founder@acme.test", back);
+    assert.deepEqual([refreshed.headers.get("location"), sessionOf(refreshed)?.t], [back, gamma]);
+    companyMembers["44"] = gamma;
+    const resumed = await fetch(`${base}${back}`, {
+      headers: { cookie: cookieFrom(refreshed, "portal_session")!, accept: "text/html" },
+      redirect: "manual",
+    });
+    const install = new URL(resumed.headers.get("location")!, origin).searchParams.get("install")!;
+    assert.equal((await openDesktopInstall(install, secret, origin, "acme", 86400))?.session.t, gamma);
+  } finally {
+    companyMembers = {};
+    unconfigured = undefined;
+    orgs = undefined;
+    selfServe = false;
+  }
 });
 
 test("a trusted sign-in on a single-tenant install stays untenanted when the directory does not list the email", async () => {
@@ -513,59 +785,17 @@ test("signing in for a company's app with an account outside it shows no access 
   assert.equal(pair(denied.cookies, "portal_session"), undefined);
 });
 
-async function workspaceSignIn(handle: string, audienceFor: string): Promise<HostResponse & { client: string | null }> {
-  const start = await onHost("portal.test", `/auth/trusted/login?workspace=${handle}&returnTo=%2Finbox`);
-  const authorize = new URL(start.location);
-  assert.equal(authorize.searchParams.get("redirect_uri"), `${origin}/auth/trusted/callback`);
-  const tmpCookie = pair(start.cookies, "portal_trusted_tmp")!;
-  const tmp = open(readCookie(tmpCookie, "portal_trusted_tmp"), deriveKey(secret, "trusted-entry-tmp"))!;
-  nonce = tmp.nonce as string;
-  audience = audienceFor;
-  email = null;
-  try {
-    const done = await onHost(
+test("trusted sign-in ignores a workspace parameter instead of revealing which workspaces exist", async () => {
+  const plain = await onHost("portal.test", "/auth/trusted/login?returnTo=%2Finbox");
+  const clientOf = (r: HostResponse) => new URL(r.location).searchParams.get("client_id");
+  for (const handle of ["beta7", "nosuch", "Bad!"]) {
+    const r = await onHost(
       "portal.test",
-      `/auth/trusted/callback?code=test&state=${tmp.state as string}`,
-      tmpCookie,
+      `/auth/trusted/login?workspace=${encodeURIComponent(handle)}&returnTo=%2Finbox`,
     );
-    return { ...done, client: authorize.searchParams.get("client_id") };
-  } finally {
-    audience = "portal-client";
-    email = "founder@company.test";
-  }
-}
-
-test("a workspace link signs in through that company's own trusted client on the shared callback and binds it with no chooser", async () => {
-  shared = true;
-  principalTenants = [
-    { id: alpha, brandName: "Alpha" },
-    { id: beta, brandName: "Beta" },
-  ];
-  const done = await workspaceSignIn("beta7", "company-client");
-  assert.equal(done.client, "company-client");
-  assert.equal(done.status, 302);
-  assert.equal(done.location, "/inbox");
-  const session = open(readCookie(pair(done.cookies, "portal_session")!, "portal_session"), sessionKey);
-  assert.deepEqual([session?.sub, session?.t], [trustedPrincipal(upstreamUrl, "idp-subject"), beta]);
-
-  const plain = await workspaceSignIn("alpha1", "trusted-client");
-  assert.equal(plain.client, "trusted-client");
-  assert.equal(open(readCookie(pair(plain.cookies, "portal_session")!, "portal_session"), sessionKey)?.t, alpha);
-  principalTenants = [];
-});
-
-test("a workspace link refuses an identity that company has not admitted, and an unknown workspace before any redirect", async () => {
-  shared = true;
-  principalTenants = [{ id: alpha, brandName: "Alpha" }];
-  const denied = await workspaceSignIn("beta7", "company-client");
-  principalTenants = [];
-  assert.equal(denied.status, 403);
-  assert.match(denied.body, /No access to this workspace/);
-  assert.equal(pair(denied.cookies, "portal_session"), undefined);
-  for (const handle of ["nosuch", "Bad!"]) {
-    const unknown = await onHost("portal.test", `/auth/trusted/login?workspace=${encodeURIComponent(handle)}`);
-    assert.equal(unknown.status, 404);
-    assert.equal(pair(unknown.cookies, "portal_trusted_tmp"), undefined);
+    assert.equal(r.status, 302);
+    assert.equal(clientOf(r), clientOf(plain));
+    assert.ok(pair(r.cookies, "portal_trusted_tmp"));
   }
 });
 
@@ -629,4 +859,91 @@ test("six or fewer workspaces stay plain buttons, labelled by handle when unname
   assert.doesNotMatch(html, /workspace-search|<script/);
   assert.equal([...html.matchAll(/<form method="post" action="\/auth\/tenant"/g)].length, 6);
   assert.match(html, />unnamedco<\/button>/);
+});
+
+test("admin login binds the sole matching tenant and refuses multi-tenant ambiguity", async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const tok = seal(
+    {
+      k: "admin-login",
+      sub: "admin@company.test",
+      aud: origin,
+      iat: nowSec,
+      exp: nowSec + 300,
+      jti: "0123456789abcdef01234567",
+    },
+    deriveKey(secret, "portal.admin-login.v1"),
+  );
+  const post = () =>
+    fetch(`${base}/auth/admin-login`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin },
+      body: new URLSearchParams({ token: tok }),
+    });
+  shared = true;
+  tenants = [
+    { id: alpha, brandName: "Alpha" },
+    { id: beta, brandName: "Beta" },
+  ];
+  const amb = await post();
+  assert.equal(amb.status, 403);
+  assert.equal(cookieFrom(amb, "portal_session"), undefined);
+  tenants = [{ id: alpha, brandName: "Alpha" }];
+  coreCalls.length = 0;
+  const ok = await post();
+  assert.equal(ok.status, 303);
+  assert.equal(sessionOf(ok)?.t, alpha);
+  assert.ok(coreCalls.some((c) => c.path === "/v1/admin/whoami" && c.tenant === alpha));
+});
+
+test("drop and connect links open in the workspace that minted them, as the signed-in account, only when it belongs there", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const signedIn = "link-owner@company.test";
+  const cookie = `portal_session=${seal({ k: "session", sub: signedIn, org: "acme", t: beta, auth: now, iat: now, exp: now + 600 }, sessionKey)}`;
+  const legs = () =>
+    coreCalls.filter((c) => c.path.startsWith("/v1/keychain/drops/") || c.path.startsWith("/v1/connectors/oauth/"));
+  linkTenants = {
+    "secret_drop minted-in-alpha": alpha,
+    "consent_link minted-in-alpha": alpha,
+    "oauth_flow minted-in-alpha": alpha,
+  };
+  canonicalAs = "mapped-in-beta@company.test";
+  principalTenants = [{ id: alpha }, { id: beta }];
+  coreCalls.length = 0;
+  const form = await fetch(`${base}/drop/minted-in-alpha/form?t=tok`, { headers: { cookie } });
+  const submit = await fetch(`${base}/drop/minted-in-alpha?t=tok`, {
+    method: "POST",
+    headers: { cookie, origin, "content-type": "application/json" },
+    body: JSON.stringify({ secret: "s" }),
+  });
+  const connect = await fetch(`${base}/connect/redeem/minted-in-alpha?p=google`, { headers: { cookie } });
+  const callback = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=minted-in-alpha`, {
+    headers: { cookie },
+  });
+  assert.deepEqual([form.status, submit.status, connect.status, callback.status], [200, 200, 200, 200]);
+  assert.deepEqual(
+    legs().map(({ tenant, principal }) => `${tenant} ${principal}`),
+    Array(4).fill(`${alpha} ${signedIn}`),
+  );
+  assert.equal(principalLookups.at(-1), signedIn);
+
+  principalTenants = [{ id: beta }];
+  coreCalls.length = 0;
+  for (const [path, phrase] of [
+    ["/drop/minted-in-alpha/form?t=tok", /link belongs to a different workspace/],
+    ["/connect/redeem/minted-in-alpha?p=google", /link belongs to a different workspace/],
+    [
+      "/v1/connectors/oauth/google/callback?code=c&state=minted-in-alpha",
+      /connection belongs to a different workspace/,
+    ],
+  ] as const) {
+    const elsewhere = await fetch(`${base}${path}`, { headers: { cookie } });
+    assert.equal(elsewhere.status, 403);
+    assert.match(await elsewhere.text(), phrase);
+  }
+  assert.deepEqual(legs(), []);
+  canonicalAs = undefined;
+  linkTenants = {};
+  principalTenants = [];
 });

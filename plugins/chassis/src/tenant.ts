@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { isUuid } from "./uuid.ts";
 
 const MINT = Symbol("tenant");
 let mint: (id: string) => Tenant;
@@ -22,10 +23,9 @@ export class Tenant {
 
 const binding = new AsyncLocalStorage<Tenant | undefined>();
 const pinned = new AsyncLocalStorage<{ tenant: string | undefined; open: boolean }>();
-const TENANT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export function isTenantId(value: unknown): value is string {
-  return typeof value === "string" && TENANT_ID.test(value);
+  return typeof value === "string" && value === value.toLowerCase() && isUuid(value);
 }
 
 export function withTenant<T>(id: string, fn: (tenant: Tenant) => T): T {

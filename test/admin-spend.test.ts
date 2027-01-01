@@ -9,8 +9,8 @@ import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { createInsecureTestServer } from "../src/api/server.ts";
 import { cacheHitRatio } from "../src/api/routes/admin/spend.ts";
-import { buildApp } from "./support/build-app.ts";
-import { scopeId, type TurnRequest } from "../src/types.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
+import { scopeId, type TurnRequest, personalScope } from "../src/types.ts";
 import type { SessionStore } from "../src/sessions/session-store.ts";
 import { bill } from "./support/spend-usage.ts";
 import { testConfig } from "./support/test-config.ts";
@@ -24,12 +24,7 @@ const ORG = "org:default-org";
 
 function start(sessions?: SessionStore) {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "admin-spend-")) }));
-  const server = createInsecureTestServer(built.app, {
-    admin: built.admin,
-    sessions: sessions ?? built.sessions,
-    auditLog: built.auditLog,
-    runs: built.runs,
-  });
+  const server = createInsecureTestServer(built.app, { ...testCore(built), sessions: sessions ?? built.sessions });
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
   return { base, built, close: () => new Promise<void>((r) => server.close(() => r())) };
@@ -288,9 +283,9 @@ test("spend: malformed windows are rejected instead of silently defaulted", asyn
       "from=2026-01-06&to=2026-01-05",
       "bucket=fortnight",
       "format=xlsx",
-      "breakdown=provider",
+      "breakdown=payer",
       "breakdown=",
-      "format=csv&breakdown=provider",
+      "format=csv&breakdown=payer",
       "to=99999999999999999999",
     ]) {
       const r = await get(s.base, `/v1/admin/spend?${query}`);
@@ -324,7 +319,7 @@ test("spend: cron JSON and CSV name each billed cron, giving admins the task an 
   const s = start(store);
   try {
     const cron = await s.built.app.createCron({
-      ownerScopeId: "personal:alice",
+      ownerScopeId: personalScope("alice"),
       owner: "alice",
       createdBy: "alice",
       schedule: { everyMs: 3_600_000 },
@@ -336,7 +331,7 @@ test("spend: cron JSON and CSV name each billed cron, giving admins the task an 
     const json = await getJson(s.base, `/v1/admin/spend?${query}`);
     assert.deepEqual(
       json.crons.map((c: any) => [c.cronId, c.scopeId, c.costUsd, c.info.action]),
-      [[cron.id, "personal:alice", 3, "check the build"]],
+      [[cron.id, personalScope("alice"), 3, "check the build"]],
     );
     const r = await get(s.base, `/v1/admin/spend?${query}&breakdown=cron&format=csv`);
     assert.equal(r.status, 200);
@@ -353,7 +348,7 @@ test("spend: cron JSON and CSV name each billed cron, giving admins the task an 
       cron.id,
       "",
       "alice",
-      "personal:alice",
+      personalScope("alice"),
       "0",
       "3",
       "3",
@@ -405,6 +400,36 @@ test("spend: model CSV selects the model breakdown with its own filename", async
       json.models.reduce((sum: number, m: any) => sum + m.costUsd, 0),
       json.org.costUsd,
     );
+  } finally {
+    await s.close();
+  }
+});
+
+test("spend: provider breakdown splits the org total by provider and payer, with unrecorded calls unknown", async () => {
+  const store = createPostgresSessionStore(testDatabaseUrl(), { now: () => Date.UTC(2026, 0, 5, 12) });
+  const s = start(store);
+  try {
+    const scope = scopeId("personal", "alice");
+    for (const [costUsd, transport] of [
+      [4, { provider: "anthropic", billing: "model_gateway" }],
+      [2, { provider: "anthropic", billing: "org_key" }],
+      [1, { modelId: "mock" }],
+      [0.5, undefined],
+    ] as const)
+      await bill(store, "dm:alice:priced", "dm", scope, { costUsd }, "mock", transport);
+    const query = "/v1/admin/spend?from=2026-01-05&to=2026-01-06&breakdown=provider";
+    const json = await getJson(s.base, query);
+    assert.deepEqual(
+      json.providers.map((p: any) => [p.provider, p.billing, p.costUsd, p.calls]),
+      [
+        ["anthropic", "model_gateway", 4, 1],
+        ["anthropic", "org_key", 2, 1],
+        [null, null, 1.5, 2],
+      ],
+    );
+    const csv = await (await get(s.base, `${query}&format=csv`)).text();
+    assert.match(csv, /^provider,billing,live_usd,.*\r\nanthropic,model_gateway,4,.*\r\nanthropic,org_key,2,/);
+    assert.match(csv, /\r\nUnknown,Unknown,1\.5,/);
   } finally {
     await s.close();
   }

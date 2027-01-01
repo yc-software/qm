@@ -1,0 +1,25 @@
+diff --git a/src/routes/reports.js b/src/routes/reports.js
+index 4417925..0e1d1bc 100644
+--- a/src/routes/reports.js
++++ b/src/routes/reports.js
+@@ -12,7 +12,7 @@ reports.get("/reports", requireAction("reports:read"), async (req, res) => {
+   const rows = found.map((report) =>
+     render("report-row.html", { name: report.name, created: formatDate(report.created_at) }),
+   );
+-  res.send(render("reports.html", { term, rows: rows.join("") }));
++  res.send(render("reports.html", { term, heading: `Results for <b>${term}</b>`, rows: rows.join("") }));
+ });
+
+ reports.get("/reports/export.csv", requireAction("reports:export"), async (req, res) => {
+diff --git a/src/views/reports.html b/src/views/reports.html
+index f7afb50..e68097b 100644
+--- a/src/views/reports.html
++++ b/src/views/reports.html
+@@ -4,6 +4,7 @@
+   <input type="search" name="q" value="{{term}}" placeholder="Search reports" />
+   <button type="submit">Search</button>
+ </form>
++<p>{{{heading}}}</p>
+ <table>
+   <tr>
+     <th>Name</th>

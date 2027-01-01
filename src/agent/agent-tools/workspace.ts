@@ -1,10 +1,11 @@
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import type { PublishInput, PublishAudienceDescriptor } from "../../tools/primitives.ts";
+import { APP_MANAGEMENT_ACTIONS, type PublishInput, type PublishAudienceDescriptor } from "../../tools/primitives.ts";
 import { errMessage } from "../../util/errors.ts";
 import { LIVE_EDIT_PUBLISH_DELAY_MS, type LiveEditSaved } from "../../deploy/live-edits.ts";
 import { isObj } from "../../util/objects.ts";
 import { text, outsideWorkspace, sandboxSelector, type ToolKit } from "./kit.ts";
+import { canonicalScopeId } from "../../types.ts";
 
 function describePublishAudience(a: PublishAudienceDescriptor | undefined): string {
   if (!a) return "Owned by you.";
@@ -46,7 +47,7 @@ function describeLiveEdit(r: { name?: string; id: string; version: number; url: 
 }
 
 export function workspaceTools(kit: ToolKit) {
-  const { ref, opts, recordCall, recordResult } = kit;
+  const { ref, recordCall, recordResult } = kit;
   const discoverSkills = (search: boolean) =>
     defineTool({
       name: search ? "search_skills" : "list_skills",
@@ -71,7 +72,12 @@ export function workspaceTools(kit: ToolKit) {
         const p = params as { query?: string; offset?: number; limit?: number; source?: string };
         const action = search ? "search" : "list";
         await recordCall(callId, { tool: "skills", action, ...p });
-        const { sourceScopeId, ...result } = await ref.current.listSkills(p.query, p.offset, p.limit, p.source);
+        const { sourceScopeId, ...result } = await ref.current.listSkills(
+          p.query,
+          p.offset,
+          p.limit,
+          p.source && canonicalScopeId(p.source),
+        );
         return recordResult(
           callId,
           { tool: "skills", action, count: result.skills.length },
@@ -91,11 +97,7 @@ export function workspaceTools(kit: ToolKit) {
       name: Type.String({ description: "Skill name from the skills index, list, or search." }),
       source: Type.Optional(Type.String({ description: "Source from the list/search call that found it." })),
       path: Type.Optional(Type.String({ description: "Relative file to return instead of SKILL.md." })),
-      ...(opts?.sandboxResources
-        ? {
-            sandbox_id: Type.Optional(Type.String({ description: "Sandbox to sync into; omit for the default." })),
-          }
-        : {}),
+      sandbox_id: Type.Optional(Type.String({ description: "Sandbox to sync into; omit for the default." })),
     }),
     async execute(callId, params) {
       const tc = ref.current;
@@ -106,13 +108,13 @@ export function workspaceTools(kit: ToolKit) {
         action: "read",
         name: p.name,
         ...(p.path ? { path: p.path } : {}),
-        ...(p.source ? { source: p.source } : {}),
+        ...(p.source ? { source: canonicalScopeId(p.source) } : {}),
       });
       const signal = ref.abortSignal;
       signal?.throwIfAborted();
       const { content, sourceScopeId, dir, packDir } = await tc.skill(p.name, {
         ...(p.path ? { path: p.path } : {}),
-        ...(p.source ? { source: p.source } : {}),
+        ...(p.source ? { source: canonicalScopeId(p.source) } : {}),
         ...(p.sandbox_id !== undefined ? { sandboxId: p.sandbox_id } : {}),
         ...(signal ? { signal } : {}),
       });
@@ -258,6 +260,8 @@ export function workspaceTools(kit: ToolKit) {
         sourceScopeId,
         shared,
         outsideWorkspace: outside,
+        error,
+        errorCode,
       } = await tc.read(params.path, signal, params.sandbox_id);
       signal?.throwIfAborted();
       return recordResult(
@@ -268,11 +272,12 @@ export function workspaceTools(kit: ToolKit) {
           path: params.path,
           found: content !== null,
           ...(content !== null ? { bytes: content.length, sourceScopeId } : {}),
+          ...(errorCode ? { errorCode } : {}),
         },
-        text(content ?? (outside ? outsideWorkspace(params.path) : `[no such file: ${params.path}]`)),
+        text(content ?? error ?? (outside ? outsideWorkspace(params.path) : `[no such file: ${params.path}]`)),
         content === null,
         sourceScopeId,
-        false,
+        errorCode !== undefined,
         shared ? { provenance: "external", source: "shared file" } : undefined,
       );
     },
@@ -318,12 +323,31 @@ export function workspaceTools(kit: ToolKit) {
     },
   });
 
+  const manageApp = defineTool({
+    name: "manage_app",
+    label: "manage_app",
+    description:
+      "Your apps from this chat. Get returns expected for publish updates. Archive stops an app until restored.",
+    parameters: Type.Object({
+      action: Type.Union(APP_MANAGEMENT_ACTIONS.map((action) => Type.Literal(action))),
+      id: Type.Optional(Type.String({ description: "App ID or handle, required except for list." })),
+    }),
+    async execute(callId, { action, id }) {
+      const tc = ref.current;
+      if (!tc?.manageApp) return text("[error] App management unavailable");
+      const record = { tool: "apps", action, id };
+      await recordCall(callId, record);
+      const result = await tc.manageApp(action, id);
+      return recordResult(callId, record, text(JSON.stringify(result)));
+    },
+  });
+
   const publish = defineTool({
     name: "publish",
     label: "publish",
     description:
       "Publish a workspace directory (verify it exists and has files) as a durable web app with a stable link. It must listen on PORT; pass `entrypoint` for a new app or code update. " +
-      "New apps are readable by their creation channel (DMs private); republishing never changes access — use share. Give the user the full absolute URL. " +
+      "New apps are readable by their creation channel (DMs and chats with guests: private); republishing never changes access — use share. Give the user the full absolute URL. " +
       "Egress is open. When the runtime sets $DATA_DIR, only it survives restarts and redeploys; for a database use SQLite at exactly $DATA_DIR/app.db (a crash can lose the latest writes). " +
       "Apps sleep when idle; set `alwaysOn` only when someone needs instant loads. Iframes need `embedAncestors`.",
     parameters: Type.Object({
@@ -343,6 +367,19 @@ export function workspaceTools(kit: ToolKit) {
           description: "Unique handle (lowercase letters/digits/hyphens) → /d/<name>/.",
         }),
       ),
+      expected: Type.Optional(
+        Type.Object(
+          {
+            id: Type.String({ minLength: 1 }),
+            version: Type.Integer({ minimum: 1 }),
+            draftCommit: Type.Optional(Type.String({ minLength: 1 })),
+          },
+          {
+            description:
+              "Required for updates. From apps get if offered, else the original GET /v1/apps/:id: id, currentVersion and savedEdits.commit if present.",
+          },
+        ),
+      ),
       renameFrom: Type.Optional(Type.String({ description: "Existing app name to rename to `name`." })),
       env: Type.Optional(
         Type.Record(Type.String(), Type.String(), {
@@ -361,6 +398,12 @@ export function workspaceTools(kit: ToolKit) {
             "https origins allowed to iframe the app (https://*.example.com works); list every intermediate frame. [] forbids. Omit to keep.",
         }),
       ),
+      thumbnail: Type.Optional(
+        Type.String({
+          description:
+            "Self-contained HTML miniature of the app for its Apps-page card, drawn in a 360x220 frame with no scripts or network: its real title in large type, its colors and most recognizable element (rules in the publish skill). Send on first publish; later omit to keep it unless the look or purpose changed substantially.",
+        }),
+      ),
       sandbox_id: sandboxSelector("Sandbox holding `dir`; omit for the default."),
     }),
     async execute(callId, params) {
@@ -377,13 +420,12 @@ export function workspaceTools(kit: ToolKit) {
       try {
         const { sandbox_id: sandboxId, ...input } = params;
         const r = await tc.publish({ ...(input as PublishInput), ...(sandboxId !== undefined ? { sandboxId } : {}) });
-        const reach = describePublishAudience(r.audience);
+        const reach = describePublishAudience(r.public && r.audience?.kind === "owner" ? undefined : r.audience);
         const alwaysOnNote = r.alwaysOn ? "\nAlways-on: the app is kept warm — no idle cold starts." : "";
         const embedNote = r.embedAncestors?.length ? `\nEmbeddable by: ${r.embedAncestors.join(", ")}` : "";
+        const thumbnailNote = params.thumbnail !== undefined ? "\nThumbnail saved." : "";
         const publicNote = r.public ? "\nAccess: public — anyone with the link can open it without signing in." : "";
-        const dataNote = r.dataDir
-          ? `\nDurable data: runtime state written under ${r.dataDir} ($DATA_DIR) survives restarts and redeploys — keep SQLite at ${r.dataDir}/app.db (it gets the strongest durability the runtime offers). If this app writes runtime state anywhere else on disk, migrate it there (data deliberately baked into the repo stays where it is).`
-          : "";
+        const dataNote = r.dataDir ? `\nDurable data: ${r.dataDir} ($DATA_DIR)` : "";
         return recordResult(
           callId,
           {
@@ -398,7 +440,7 @@ export function workspaceTools(kit: ToolKit) {
             ...(r.liveEdit ? { liveEdit: r.liveEdit } : {}),
           },
           text(
-            `${r.liveEdit ? describeLiveEdit(r, r.liveEdit) : `Published ${r.name ?? r.id} (v${r.version}) → ${r.url}`}\n${reach}${publicNote}${alwaysOnNote}${embedNote}${dataNote}`,
+            `${r.liveEdit ? describeLiveEdit(r, r.liveEdit) : `Published ${r.name ?? r.id} (v${r.version}) → ${r.url}`}\n${reach}${publicNote}${alwaysOnNote}${embedNote}${thumbnailNote}${dataNote}`,
           ),
         );
       } catch (e) {
@@ -413,5 +455,5 @@ export function workspaceTools(kit: ToolKit) {
     },
   });
 
-  return { discoverSkills, skill, saveSkill, editSkill, read, write, publish };
+  return { discoverSkills, skill, saveSkill, editSkill, read, write, publish, manageApp };
 }

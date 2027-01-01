@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { parseSeedSkill } from "../src/skills/seed.ts";
+import { parseSkillFrontmatter } from "../cli/src/frontmatter.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { CapabilityUnsupportedError, type Sandbox, type SandboxHandle } from "../src/sandbox/sandbox.ts";
@@ -216,7 +216,7 @@ test("the bundled skills fit the default index budget with full descriptions", (
     .flatMap((entry) => {
       const path = new URL(`../skills-seed/${entry.name}/SKILL.md`, import.meta.url);
       try {
-        const manifest = parseSeedSkill(readFileSync(path, "utf8"));
+        const manifest = parseSkillFrontmatter(readFileSync(path, "utf8"), path.pathname);
         const result = res(manifest.name, manifest.body);
         result.skill!.manifest = manifest;
         return [result];

@@ -1,0 +1,79 @@
+import { meetingIdOf } from "../api/meeting-header.ts";
+import type { CapabilityClaims } from "../auth/capability-token.ts";
+import { ownerCronContext, type CronStore } from "../cron/cron-store.ts";
+import { personKey, samePerson } from "../directory/person.ts";
+import type { FeatureFlagStore } from "../feature-flags.ts";
+import type { RunStore } from "../runs/run-store.ts";
+import { cronIdOf, sessionOrigin, type SessionStore } from "../sessions/session-store.ts";
+import { uiStateId, type UiStateStore } from "../surfaces/ui-state.ts";
+import { personalScope, type Session } from "../types.ts";
+import { liveBrokerRun } from "./broker-chat-run.ts";
+
+export const FULL_AUTONOMY_NOTE =
+  "Full autonomy mode asks nobody for approval, and it never releases content the security screen blocked. Continue without that content.";
+
+interface ModeDeps {
+  featureFlags: Pick<FeatureFlagStore, "enabled">;
+  uiState: Pick<UiStateStore, "get">;
+}
+
+export const fullAutonomyKey = (actorId: string): string => uiStateId(personKey(actorId), "auto-pilot:full-autonomy");
+
+export async function autoPilotMode(deps: ModeDeps, actorId: string): Promise<"off" | "reviewed" | "full"> {
+  if (!(await deps.featureFlags.enabled("auto_pilot", personalScope(actorId)))) return "off";
+  return (await deps.uiState.get(fullAutonomyKey(actorId)))?.value === true ? "full" : "reviewed";
+}
+
+const carriesOthersWords = (threadRef: string): boolean =>
+  meetingIdOf(threadRef) !== undefined || threadRef.startsWith("slack-account:");
+
+export async function fullAutonomyTurn(
+  turn: {
+    personAuthority: boolean;
+    readOnly: boolean;
+    posture: string;
+    actorId: string;
+    session: Session;
+    startedBy: Session[];
+  },
+  deps: {
+    sessions: Pick<SessionStore, "sameScopeAncestors">;
+    crons?: Pick<CronStore, "list">;
+  },
+): Promise<boolean> {
+  if (!turn.personAuthority || turn.readOnly || turn.posture === "strict") return false;
+  const chain = [turn.session, ...turn.startedBy];
+  if (chain.some((session) => session.scopeId !== personalScope(turn.actorId))) return false;
+  const children = chain.filter((session) => session.parentSessionId).map((session) => session.threadRef);
+  const ancestors = children.length ? await deps.sessions.sameScopeAncestors([...new Set(children)]) : [];
+  const known = new Map([...chain, ...ancestors].map((session) => [session.id, session]));
+  const cronIds = new Set<string>();
+  for (const session of chain) {
+    const seen = new Set<string>();
+    let root: Session | undefined = session;
+    while (root?.parentSessionId && !seen.has(root.id)) {
+      seen.add(root.id);
+      root = known.get(root.parentSessionId);
+    }
+    if (!root || root.parentSessionId) return false;
+    const origin = root.spawnMeta?.origin;
+    if (origin?.kind === "automation" && origin.requireCronApprovals) return false;
+    const cronId = cronIdOf(root.threadRef);
+    if (cronId) cronIds.add(cronId);
+    else if (sessionOrigin(root.threadRef) !== "conversation" || carriesOthersWords(root.threadRef)) return false;
+  }
+  if (!cronIds.size) return true;
+  const marked = (await deps.crons?.list([...cronIds]))?.filter(
+    (cron) => cron.fullAutonomy === true && samePerson(turn.actorId, cron.owner) && ownerCronContext(cron),
+  );
+  return marked?.length === cronIds.size;
+}
+
+export const fullAutonomyCall = async (
+  deps: ModeDeps & { runs?: Pick<RunStore, "get"> },
+  claims: CapabilityClaims | null | undefined,
+): Promise<boolean> =>
+  claims?.fullAutonomy === true &&
+  deps.runs !== undefined &&
+  (await autoPilotMode(deps, claims.actorId)) === "full" &&
+  (await liveBrokerRun(deps.runs, claims)) !== undefined;

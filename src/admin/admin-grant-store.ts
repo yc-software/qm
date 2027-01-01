@@ -1,32 +1,47 @@
 import type { Tenant } from "../tenants/context.ts";
 import type { ScopeId } from "../types.ts";
 
-export type AdminRole = "org_admin";
+export type AdminRole = "org_admin" | "owner";
+export type GrantRole = AdminRole | "developer";
+
+export function isAdminRole(role: unknown): role is AdminRole {
+  return role === "org_admin" || role === "owner";
+}
+
+export function isGrantRole(role: unknown): role is GrantRole {
+  return isAdminRole(role) || role === "developer";
+}
+
+export function grantStanding(role: GrantRole): AdminRole {
+  return role === "developer" ? "owner" : role;
+}
+
+export function adminRoleRank(role: AdminRole | undefined): number {
+  if (role === "org_admin") return 2;
+  if (role === "owner") return 1;
+  return 0;
+}
 
 export interface AdminGrant {
   principalId: string;
   scopeId: ScopeId;
-  role: AdminRole;
+  role: GrantRole;
   grantedBy?: string;
   createdAt?: number;
-}
-
-export function grantKey(principalId: string, scopeId: ScopeId, role: AdminRole): string {
-  return JSON.stringify([principalId, scopeId, role]);
 }
 
 export interface AdminGrantPersistence {
   all(tenant: Tenant): Promise<AdminGrant[]>;
   put(tenant: Tenant, g: AdminGrant): Promise<void>;
   insertIfAbsent(tenant: Tenant, g: AdminGrant): Promise<boolean>;
-  remove(tenant: Tenant, principalId: string, scopeId: ScopeId, role: AdminRole): Promise<void>;
+  remove(tenant: Tenant, principalId: string, scopeId: ScopeId, role: GrantRole): Promise<void>;
 }
 
 export interface AdminGrantStore {
   list(tenant: Tenant): Promise<AdminGrant[]>;
   add(tenant: Tenant, g: AdminGrant): Promise<void>;
   addIfAbsent(tenant: Tenant, g: AdminGrant): Promise<boolean>;
-  revoke(tenant: Tenant, principalId: string, scopeId: ScopeId, role: AdminRole): Promise<void>;
+  revoke(tenant: Tenant, principalId: string, scopeId: ScopeId, role: GrantRole): Promise<void>;
 }
 
 export interface AdminGrantStoreOptions {

@@ -6,7 +6,14 @@ import type { OrchestratorInput } from "../core/orchestrator.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { botLimited, type Run, type RunStore } from "../runs/run-store.ts";
 import type { RunSignalStore } from "../runs/run-signal-store.ts";
-import { SandboxAccessError, type SandboxResource, type SandboxResources } from "../sandbox/sandbox-resources.ts";
+import {
+  ACTS_AS_CREATOR_REFUSAL,
+  INTERNAL_ONLY_PLACEMENT_REFUSAL,
+  SandboxAccessError,
+  type SandboxResource,
+  type SandboxResources,
+  preferredBackend,
+} from "../sandbox/sandbox-resources.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { hiddenFromBotWork } from "../sessions/session-syscalls.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
@@ -93,7 +100,10 @@ export interface SwarmService {
     computer: Pick<SandboxResource, "swarmId">,
     turn: { actorId: string; threadRef: string; sessionId: string },
   ): Promise<boolean>;
-  authorizes(claims: Pick<CapabilityClaims, "actorId" | "scopeId" | "scopeVersion" | "members">): Promise<boolean>;
+  botComputerRule(swarmIds: readonly string[]): Promise<Pick<SwarmService, "botMayUseComputer">>;
+  authorizes(
+    claims: Pick<CapabilityClaims, "actorId" | "scopeId" | "scopeVersion" | "members" | "runId">,
+  ): Promise<boolean>;
   notePersonUse(computer: Pick<SandboxResource, "swarmId">): Promise<void>;
   binding(
     tenant: Tenant,
@@ -183,6 +193,15 @@ function assertCallerMayDirect(caller: SwarmCaller, auth: Authority, swarm: Swar
     throw new Error("a Slack bot's turn cannot direct a person's swarm");
 }
 
+function ownerDirected(swarm: Swarm, actorId: string): boolean {
+  return swarm.template.botActor === true || actorId === swarm.ownerId;
+}
+
+function assertOwnerDirects(auth: Authority, swarm: Swarm): void {
+  if (!ownerDirected(swarm, auth.actorId))
+    throw new Error("only the person who started this swarm can send or spawn work; its workers run as them");
+}
+
 function dispatchContract(input: OrchestratorInput) {
   return {
     actor: input.actor,
@@ -199,6 +218,7 @@ function dispatchContract(input: OrchestratorInput) {
     thinkingLevel: input.thinkingLevel,
     fastMode: input.fastMode,
     turnWallClockMs: input.turnWallClockMs,
+    modelAccount: input.modelAccount,
     swarm: input.swarm,
     swarmGoal: input.swarmGoal,
     sessionParticipantIds: input.sessionParticipantIds,
@@ -257,6 +277,15 @@ export function createSwarmService(deps: {
       if (error instanceof SandboxAccessError) return null;
       throw error;
     });
+  const botRule = (loaded: ReadonlyMap<string, Swarm>): Pick<SwarmService, "botMayUseComputer"> => ({
+    async botMayUseComputer(computer, turn) {
+      if (!computer.swarmId) return false;
+      const swarm = loaded.get(computer.swarmId) ?? (await store.get(computer.swarmId));
+      return !!swarm && botMayDirect(swarm, turn.actorId);
+    },
+  });
+  const botComputerRule = async (swarmIds: readonly string[]) =>
+    botRule(new Map((await store.getMany(swarmIds)).map((swarm) => [swarm.id, swarm])));
   const cutOffBot = async (before: Swarm, swarm: Swarm, reason: string): Promise<void> => {
     if (!botLostSwarm(swarm)) return;
     const computers = new Set(swarm.members.flatMap((member) => (member.sandboxId ? [member.sandboxId] : [])));
@@ -298,6 +327,7 @@ export function createSwarmService(deps: {
     const participants = await sessions.participantsOf(session.id);
     if (!participants.includes(actorId)) throw new Error("session access denied");
     let fence: SwarmRunFence | undefined;
+    let members: CapabilityClaims["members"];
     if (caller.kind === "agent") {
       if (caller.claims.scopeId !== session.scopeId || !caller.claims.runId)
         throw new Error("session-bound capability required");
@@ -322,6 +352,7 @@ export function createSwarmService(deps: {
       };
       if (!run.leaseExpiresAt) throw new Error("active capability run required");
       assertSwarmRun(fence, run);
+      members = run.request.conversation.audience;
     }
     const identity = threadIdentity(session.threadRef, session.id);
     const swarm = await store.get(identity.rootId);
@@ -332,7 +363,7 @@ export function createSwarmService(deps: {
         actorId,
         scopeId: session.scopeId,
         ...(scopeVersion ? { scopeVersion } : {}),
-        ...(caller.kind === "agent" && caller.claims.members ? { members: caller.claims.members } : {}),
+        ...(members ? { members } : {}),
       }))
     )
       throw new Error("scope access denied");
@@ -376,8 +407,7 @@ export function createSwarmService(deps: {
       throw new Error("run scope mismatch");
     const source = run.request;
     const inventory = await deps.sandboxes.list(auth.actorId, session.scopeId);
-    const selected = inventory.sandboxes.find((box) => box.id === inventory.defaultSandboxId);
-    const requested = backend ?? selected?.backend ?? (await deps.sandboxes.defaultBackend());
+    const requested = backend ?? (await preferredBackend(deps.sandboxes, session.scopeId));
     const provider = inventory.providers.find((item) => item.name === requested);
     if (!provider || !provider.actions.includes("create") || !provider.actions.includes("retire"))
       throw new Error("sandbox backend must support creating and retiring workers");
@@ -393,6 +423,7 @@ export function createSwarmService(deps: {
       surface: "swarm",
       text: "",
       ...(source.scopeVersion ? { scopeVersion: source.scopeVersion } : {}),
+      ...(source.modelAccount ? { modelAccount: source.modelAccount } : {}),
       ...(source.readOnly ? { readOnly: true } : {}),
       ...(botLimited(run) ? { botActor: true } : {}),
       ...(source.skipMemory ? { skipMemory: true } : {}),
@@ -462,7 +493,11 @@ export function createSwarmService(deps: {
         const recipient = memberById(swarm, recipientId);
         if (!recipient || recipient.state === "reserved") continue;
         const control = controlState(swarm, recipient.id);
-        const failed = recipient.state === "failed" || control === "stopped" || swarmExpired(swarm);
+        const failed =
+          recipient.state === "failed" ||
+          control === "stopped" ||
+          swarmExpired(swarm) ||
+          !ownerDirected(swarm, message.actorId);
         if (!failed && control === "paused") continue;
         if (failed || botLostSwarm(swarm) || (rootHidden && recipientId === swarm.id)) {
           await step(() =>
@@ -730,6 +765,8 @@ export function createSwarmService(deps: {
             "a swarm a Slack bot starts cannot take forumSandboxId; spawn without it and the swarm uses its own board computer",
           );
         const forum = await deps.sandboxes.access(auth.actorId, input.forumSandboxId);
+        if (forum.actsAsCreator) throw new SandboxAccessError(ACTS_AS_CREATOR_REFUSAL);
+        if (forum.internalOnly) throw new SandboxAccessError(INTERNAL_ONLY_PLACEMENT_REFUSAL);
         const session = await sessions.get(auth.sessionId);
         if (forum.ownerScopeId !== session?.scopeId) throw new Error("forum scope mismatch");
       }
@@ -752,6 +789,7 @@ export function createSwarmService(deps: {
           if (next.lifetimeMs !== undefined) swarm.expiresAt = swarm.createdAt + next.lifetimeMs;
         }
         assertCallerMayDirect(caller, auth, swarm);
+        assertOwnerDirects(auth, swarm);
         if (swarm.template.botActor && !(caller.kind === "agent" && caller.claims.botActor))
           throw new Error("a person's turn cannot add workers to a swarm a Slack bot started");
         assertSwarmOpen(swarm);
@@ -832,17 +870,15 @@ export function createSwarmService(deps: {
         await cutOffBot(swarm, swarm, sentWork);
         return swarm.messages.find((message) => message.id === previous.messageId)!;
       }
-      const checked = await Promise.all(
-        swarm.members.map(async (member) => {
-          if (member.state !== "ready" || !member.sessionId) return false;
-          const [session, participants] = await Promise.all([
-            sessions.get(member.sessionId),
-            sessions.participantsOf(member.sessionId),
-          ]);
-          return session?.scopeId === swarm.scopeId && rosterMatches(participants, swarm.participants);
-        }),
+      const ready = swarm.members.filter((member) => member.state === "ready" && member.sessionId);
+      const ids = ready.map((member) => member.sessionId ?? "");
+      const rosters = await sessions.participantsOfMany(ids);
+      const ok = new Set(
+        (await sessions.getMany({ ids, threadRefs: [] }))
+          .filter((s) => s.scopeId === swarm.scopeId && rosterMatches(rosters.get(s.id) ?? [], swarm.participants))
+          .map((s) => s.id),
       );
-      const eligible = swarm.members.filter((_, index) => checked[index]);
+      const eligible = ready.filter((member) => ok.has(member.sessionId ?? ""));
       const audience = resolveAudience(input.audience, eligible);
       const id = randomUUID();
       const updated = await update(auth, (swarm) => {
@@ -852,6 +888,7 @@ export function createSwarmService(deps: {
           return;
         }
         assertCallerMayDirect(caller, auth, swarm);
+        assertOwnerDirects(auth, swarm);
         assertSwarmOpen(swarm);
         if (swarm.messages.length >= (swarm.settings.messages ?? Infinity))
           throw new Error("swarm message budget exhausted");
@@ -904,7 +941,12 @@ export function createSwarmService(deps: {
       const deadline = Date.now() + waitMs;
       const pick = (current: Swarm) =>
         current.messages
-          .filter((message) => message.seq > after && (!options.replyTo || message.replyTo === options.replyTo))
+          .filter(
+            (message) =>
+              message.seq > after &&
+              (!options.replyTo || message.replyTo === options.replyTo) &&
+              (auth.memberId === current.id || ownerDirected(current, message.actorId)),
+          )
           .slice(0, 32);
       for (;;) {
         assertCallerMayDirect(caller, auth, swarm);
@@ -923,11 +965,19 @@ export function createSwarmService(deps: {
         ({ auth, swarm } = await load(caller));
       }
     },
-    authorizes: (claims) => deps.authorize(claims),
-    async botMayUseComputer(computer, turn) {
-      const swarm = computer.swarmId ? await store.get(computer.swarmId) : null;
-      return !!swarm && botMayDirect(swarm, turn.actorId);
+    authorizes: async (claims) => {
+      const run = claims.runId ? await runs.get(claims.runId) : null;
+      if (!run) return deps.authorize(claims);
+      const { actorId, scopeId, scopeVersion } = claims;
+      return deps.authorize({
+        actorId,
+        scopeId,
+        ...(scopeVersion ? { scopeVersion } : {}),
+        members: run.request.conversation.audience,
+      });
     },
+    botComputerRule,
+    botMayUseComputer: botRule(new Map()).botMayUseComputer,
     notePersonUse,
     async control(caller, input) {
       const { auth, swarm } = await load(caller);
@@ -994,6 +1044,7 @@ export function createSwarmService(deps: {
       const swarm = await store.get(target.swarmId);
       if (!swarm || (input.botActor && !botMayDirect(swarm, input.actor.id))) return [];
       const mine = swarm.messages.filter((message) => {
+        if (target.recipientId !== swarm.id && !ownerDirected(swarm, message.actorId)) return false;
         const state = message.notifications[target.recipientId]?.state;
         return state === "mailbox" || (state === "queued" && !options.mailboxOnly);
       });
@@ -1125,10 +1176,10 @@ export function createSwarmService(deps: {
         dedup.id !== input.runId ||
         input.origin.kind !== "automation" ||
         input.actor.id !== swarm.ownerId ||
+        !ownerDirected(swarm, message.actorId) ||
         input.surface !== "swarm" ||
         input.deliveryTarget ||
         input.surfaceTools ||
-        input.origin.useOwnerKeychain ||
         !expected ||
         !matchesDispatch(input, expected)
       )

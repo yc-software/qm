@@ -2,8 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createPostgresAppPageViewLog } from "../src/deploy/page-views.ts";
 import { testTenant } from "./support/test-tenant.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
 
-const URL = process.env.DATABASE_URL;
+const URL = testDatabaseUrl();
 const view = () => ({
   deploymentId: "dep-1",
   version: null,
@@ -14,17 +15,13 @@ const view = () => ({
   ip: null,
   userAgent: null,
 });
-const skip = URL ? false : "set DATABASE_URL (a Postgres) to run the Postgres page-view tests";
 
-test("pg page-view log stores one row per view with clipped request fields", { skip }, async () => {
+test("pg page-view log stores one row per view with clipped request fields", async () => {
   const pg = (await import("pg")).default;
   const admin = new pg.Pool({ connectionString: URL });
   try {
-    await admin.query("DROP TABLE IF EXISTS app_page_views CASCADE");
-    await admin.query("DELETE FROM qm_schema_migrations WHERE id LIKE 'deploy/app-page-views/%'").catch(() => {});
-    await admin.query("CREATE TABLE IF NOT EXISTS deployments (id TEXT PRIMARY KEY, json JSONB NOT NULL)");
-    await admin.query(`INSERT INTO deployments (id, json) VALUES ('dep-1', '{}') ON CONFLICT (id) DO NOTHING`);
-    const log = createPostgresAppPageViewLog(URL!);
+    await admin.query(`INSERT INTO deployments (id, json) VALUES ('dep-1', '{}')`);
+    const log = createPostgresAppPageViewLog(URL);
     await log.record({
       deploymentId: "dep-1",
       version: 3,
@@ -82,8 +79,6 @@ test("pg page-view log stores one row per view with clipped request fields", { s
       (err: { code?: string }) => err.code === "23503",
     );
   } finally {
-    await admin.query("DROP TABLE IF EXISTS app_page_views CASCADE").catch(() => {});
-    await admin.query("DELETE FROM deployments WHERE id = 'dep-1'").catch(() => {});
     await admin.end();
   }
 });

@@ -1,8 +1,11 @@
 import { leaseLapsed, type Run, type RunStore } from "../runs/run-store.ts";
 import type { SessionStore } from "./session-store.ts";
 import type { ProcessRegistry } from "../processes/process-registry.ts";
-import type { MonitorStore } from "../monitors/monitor-store.ts";
+import { armedWatches, type MonitorStore } from "../monitors/monitor-store.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
+
+export const subagentTitle = (session: { title?: string | null | undefined }): string =>
+  session.title?.trim() || "Subagent";
 
 export interface SessionWorkStep {
   purpose?: string | undefined;
@@ -52,11 +55,8 @@ export function createSessionWork(deps: SessionWorkDeps, now = Date.now) {
             (job) => job.kind === "background" && !!job.sessionRef && threads.has(job.sessionRef),
           )
         : [];
-      const watches = session
-        ? ((await deps.monitors?.ownedBy(session.scopeId)) ?? []).filter(
-            (monitor) => monitor.enabled && threads.has(monitor.threadRef) && monitor.expiresAt > now(),
-          )
-        : [];
+      const watches =
+        session && deps.monitors ? await armedWatches(deps.monitors, session.scopeId, threads, now()) : [];
       const childRuns = lineage.length ? await deps.runs.activeForThreads(lineage) : new Map<string, Run>();
       const returning = lineage.length > 0 && (await deps.runs.pendingReturns(1, "", lineage)).length > 0;
       const steps =
@@ -78,7 +78,7 @@ export function createSessionWork(deps: SessionWorkDeps, now = Date.now) {
       const branches = children.flatMap((child) => {
         const refs = [child, ...descendants.filter((d) => d.rootId === child.id)].map((s) => s.threadRef);
         const work = refs.map(branchOf).find(Boolean);
-        return work ? [{ id: child.id, title: child.title || "Subagent", ...work }] : [];
+        return work ? [{ id: child.id, title: subagentTitle(child), ...work }] : [];
       });
       const running = own.find((run) => run.status === "running" && !leaseLapsed(run, now()));
       const queued = running ? undefined : own[0];

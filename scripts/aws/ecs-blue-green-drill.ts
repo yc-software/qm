@@ -1,4 +1,7 @@
+import { parseArgs } from "node:util";
 import { loadConfigAt, type QmConfig } from "../../cli/src/config.ts";
+import { sleep } from "../../src/util/async.ts";
+import { errMessage } from "../../src/util/errors.ts";
 import { assertAwsCaller, awsJson, awsText, discoverCoreTask, requireAwsConfig } from "./deployment.ts";
 
 interface Args {
@@ -27,6 +30,8 @@ interface DeploymentSummary {
   };
 }
 
+const POLL_MS = 10_000;
+
 const ACTIVE_DEPLOYMENT_STATES = new Set([
   "PENDING",
   "IN_PROGRESS",
@@ -35,22 +40,14 @@ const ACTIVE_DEPLOYMENT_STATES = new Set([
   "STOP_REQUESTED",
 ]);
 
-function parseArgs(argv: string[]): Args {
-  let configPath = "";
-  let yes = false;
-  for (let index = 0; index < argv.length; index++) {
-    const arg = argv[index];
-    if (arg === "--yes") {
-      yes = true;
-      continue;
-    }
-    const value = argv[++index];
-    if (!value) throw new Error(`${arg} requires a value`);
-    if (arg === "--config") configPath = value;
-    else throw new Error(`unknown argument ${arg}`);
-  }
-  if (!configPath || !yes) throw new Error("usage: ecs-blue-green-drill.ts --config <file> --yes");
-  return { configPath };
+function readArgs(args: string[]): Args {
+  const { values } = parseArgs({
+    args,
+    strict: true,
+    options: { config: { type: "string" }, yes: { type: "boolean" } },
+  });
+  if (!values.config || !values.yes) throw new Error("usage: ecs-blue-green-drill.ts --config <file> --yes");
+  return { configPath: values.config };
 }
 
 function describeService(config: QmConfig, cluster: string, service: string): Service {
@@ -82,13 +79,17 @@ function assertHealthyBlueGreen(service: Service, expectedTaskDefinition?: strin
   }
 }
 
+function isSettled(service: Service): boolean {
+  return (
+    service.deployments?.length === 1 &&
+    service.deployments[0]?.status === "PRIMARY" &&
+    service.deployments[0]?.rolloutState === "COMPLETED"
+  );
+}
+
 function assertSettledHealthyBlueGreen(service: Service, expectedTaskDefinition: string): void {
   assertHealthyBlueGreen(service, expectedTaskDefinition);
-  if (
-    service.deployments?.length !== 1 ||
-    service.deployments[0]?.status !== "PRIMARY" ||
-    service.deployments[0]?.rolloutState !== "COMPLETED"
-  ) {
+  if (!isSettled(service)) {
     throw new Error("core staging rollback is healthy but its failed task set has not finished draining");
   }
 }
@@ -190,11 +191,7 @@ function describeDeployment(config: QmConfig, arn: string): DeploymentSummary {
 }
 
 function requireRollbackCandidate(config: QmConfig, service: Service, deployments: DeploymentSummary[]): void {
-  if (
-    service.deployments?.length !== 1 ||
-    service.deployments[0]?.status !== "PRIMARY" ||
-    service.deployments[0]?.rolloutState !== "COMPLETED"
-  ) {
+  if (!isSettled(service)) {
     throw new Error(
       "core staging baseline is not fully settled; wait for the prior task-set cleanup before testing rollback",
     );
@@ -225,15 +222,11 @@ async function waitForHealthyService(
       assertSettledHealthyBlueGreen(describeService(config, cluster, service), expectedTaskDefinition);
       return;
     } catch (error) {
-      lastError = error instanceof Error ? error.message : String(error);
+      lastError = errMessage(error);
     }
-    await pause();
+    await sleep(POLL_MS);
   }
   throw new Error(`core staging service did not recover before its deadline: ${lastError}`);
-}
-
-async function pause(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, Number(process.env.AWS_RECOVERY_POLL_MS) || 10_000));
 }
 
 async function findNewDeployment(
@@ -248,7 +241,7 @@ async function findNewDeployment(
       (deployment) => deployment.serviceDeploymentArn && !prior.has(deployment.serviceDeploymentArn),
     )?.serviceDeploymentArn;
     if (found) return found;
-    await pause();
+    await sleep(POLL_MS);
   }
   throw new Error("ECS did not create a service deployment for the fault-injection task");
 }
@@ -262,7 +255,7 @@ async function waitForRollback(config: QmConfig, arn: string, deadline: number):
         `fault-injection deployment ended ${deployment.status}: ${deployment.statusReason ?? "no status reason"}`,
       );
     }
-    await pause();
+    await sleep(POLL_MS);
   }
   throw new Error(`fault-injection deployment ${arn} did not roll back before its deadline`);
 }
@@ -274,7 +267,7 @@ function rollbackActiveDeployment(config: QmConfig, arn: string): void {
 }
 
 async function main(argv = process.argv.slice(2)): Promise<void> {
-  const args = parseArgs(argv);
+  const args = readArgs(argv);
   const { config } = loadConfigAt(args.configPath);
   const aws = requireAwsConfig(config);
   if (aws.deployEnvironment !== "staging") {
@@ -308,7 +301,7 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
       "--task-definition",
       brokenTask,
     ]);
-    const deadline = Date.now() + (Number(process.env.AWS_RECOVERY_TIMEOUT_MS) || 30 * 60_000);
+    const deadline = Date.now() + 30 * 60_000;
     deploymentArn = await findNewDeployment(config, facts.cluster, facts.service, previous, deadline);
     await waitForRollback(config, deploymentArn, deadline);
     await waitForHealthyService(config, facts.cluster, facts.service, originalTask, deadline);
@@ -326,16 +319,14 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
               deployment.status &&
               ACTIVE_DEPLOYMENT_STATES.has(deployment.status),
           )?.serviceDeploymentArn;
-        const deadline = Date.now() + (Number(process.env.AWS_RECOVERY_TIMEOUT_MS) || 30 * 60_000);
+        const deadline = Date.now() + 30 * 60_000;
         if (active) {
           rollbackActiveDeployment(config, active);
           try {
             await waitForRollback(config, active, deadline);
           } catch (error) {
             console.warn(
-              `automatic rollback did not recover the service; restoring the original task definition: ${
-                error instanceof Error ? error.message : error
-              }`,
+              `automatic rollback did not recover the service; restoring the original task definition: ${errMessage(error)}`,
             );
           }
         }
@@ -354,20 +345,20 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
         }
         await waitForHealthyService(config, facts.cluster, facts.service, originalTask, deadline);
       } catch (error) {
-        console.error(`emergency rollback failed: ${error instanceof Error ? error.message : error}`);
+        console.error(`emergency rollback failed: ${errMessage(error)}`);
       }
     }
     try {
       awsText(config, ["ecs", "deregister-task-definition", "--task-definition", brokenTask]);
     } catch (error) {
-      console.warn(`warning: could not deregister ${brokenTask}: ${error instanceof Error ? error.message : error}`);
+      console.warn(`warning: could not deregister ${brokenTask}: ${errMessage(error)}`);
     }
   }
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   main().catch((error) => {
-    console.error(error instanceof Error ? error.message : error);
+    console.error(errMessage(error));
     process.exitCode = 1;
   });
 }

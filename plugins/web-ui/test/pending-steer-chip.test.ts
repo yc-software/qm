@@ -1,50 +1,22 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Agent } from "@earendil-works/pi-agent-core";
-import { JSDOM } from "jsdom";
-import { testViteServer } from "./vite-server.ts";
+import { browserEnv } from "./browser-env.ts";
 import type { ComposerSurface, ConvCtx } from "../src/conv-types.ts";
 
 test("a steered queued message shows in the transcript as waiting until model intake or the run ends", async (t) => {
-  const dom = new JSDOM('<!doctype html><div id="app"></div><div id="composer"></div>', {
-    url: "http://localhost/",
-    pretendToBeVisual: true,
-  });
-  Object.defineProperty(dom.window, "matchMedia", {
-    value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-  });
-  const globals = {
-    window: dom.window,
-    document: dom.window.document,
-    location: dom.window.location,
-    history: dom.window.history,
-    localStorage: dom.window.localStorage,
-    navigator: dom.window.navigator,
-    HTMLElement: dom.window.HTMLElement,
-    HTMLInputElement: dom.window.HTMLInputElement,
-    HTMLTextAreaElement: dom.window.HTMLTextAreaElement,
-    Element: dom.window.Element,
-    Node: dom.window.Node,
-    Event: dom.window.Event,
-    customElements: dom.window.customElements,
-    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
-    requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
-    cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
+  const env = await browserEnv({
+    html: '<!doctype html><div id="app"></div><div id="composer"></div>',
     fetch: async () => Response.json({ sessions: [] }),
-  };
-  const descriptors = new Map<string, PropertyDescriptor | undefined>();
-  for (const [key, value] of Object.entries(globals)) {
-    descriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-  }
-  const vite = await testViteServer();
+  });
+  const { vite } = env;
   let composer: ComposerSurface | undefined;
   try {
     const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
     const { createComposerSurface } = await vite.ssrLoadModule("/src/composer.ts");
     const { seedRuntimeConfig } = await vite.ssrLoadModule("/src/runtime-config-store.ts");
     const { render } = await vite.ssrLoadModule("lit");
-    appState.me = { user: "tester", org: "test" };
+    appState.me = { user: "tester", personalScope: "personal:tester", org: "test" };
     const model = {
       id: "alpha",
       name: "Alpha",
@@ -135,27 +107,40 @@ test("a steered queued message shows in the transcript as waiting until model in
       assert.deepEqual(waiting(), ["same text"]);
     });
 
-    await t.test("a steer sent with a file shows that file in its waiting row before intake", async () => {
+    await t.test("a file steered directly or from the queue shows in its waiting row before intake", async () => {
       const { setAlwaysSteer } = await vite.ssrLoadModule("/src/core-bridge.ts");
       const realFetch = globalThis.fetch;
-      globalThis.fetch = (async (input: RequestInfo | URL) => {
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
         if (url.includes("/api/blobs")) return Response.json({ blobId: "b1", sizeBytes: 3 });
-        if (url.includes("/api/turn")) return Response.json({ steered: true, steerTs: "steer:file" });
+        const queued = String(init?.body).includes('"midTurn":"queue"');
+        if (url.includes("/api/turn"))
+          return Response.json(queued ? { runId: "qf" } : { steered: true, steerTs: "steer:file" });
         return Response.json({});
       }) as typeof fetch;
-      setAlwaysSteer(true);
-      try {
-        const file = { id: "a1", type: "image", fileName: "shot.png", mimeType: "image/png", size: 3, content: "AAAA" };
-        composer!.state.draft = "look at this";
+      const file = { id: "a1", type: "image", fileName: "shot.png", mimeType: "image/png", size: 3, content: "AAAA" };
+      const send = async (text: string): Promise<void> => {
+        composer!.state.draft = text;
         composer!.state.attachments = [file] as never;
         await composer!.submit();
-        const row = composer!.waitingSteers(agent).find((q) => q.text === "look at this");
         assert.equal(composer!.state.error, "");
-        assert.deepEqual(
-          row?.attachments?.map((a) => a.fileName),
-          ["shot.png"],
-        );
+      };
+      const files = (text: string) =>
+        composer!
+          .waitingSteers(agent)
+          .find((q) => q.text === text)
+          ?.attachments?.map((a) => a.fileName);
+      try {
+        await send("queued look");
+        composer!.setQueuedRuns(threadRef, [{ runId: "qf", text: "queued look", hasAttachments: true }]);
+        draw();
+        host.querySelector<HTMLButtonElement>(".queued-steer")!.click();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        assert.deepEqual(files("queued look"), ["shot.png"]);
+        intake("qf", 8);
+        setAlwaysSteer(true);
+        await send("look at this");
+        assert.deepEqual(files("look at this"), ["shot.png"]);
         agentState.messages.push({
           role: "user",
           content: "look at this",
@@ -185,11 +170,6 @@ test("a steered queued message shows in the transcript as waiting until model in
     });
   } finally {
     composer?.dispose?.();
-    await vite.close();
-    dom.window.close();
-    for (const [key, descriptor] of descriptors) {
-      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-      else delete (globalThis as Record<string, unknown>)[key];
-    }
+    await env.close();
   }
 });

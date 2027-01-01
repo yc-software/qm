@@ -1,6 +1,6 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { createPostgresMap, processLevelMap, type DurableMap } from "../src/persistence/durable-map.ts";
+import { createPostgresMap, type DurableMap } from "../src/persistence/durable-map.ts";
 import type { PgPool } from "../src/persistence/pg-pool.ts";
 import { createRenderBase, type RenderBase, type StoredRenderBase } from "../src/sandbox/render-base.ts";
 import { parseRenderSandboxImage } from "../src/sandbox/render-limits.ts";
@@ -45,9 +45,13 @@ function setup(t: TestContext) {
 }
 
 const renderBaseStore = (pg: PgPool) =>
-  createPostgresMap<StoredRenderBase>(pg, "render_sandbox_bases", [], [], [processLevelMap("render_sandbox_bases")]);
+  createPostgresMap<StoredRenderBase>(pg, "render_sandbox_bases", [], { tenanted: false });
 
 const prepare = (base: RenderBase) => base.prepare(new AbortController().signal);
+const source = async (base: RenderBase) => {
+  const { ref, snapshotId } = await base.ready();
+  return { ref, snapshotId };
+};
 
 function countWrites<T>(map: DurableMap<T>) {
   const writes: string[] = [];
@@ -86,11 +90,15 @@ test("Render base imports the tagged image, snapshots a builder, and does nothin
   assert.deepEqual(fake.imports, [{ source: `ghcr.io/acme/sandbox-base:${SHA_A}`, name: "qm-sandbox-base-0123456" }]);
   const record = (await store.get(DIGEST_A))!;
   assert.equal(record.ref, REF_A);
+  assert.ok(record.imageId);
   assert.equal(record.snapshot?.status, "available");
   assert.ok(record.readyAtMs);
   const builder = fake.snapshotSource(record.snapshot!.id)!.sandboxId;
   assert.ok(fake.terminated.includes(builder));
-  assert.deepEqual(await base.ready(), { ref: REF_A, snapshotId: record.snapshot!.id });
+  assert.deepEqual(await source(base), { ref: REF_A, snapshotId: record.snapshot!.id });
+  assert.equal((await base.ready()).imageId, record.imageId);
+  assert.deepEqual((await base.ready()).tools, record.tools);
+  assert.ok(record.tools?.includes("git") && !record.tools.includes("flyctl"));
 
   const writes = countWrites(store);
   const calls = { imports: fake.imports.length, creates: fake.createdFrom.length };
@@ -140,18 +148,41 @@ test("Render base keeps a golden snapshot that is still being created and rebuil
   assert.equal(fake.images.size, 1);
 });
 
-test("Render base keeps serving the previous golden until a new release's golden is ready", async (t) => {
+test("Render base serves the previous golden until a new one is ready, then retires it and its unused image", async (t) => {
   const { fake, store, make } = setup(t);
   await prepare(make(REF_A));
   const goldenA = (await store.get(DIGEST_A))!.snapshot!.id;
+  const computer = await fake.client.create({ snapshotId: goldenA, lifetimeSec: 60 });
   const releaseB = make(REF_B);
-  assert.deepEqual(await releaseB.ready(), { ref: REF_A, snapshotId: goldenA });
+  assert.deepEqual(await source(releaseB), { ref: REF_A, snapshotId: goldenA });
 
+  await new Promise((resolve) => setTimeout(resolve, 2));
   await prepare(releaseB);
   const goldenB = (await store.get(DIGEST_B))!.snapshot!.id;
-  assert.deepEqual(await releaseB.ready(), { ref: REF_B, snapshotId: goldenB });
-  assert.deepEqual(await make(REF_A).ready(), { ref: REF_A, snapshotId: goldenA });
-  assert.ok(fake.snapshots.has(goldenA));
+  assert.deepEqual(await source(releaseB), { ref: REF_B, snapshotId: goldenB });
+  assert.deepEqual(await source(make(REF_A)), { ref: REF_B, snapshotId: goldenB });
+  assert.ok(fake.deleted.includes(goldenA));
+  const digests = () => [...fake.images.values()].map((image) => image.sourceDigest).sort();
+  assert.deepEqual(digests(), [DIGEST_A, DIGEST_B]);
+
+  await fake.client.terminate(computer.id);
+  await prepare(make(REF_B));
+  assert.deepEqual(digests(), [DIGEST_B]);
+  assert.ok((await store.get(DIGEST_A))?.retiredAtMs);
+});
+
+test("Render base lets a restarted older release rebuild its golden without retiring the newer one", async (t) => {
+  const { store, make } = setup(t);
+  await prepare(make(REF_A));
+  await new Promise((resolve) => setTimeout(resolve, 2));
+  await prepare(make(REF_B));
+  const goldenB = (await store.get(DIGEST_B))!.snapshot!.id;
+  await prepare(make(REF_A));
+  const rebuiltA = (await store.get(DIGEST_A))!.snapshot!.id;
+  assert.deepEqual(await source(make(REF_B)), { ref: REF_B, snapshotId: goldenB });
+  assert.deepEqual(await source(make(REF_A)), { ref: REF_A, snapshotId: rebuiltA });
+  await prepare(make(REF_B));
+  assert.deepEqual(await source(make(REF_A)), { ref: REF_B, snapshotId: goldenB });
 });
 
 test("Render base waits for the first golden snapshot", async (t) => {
@@ -236,7 +267,6 @@ test("Render base never serves a rebuilt golden that is still being created", as
       id: "snap-rebuilding",
       sandboxGroupId: "group",
       status: "creating",
-      expiresAtMs: Date.now() + 3_600_000,
     },
   });
   await assert.rejects(make(REF_A).ready(), /still being prepared/);
@@ -259,3 +289,39 @@ test(
     assert.ok(golden.snapshotId);
   },
 );
+
+test("a chosen image's base never stands in for the default image", async (t) => {
+  const { fake, store, prepareUntil } = setup(t);
+  const options = { client: fake.client, store, pollMs: 5, prepareMs: 5, retryMs: 5 };
+  const chosen = createRenderBase({ ...options, image: REF_A, chosenImage: "toolchain", waitMs: 2_000 });
+  await prepareUntil(chosen, async () => !!(await store.get(DIGEST_A))?.readyAtMs);
+  assert.equal((await chosen.ready()).ref, REF_A);
+  assert.equal((await store.get(DIGEST_A))?.chosenImage, "toolchain");
+  await assert.rejects(createRenderBase({ ...options, image: REF_B, waitMs: 20 }).ready(), /still being prepared/);
+  await new Promise((resolve) => setTimeout(resolve, 2));
+  await prepare(createRenderBase({ ...options, image: REF_B }));
+  assert.deepEqual(await source(chosen), { ref: REF_A, snapshotId: (await store.get(DIGEST_A))!.snapshot!.id });
+  assert.equal((await store.get(DIGEST_A))?.retiredAtMs, undefined);
+});
+
+test("Render base keeps a golden another configured image still uses", async (t) => {
+  const { fake, store } = setup(t);
+  const options = { client: fake.client, store, pollMs: 5, prepareMs: 5, retryMs: 5, keepImages: [REF_A, REF_B] };
+  await prepare(createRenderBase({ ...options, image: REF_A }));
+  const chosen = createRenderBase({ ...options, image: REF_A, chosenImage: "toolchain", waitMs: 200 });
+  await new Promise((resolve) => setTimeout(resolve, 2));
+  await prepare(createRenderBase({ ...options, image: REF_B }));
+  assert.deepEqual(await source(chosen), { ref: REF_A, snapshotId: (await store.get(DIGEST_A))!.snapshot!.id });
+  assert.equal((await store.get(DIGEST_A))?.retiredAtMs, undefined);
+});
+
+test("Render base scopes golden snapshots by sandboxGroupId", async (t) => {
+  const { fake, store } = setup(t);
+  const options = { client: fake.client, store, image: REF_A, pollMs: 5, prepareMs: 5, retryMs: 5, waitMs: 20 };
+  await prepare(createRenderBase(options));
+  const dedicated = createRenderBase({ ...options, sandboxGroupId: "sbg-dedicated" });
+  await assert.rejects(dedicated.ready(), /still being prepared/);
+  await prepare(dedicated);
+  assert.equal((await store.get(`sbg-dedicated:${DIGEST_A}`))?.sandboxGroupId, "sbg-dedicated");
+  assert.notEqual((await dedicated.ready()).snapshotId, (await store.get(DIGEST_A))!.snapshot!.id);
+});

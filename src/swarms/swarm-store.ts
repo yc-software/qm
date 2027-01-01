@@ -5,12 +5,10 @@ import type { RunStore, Run } from "../runs/run-store.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { assertSwarmRun, type SwarmRunFence } from "./swarm-fence.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
-import { jsonbStringify } from "../util/text.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { currentTenant } from "../tenants/context.ts";
 
 import type { SwarmSettings } from "./swarm-settings.ts";
-import type { SandboxBackendName } from "../sandbox/sandbox-routing.ts";
 import type { SwarmMemberRuntime, SwarmTemplate } from "./swarm-runtime.ts";
 
 export const SWARM_LIMITS = {
@@ -20,62 +18,6 @@ export const SWARM_LIMITS = {
   pausedRecheckMs: 15_000,
   provisionMs: 10_000,
 } as const;
-
-export const STAMP_SWARM_COMPUTERS_MIGRATION = {
-  id: "durable-map/swarms/0040-stamp-computers",
-  statements: [
-    `DO $$
-    BEGIN
-      IF to_regclass('swarms') IS NOT NULL AND to_regclass('sandbox_resources') IS NOT NULL THEN
-        UPDATE durable_map_versions SET v = v + 1 WHERE tbl = 'sandbox_resources';
-        UPDATE sandbox_resources r SET json = r.json || jsonb_build_object('swarmId', c.swarm_id)
-        FROM (
-          SELECT tenant_id, id AS swarm_id, json #>> '{board,sandboxId}' AS sandbox_id FROM swarms
-          UNION ALL
-          SELECT s.tenant_id, s.id, member ->> 'sandboxId'
-          FROM swarms s, jsonb_array_elements(s.json -> 'members') AS member
-        ) c
-        WHERE r.tenant_id = c.tenant_id AND r.id = c.sandbox_id AND NOT r.json ? 'swarmId';
-      END IF;
-    END $$`,
-  ],
-};
-
-export const MARK_SWARM_FORUMS_PERSON_USED_MIGRATION = {
-  id: "durable-map/swarms/0041-mark-forums-person-used",
-  statements: [
-    `DO $$
-    BEGIN
-      IF to_regclass('swarms') IS NOT NULL AND to_regclass('sandbox_resources') IS NOT NULL THEN
-        UPDATE durable_map_versions SET v = v + 1 WHERE tbl IN ('sandbox_resources', 'swarms');
-        WITH forums AS (
-          SELECT s.tenant_id, member ->> 'forumSandboxId' AS sandbox_id
-          FROM swarms s, jsonb_array_elements(s.json -> 'members') AS member
-          WHERE member ? 'forumSandboxId'
-            AND member ->> 'forumSandboxId' IS DISTINCT FROM s.json #>> '{board,sandboxId}'
-            AND member ->> 'state' = 'ready'
-            AND (
-              s.json #>> '{template,botActor}' IS DISTINCT FROM 'true'
-              OR (
-                SELECT message ->> 'actorId' FROM jsonb_array_elements(s.json -> 'messages') AS message
-                WHERE message -> 'audience' ? (member ->> 'id')
-                ORDER BY (message ->> 'seq')::int
-                LIMIT 1
-              ) <> s.json #>> '{template,actor,id}'
-            )
-        ), marked AS (
-          UPDATE sandbox_resources r SET json = r.json || '{"personUsed": true}'::jsonb
-          FROM forums f
-          WHERE r.tenant_id = f.tenant_id AND r.id = f.sandbox_id AND NOT r.json ? 'personUsed'
-        )
-        UPDATE swarms b SET json = b.json || '{"personUsedComputers": true}'::jsonb
-        FROM forums f JOIN sandbox_resources r ON r.tenant_id = f.tenant_id AND r.id = f.sandbox_id
-        WHERE b.tenant_id = r.tenant_id AND b.id = r.json ->> 'swarmId'
-          AND b.json #>> '{template,botActor}' = 'true' AND NOT b.json ? 'personUsedComputers';
-      END IF;
-    END $$`,
-  ],
-};
 
 export interface SwarmMember {
   id: string;
@@ -119,7 +61,7 @@ export interface Swarm {
   expiresAt?: number;
   template: SwarmTemplate;
   settings: SwarmSettings;
-  backend: SandboxBackendName;
+  backend: string;
   board?: { sandboxId: string };
   members: SwarmMember[];
   messages: SwarmMessage[];
@@ -132,15 +74,8 @@ export interface Swarm {
 
 export type SwarmControlState = "active" | "paused" | "stopped";
 
-const memberIndex = new WeakMap<SwarmMember[], Map<string, SwarmMember>>();
-
 export function memberById(swarm: Swarm, id: string): SwarmMember | undefined {
-  let index = memberIndex.get(swarm.members);
-  if (!index || index.size !== swarm.members.length) {
-    index = new Map(swarm.members.map((member) => [member.id, member]));
-    memberIndex.set(swarm.members, index);
-  }
-  return index.get(id);
+  return swarm.members.find((member) => member.id === id);
 }
 
 export function controlState(swarm: Swarm, memberId: string): SwarmControlState {
@@ -166,6 +101,7 @@ export function assertSwarmOpen(swarm: Swarm): void {
 
 export interface SwarmStore {
   get(id: string): Promise<Swarm | null>;
+  getMany(ids: readonly string[]): Promise<Swarm[]>;
   create(swarm: Swarm, fence?: SwarmRunFence): Promise<Swarm>;
   update(id: string, mutate: (swarm: Swarm) => void, fence?: SwarmRunFence): Promise<Swarm>;
   pending(afterId?: string): Promise<PendingSwarm[]>;
@@ -209,7 +145,6 @@ export function createSwarmStore(
     if (!authority) throw new Error("swarm run validation unavailable");
     const pg = authority.pg;
     if (pg) {
-      await backing.get(id);
       return withPgTransaction(await pg.pool(), async (client) => {
         await client.query("SET LOCAL lock_timeout = '10s'");
         await client.query("SET LOCAL statement_timeout = '15s'");
@@ -224,18 +159,9 @@ export function createSwarmStore(
           [fence.sessionId, fence.scopeId, fence.threadRef],
         );
         if (!session.rowCount) throw new Error("capability session mismatch");
-        await client.query(
-          "INSERT INTO durable_map_versions (tbl,v) VALUES ('swarms',1) ON CONFLICT (tenant_id, tbl) DO UPDATE SET v=durable_map_versions.v+1",
-        );
-        const current = await client.query<{ json: SwarmStorage }>("SELECT json FROM swarms WHERE id=$1 FOR UPDATE", [
-          id,
-        ]);
-        const next = mutate(current.rows[0]?.json ?? null);
-        await client.query(
-          "INSERT INTO swarms (id,json) VALUES ($1,$2) ON CONFLICT (tenant_id, id) DO UPDATE SET json=EXCLUDED.json",
-          [id, jsonbStringify(next)],
-        );
+        const [next] = await backing.mutateMany([{ id, apply: mutate }], client);
         assertSwarmRun(fence, run);
+        if (!next) throw new Error("swarm not found");
         return next;
       });
     }
@@ -256,6 +182,9 @@ export function createSwarmStore(
     async get(id) {
       const row = await backing.get(id);
       return row ? decode(row) : null;
+    },
+    async getMany(ids) {
+      return (await backing.getMany(ids)).map(decode);
     },
     async create(swarm, fence) {
       const create = (current: SwarmStorage | null) => {

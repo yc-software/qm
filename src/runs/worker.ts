@@ -1,4 +1,5 @@
 import type { AdmittedWork } from "../util/admitted-work.ts";
+import { defaultHeartbeatIntervalMs } from "../config.ts";
 import { randomUUID } from "node:crypto";
 import type { ErrorLog } from "../admin/error-log.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
@@ -7,12 +8,11 @@ import type { Orchestrator } from "../core/orchestrator.ts";
 import {
   HeldTurnError,
   isNonRetryable,
-  NonRetryableTurnError,
   ProviderTurnError,
+  turnErrorCode,
   turnFailureMessage,
 } from "../core/turn-error.ts";
 import {
-  countedClaims,
   CRASHED,
   errorParks,
   handbackStop,
@@ -24,8 +24,7 @@ import {
   type RunStore,
 } from "./run-store.ts";
 import { errMessage, errorAlreadyReported, reportFailure, swallow, swallowAs } from "../util/errors.ts";
-import { sleep } from "../util/async.ts";
-import { retryDelay } from "./retry-delay.ts";
+import { jitteredBackoffMs, sleep } from "../util/async.ts";
 import { FLUSH_MS, traceQueued } from "../../plugins/chassis/src/error-reporting.ts";
 import { type Tenant, withTenant } from "../tenants/context.ts";
 
@@ -42,6 +41,7 @@ export const LEASE_LOST_CONSECUTIVE = 3;
 export const SHUTDOWN_SETTLE_MS = 5_000;
 
 const SHUTDOWN_HANDBACK_MS = 3_000;
+const RUN_RETRY_BACKOFF = { baseDelayMs: 15_000, maxDelayMs: 60_000 };
 
 export const SHUTDOWN_RELEASE_MS = SHUTDOWN_SETTLE_MS + SHUTDOWN_HANDBACK_MS;
 
@@ -67,10 +67,11 @@ export async function processRun(
         "messaging.message.receive.latency":
           run.startedAt !== null ? Math.max(0, run.startedAt - run.createdAt) : undefined,
         "qm.surface": request.surface,
-        "qm.origin": "origin" in request ? request.origin.kind : undefined,
+        "qm.origin": request.origin.kind,
+        "qm.tenant": run.tenantId,
       },
       () => attemptRun(tenant, deps, { ...run, request }, opts),
-      (result) => opts?.shutdown?.aborted === true || result.stopped === true || result.status === "queued",
+      (result) => opts?.shutdown?.reason === CRASHED || result.stopped === true || result.status === "queued",
     ),
   );
 }
@@ -83,7 +84,7 @@ async function attemptRun(
 ): Promise<TurnResult> {
   const token = run.leaseToken;
   if (token === null) throw new Error(`processRun called with an unleased run ${run.id}`);
-  const intervalMs = deps.heartbeatIntervalMs ?? Math.max(1_000, Math.floor(deps.leaseTtlMs / 3));
+  const intervalMs = deps.heartbeatIntervalMs ?? defaultHeartbeatIntervalMs(deps.leaseTtlMs);
   const cancel = new AbortController();
   let stranded = false;
   let strandTimer: ReturnType<typeof setTimeout> | undefined;
@@ -100,6 +101,8 @@ async function attemptRun(
   if (opts?.shutdown?.aborted) onShutdown();
   else opts?.shutdown?.addEventListener("abort", onShutdown, { once: true });
   let started = false;
+  let completed = false;
+  let outcome: TurnResult | undefined;
   let consecutiveLost = 0;
   let leaseLost = false;
   const beat = setInterval(() => {
@@ -133,8 +136,6 @@ async function attemptRun(
   };
   try {
     if (opts?.shutdown?.aborted) return { status: "queued", sessionId: run.sessionId, runId: run.id };
-    if (run.request.swarm && countedClaims(run) > 3) throw new NonRetryableTurnError("swarm claim budget exhausted");
-    if (!("origin" in run.request)) throw new NonRetryableTurnError("stored run request has no origin");
     started = true;
     const turn = deps.orchestrator.handleTurn({
       ...run.request,
@@ -149,14 +150,16 @@ async function attemptRun(
       ...(run.startedAt !== null ? { runStartedAt: run.startedAt } : {}),
     });
     const result = await Promise.race([turn, strand.promise]);
+    outcome = result;
     clearTimeout(strandTimer);
     shutdown?.removeEventListener("abort", onShutdown);
     if (stranded) turn.catch((e: unknown) => swallow(`worker: stranded run=${run.id} failed after hand-back`, e));
     stopBeat();
-    if (opts?.shutdown?.aborted) return result;
+    if (shutdown?.aborted && (shutdown.reason === CRASHED || result.status === "queued")) return result;
     if (!(await deps.runs.complete(run.id, token, result))) {
       throw new Error(`run ${run.id} lost its lease before completion`);
     }
+    completed = true;
     return result;
   } catch (err) {
     stopBeat();
@@ -173,7 +176,7 @@ async function attemptRun(
         tenant,
         {
           category: "turn",
-          code: "error",
+          code: turnErrorCode(err),
           message: `run ${run.id}: ${errMessage(err)}`,
           scopeLabel: conversationScope(run.request.conversation, run.request.actor.id),
         },
@@ -181,7 +184,7 @@ async function attemptRun(
       );
     await deps.runs.fail(run.id, token, turnFailureMessage(err), {
       retry: !isNonRetryable(err),
-      retryAfterMs: retryDelay(run.errorAttempts),
+      retryAfterMs: jitteredBackoffMs(run.errorAttempts + 1, RUN_RETRY_BACKOFF),
       stop: runStopFor(err),
     });
     throw err;
@@ -189,12 +192,20 @@ async function attemptRun(
     stopBeat();
     clearTimeout(strandTimer);
     opts?.shutdown?.removeEventListener("abort", onShutdown);
-    if (shutdown?.reason === CRASHED)
-      console.warn(`[worker] run ${run.id} held by a crashing process; leaving its lease to expire`);
-    else if (shutdown?.aborted)
-      await handBack(deps, run, token, started ? handbackStop(shutdown) : undefined, stranded).catch((e) =>
-        swallow(`worker: shutdown handback failed run=${run.id}; lease will expire after exit`, e),
-      );
+    if (!completed) {
+      if (shutdown?.reason === CRASHED)
+        console.warn(`[worker] run ${run.id} held by a crashing process; leaving its lease to expire`);
+      else if (shutdown?.aborted)
+        await handBack(
+          deps,
+          run,
+          token,
+          started && (stranded || outcome?.status !== "queued" || outcome.stopped === true)
+            ? handbackStop(shutdown)
+            : undefined,
+          stranded,
+        ).catch((e) => swallow(`worker: shutdown handback failed run=${run.id}; lease will expire after exit`, e));
+    }
   }
 }
 

@@ -16,10 +16,10 @@ import { createAgentTools, type AgentToolsOptions } from "../src/agent/agent-too
 import { createDeployStore } from "../src/deploy/deploy-store.ts";
 import { createDockerDeployProvider } from "../src/deploy/docker-deploy-provider.ts";
 import { createDeployService } from "../src/deploy/deploy-service.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createFeatureFlagStore, type FeatureName } from "../src/feature-flags.ts";
 import { createSessionMailbox, type SessionMessage } from "../src/sessions/session-mailbox.ts";
-import { createSessionSyscalls } from "../src/sessions/session-syscalls.ts";
+import { testSessionSyscalls as createSessionSyscalls } from "./support/session-syscalls.ts";
 import { scopeId, type Principal, type Session } from "../src/types.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
 import type { Run } from "../src/runs/run-store.ts";
@@ -74,7 +74,7 @@ async function world(flags: FeatureName[], next: (turn: Turn, subagent: boolean)
     runs,
     mailbox: createSessionMailbox(testMap<SessionMessage>()),
     signals,
-    steerRun: async (run, signal) => ({ sent: await signals.send(run.id, signal) }),
+    steerRun: async (run, signal) => ({ sent: Boolean(await signals.send(run.id, signal)) }),
     maxAttempts: 1,
     conversations: {
       list: async () => sidebar,
@@ -170,7 +170,7 @@ async function world(flags: FeatureName[], next: (turn: Turn, subagent: boolean)
       acl,
     }),
     acl,
-    deliveries: createDeliveryStore(),
+    deliveries: createMemoryDeliveryStore(),
     featureFlags,
     sessionSyscalls,
     mcp: {
@@ -291,7 +291,7 @@ test("human-descended tasks can change their runtime but not scope defaults", as
   assert.equal((await child.runtime(active, { action: "set", model: "Astra", lifetime: "task" })).ok, true);
   assert.deepEqual(await child.runtime(active, { action: "set", model: "Astra", lifetime: "scope" }), {
     ok: false,
-    error: "live_actor_required",
+    error: "authority_required",
   });
   assert.equal((await parent.runtime!(active, { action: "set", model: "Astra", lifetime: "scope" })).ok, true);
 });

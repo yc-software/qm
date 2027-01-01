@@ -9,6 +9,9 @@ import {
 } from "../src/core/orchestrator/prompt-blocks.ts";
 import { type Item, storedItem } from "../src/sessions/items.ts";
 import type { Cron } from "../src/triggers/types.ts";
+import { addConversationBlocks } from "../src/core/orchestrator/turn-prompt.ts";
+import { promptChanges } from "../src/core/orchestrator/prompt-snapshot.ts";
+import { personalScope, scopeId } from "../src/types.ts";
 
 const member = (principalId: string, displayName = principalId.toLowerCase(), slackId?: string) => ({
   principalId,
@@ -54,6 +57,13 @@ test("sandbox providers render the default first, and point at sandbox list only
   assert.match(line, /sandbox list/);
   assert.doesNotMatch(renderSandboxProviders(["e2b"], "e2b", false), /sandbox list/);
   assert.equal(renderSandboxProviders([]), "");
+  const removed = promptChanges(
+    "## Credentials\n### Untrusted Owner\n- `env:1` — svc\n## MCP\n### Untrusted Server\n- tool\n",
+    "## Credentials\n## MCP\n",
+  );
+  assert.match(removed, /Removed all of "Credentials"\./);
+  assert.match(removed, /Removed all of "MCP"\./);
+  assert.doesNotMatch(removed, /Untrusted Owner|Untrusted Server/);
 });
 
 test("sandbox providers name which computers sit behind the egress proxy and which clients fail there", () => {
@@ -74,7 +84,7 @@ test("the local time names the user's zone", () => {
 test("scheduled work lists every title with a readable timing and no ids, owners or task bodies", () => {
   const crons: Cron[] = Array.from({ length: 15 }, (_, i) => ({
     id: `cron-${i}`,
-    ownerScopeId: "personal:U1",
+    ownerScopeId: personalScope("U1"),
     owner: "private-owner",
     createdBy: "U1",
     createdAt: 0,
@@ -105,7 +115,7 @@ test("scheduled work lists every title with a readable timing and no ids, owners
 test("schedules the short form can't express fall back to cronstrue's wording", () => {
   const cron = (expr: string): Cron => ({
     id: "c",
-    ownerScopeId: "personal:U1",
+    ownerScopeId: personalScope("U1"),
     owner: "U1",
     createdBy: "U1",
     createdAt: 0,
@@ -117,10 +127,34 @@ test("schedules the short form can't express fall back to cronstrue's wording", 
   assert.match(renderStandingObligations([cron("0 8 * * 1-5")], [], []), /- T — 8:00 AM Mon\/Tue\/Wed\/Thu\/Fri$/m);
   assert.match(renderStandingObligations([cron("0 8 * * 1#2")], [], []), /second Monday/);
   assert.match(renderStandingObligations([cron("0 8 1 * *")], [], []), /day 1 of the month/);
+  assert.match(renderStandingObligations([cron("17 * * * *")], [], []), /- T — At 17 minutes past the hour$/m);
+});
+
+test("standing obligations list a webhook by its title, falling back to its task", () => {
+  const hook = {
+    id: "wh-1",
+    ownerScopeId: personalScope("u1"),
+    owner: "u1",
+    createdBy: "u1",
+    createdAt: 0,
+    enabled: true,
+    action: "triage the issue and post a summary",
+    verification: { scheme: "github" as const },
+  };
+  const text = renderStandingObligations(
+    [],
+    [
+      { ...hook, title: "GitHub issue triage" },
+      { ...hook, id: "wh-2" },
+    ],
+    [],
+  );
+  assert.match(text, /^- Webhook: GitHub issue triage$/m);
+  assert.match(text, /^- Webhook: triage the issue and post a summary$/m);
 });
 
 const revision = (version: number, content: string, sessionId?: string) => ({
-  scopeId: "personal:u1" as const,
+  scopeId: personalScope("u1"),
   content,
   version,
   updatedAt: version,
@@ -176,4 +210,103 @@ test("when the revision this session last saw has been pruned, the notice points
     "In a different session (other) the user updated their standing guidance; the current text is in your instructions. " +
       "Follow it moving forward but no need to directly mention you're doing so.",
   );
+});
+
+test("addConversationBlocks omits credentials with unscreened service and strips edited account labels while keeping actor labels", async () => {
+  const scope = scopeId("channel", "C1");
+  const cred = (id: string, ownerId: string, service: string, accountLabel: string) => ({
+    id,
+    ownerId,
+    service,
+    accountLabel,
+    kind: "env" as const,
+    envKey: "T",
+    fingerprint: "",
+    createdAt: 0,
+    updatedAt: 0,
+  });
+  const [own, ok, late, edited, serviceEdited] = [
+    cred("1", "U1", "github", "own-acct"),
+    cred("2", "U2", "linear", "team-ok"),
+    cred("3", "U2", "stripe", "unscreened-late"),
+    cred("4", "U2", "vercel", "edited-after"),
+    cred("5", "U2", "changed-svc", "team-ok"),
+  ];
+  const sharedConnector = {
+    ...cred("6", "U2", "github", ""),
+    managed: "connector" as const,
+    host: "github.com",
+  };
+  const blocks: Record<string, string> = {};
+  const shared = [ok, late, edited, serviceEdited, sharedConnector];
+  const grants = shared.map((credential) => ({
+    grant: {
+      id: credential.id,
+      credentialId: credential.id,
+      ownerId: "U2",
+      audienceScopeId: scope,
+      mode: "standing" as const,
+      purpose: "t",
+      status: "active" as const,
+      createdAt: 0,
+    },
+    credential,
+  }));
+  const turn: Parameters<typeof addConversationBlocks>[0] = {
+    deps: {} as Parameters<typeof addConversationBlocks>[0]["deps"],
+    actor: { id: "U1", type: "internal", displayName: "Bob" },
+    external: false,
+    outsiders: false,
+    turnContextBlocks: blocks,
+    credentialDescriptions: [
+      ...[own, ok, late, edited, serviceEdited].map((c) => ({
+        handle: `${c.service}:${c.id}`,
+        ownerId: c.ownerId,
+        credentialId: c.id,
+        description: c.service,
+      })),
+      {
+        handle: "connector:github.com",
+        ownerId: "U2",
+        credentialId: sharedConnector.id,
+        description: "github.com connector",
+      },
+    ],
+    scopeKeychainGrants: async () => grants,
+    rosterMembers: undefined,
+    keychain: {
+      members: [
+        { id: "U1", displayName: "Bob" },
+        { id: "U2", displayName: "Alice" },
+      ],
+      entriesByOwner: new Map([
+        ["U1", [own]],
+        ["U2", [...shared, cred("7", "U2", "private-service", "private-label")]],
+      ]),
+      connectorsByOwner: new Map(),
+      asks: [],
+    },
+    keychainNames: [{ id: "U2" }],
+    screenedCredentials: new Map([
+      ["2", { service: "linear", label: "linear (team-ok)" }],
+      ["4", { service: "vercel", label: "vercel (before-edit)" }],
+      ["5", { service: "orig-svc", label: "orig-svc (team-ok)" }],
+    ]),
+    control: {
+      actorId: "U1",
+      keychainMembers: [{ id: "U2", type: "internal" }],
+      internalAudience: true,
+      botActor: true,
+    },
+  };
+  await addConversationBlocks(turn);
+  assert.doesNotMatch(blocks["Credentials"] ?? "", /\/v1\/keychain\/unshared/, "bot-started work gets no count");
+  await addConversationBlocks({ ...turn, control: { ...turn.control!, botActor: false, ownerConnections: true } });
+  const text = blocks["Credentials"] ?? "";
+  assert.ok(text.includes("github (own-acct)") && text.includes("linear (team-ok)"));
+  assert.ok(text.includes("`vercel:4` — vercel;") && text.includes("`connector:github.com`"));
+  assert.ok(!text.includes("stripe") && !text.includes("unscreened-late") && !text.includes("edited-after"));
+  assert.ok(!text.includes("changed-svc"));
+  assert.match(text, /^1 credential is owned by someone here but not shared/m);
+  assert.doesNotMatch(text, /private-service|private-label/);
 });

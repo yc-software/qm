@@ -1,62 +1,76 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { audienceEgressFloor, audienceDeniedFloor } from "../src/resolution/audience-floor.ts";
+import { audienceEgressFloor } from "../src/resolution/audience-floor.ts";
+import { egressDecision } from "../src/resolution/egress-policy.ts";
 import { scopeId, type Principal } from "../src/types.ts";
 import { testConfigStore } from "./support/test-database.ts";
 
 const ORG = scopeId("org", "default-org");
+const alice: Principal = { id: "U1", type: "internal" };
+const bob: Principal = { id: "U2", type: "internal" };
+const carol: Principal = { id: "U3", type: "internal" };
+const [p1, p2, p3] = [scopeId("personal", "U1"), scopeId("personal", "U2"), scopeId("personal", "U3")];
 
-async function configWithOrgHosts(hosts: string[]) {
+test("audienceEgressFloor fails closed for an empty audience while keeping org/context denies", async () => {
   const config = testConfigStore("default-org");
-  await config.setEgress(ORG, { allowedHosts: hosts });
-  return config;
-}
-
-test("audienceEgressFloor fails closed for an EMPTY audience (no org allowlist leak)", async () => {
-  const config = await configWithOrgHosts(["api.example.com", "shared.acme.test"]);
-  assert.deepEqual(audienceEgressFloor([], config, ORG), []);
+  await config.setEgress(ORG, {
+    allowedHosts: ["api.example.com"],
+    deniedHosts: ["org-bad.test"],
+    denyPrivateNetworks: true,
+  });
+  const floor = audienceEgressFloor([], config, ORG);
+  assert.deepEqual(floor, {
+    allowedHosts: [],
+    deniedHosts: ["org-bad.test"],
+    denyAll: true,
+    denyPrivateNetworks: true,
+  });
+  for (const h of ["api.example.com", "anything.test"]) assert.equal(egressDecision(h, floor).allow, false);
 });
 
-test("audienceEgressFloor for a single principal = that principal's full reach (org ∪ personal)", async () => {
-  const config = await configWithOrgHosts(["org-host.test"]);
-  await config.setEgress(scopeId("personal", "U1"), { allowedHosts: ["personal-host.test"] });
-  const alice: Principal = { id: "U1", type: "internal" };
-  const floor = audienceEgressFloor([alice], config, ORG);
-  assert.deepEqual([...floor].sort(), ["org-host.test", "personal-host.test"]);
-});
-
-test("audienceEgressFloor for several principals = the INTERSECTION of their reaches", async () => {
-  const config = await configWithOrgHosts(["org-host.test"]);
-  await config.setEgress(scopeId("personal", "U1"), { allowedHosts: ["only-alice.test"] });
-  await config.setEgress(scopeId("personal", "U2"), { allowedHosts: ["only-bob.test"] });
-  const alice: Principal = { id: "U1", type: "internal" };
-  const bob: Principal = { id: "U2", type: "internal" };
-  assert.deepEqual(audienceEgressFloor([alice, bob], config, ORG), ["org-host.test"]);
-});
-
-test("audienceDeniedFloor is the UNION across the audience (a deny by anyone applies to the room)", async () => {
+test("audienceEgressFloor combines single-principal scopes and narrows multi-principal reaches", async () => {
   const config = testConfigStore("default-org");
-  await config.setEgress(ORG, { allowedHosts: [], deniedHosts: ["org-bad.test"] });
-  await config.setEgress(scopeId("personal", "U1"), { allowedHosts: [], deniedHosts: ["alice-bad.test"] });
-  await config.setEgress(scopeId("personal", "U2"), { allowedHosts: [], deniedHosts: ["bob-bad.test"] });
-  const alice: Principal = { id: "U1", type: "internal" };
-  const bob: Principal = { id: "U2", type: "internal" };
-  assert.deepEqual(audienceDeniedFloor([alice, bob], config, ORG).sort(), [
-    "alice-bad.test",
-    "bob-bad.test",
-    "org-bad.test",
-  ]);
+  await config.setEgress(ORG, { allowedHosts: ["org-host.test"], deniedHosts: ["org-bad.test"] });
+  await config.setEgress(p1, { allowedHosts: ["a.test"], deniedHosts: ["a-bad.test"], denyPrivateNetworks: true });
+  await config.setEgress(p2, { allowedHosts: ["b.test"], deniedHosts: ["b-bad.test"] });
+  const solo = audienceEgressFloor([alice], config, ORG);
+  assert.deepEqual([...solo.allowedHosts].sort(), ["a.test", "org-host.test"]);
+  assert.deepEqual([...(solo.deniedHosts ?? [])].sort(), ["a-bad.test", "org-bad.test"]);
+  assert.equal(solo.denyPrivateNetworks, true);
+  const shared = audienceEgressFloor([alice, bob], config, ORG);
+  assert.deepEqual(shared.allowedHosts, ["org-host.test"]);
+  assert.deepEqual([...(shared.deniedHosts ?? [])].sort(), ["a-bad.test", "b-bad.test", "org-bad.test"]);
+  assert.equal(shared.denyPrivateNetworks, true);
 });
 
-test("audienceDeniedFloor carries the org-floor deny even to a single principal with none of their own", async () => {
+test("audienceEgressFloor preserves restrictions across unrestricted, wildcard, and disjoint audiences", async () => {
   const config = testConfigStore("default-org");
-  await config.setEgress(ORG, { allowedHosts: [], deniedHosts: ["org-bad.test"] });
-  const alice: Principal = { id: "U1", type: "internal" };
-  assert.deepEqual(audienceDeniedFloor([alice], config, ORG), ["org-bad.test"]);
-});
-
-test("audienceDeniedFloor for an EMPTY audience is empty", async () => {
-  const config = testConfigStore("default-org");
-  await config.setEgress(ORG, { allowedHosts: [], deniedHosts: ["org-bad.test"] });
-  assert.deepEqual(audienceDeniedFloor([], config, ORG), []);
+  const restricted = { allowedHosts: ["api.internal.example"], deniedHosts: ["a.bad"], denyPrivateNetworks: true };
+  await config.setEgress(p1, restricted);
+  for (const aud of [
+    [alice, bob],
+    [bob, alice],
+  ]) {
+    const floor = audienceEgressFloor(aud, config, ORG);
+    assert.deepEqual(floor.allowedHosts, ["api.internal.example"]);
+    assert.equal(egressDecision("example.com", floor).allow, false);
+    assert.equal(floor.denyPrivateNetworks, true);
+  }
+  await config.setEgress(p1, { allowedHosts: ["*.github.com"], deniedHosts: [] });
+  await config.setEgress(p2, { allowedHosts: ["api.github.com"], deniedHosts: [] });
+  assert.deepEqual(audienceEgressFloor([alice, bob], config, ORG).allowedHosts, ["api.github.com"]);
+  assert.deepEqual(audienceEgressFloor([bob, alice], config, ORG).allowedHosts, ["api.github.com"]);
+  await config.setEgress(p1, restricted);
+  await config.setEgress(p2, { allowedHosts: ["github.com"], deniedHosts: ["b.bad"] });
+  const disjoint = audienceEgressFloor([alice, bob, carol], config, ORG);
+  assert.equal(disjoint.denyAll, true);
+  assert.deepEqual(disjoint.allowedHosts, []);
+  assert.deepEqual([...(disjoint.deniedHosts ?? [])].sort(), ["a.bad", "b.bad"]);
+  assert.equal(disjoint.denyPrivateNetworks, true);
+  await config.setEgress(p3, { allowedHosts: [], deniedHosts: ["c.bad"], denyPrivateNetworks: true });
+  const disjointWithLaterDenies = audienceEgressFloor([alice, bob, carol], config, ORG);
+  assert.equal(disjointWithLaterDenies.denyAll, true);
+  assert.deepEqual([...(disjointWithLaterDenies.deniedHosts ?? [])].sort(), ["a.bad", "b.bad", "c.bad"]);
+  for (const h of ["api.internal.example", "github.com", "example.com"])
+    assert.equal(egressDecision(h, disjointWithLaterDenies).allow, false, h);
 });

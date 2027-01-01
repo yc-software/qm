@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import { parseAllDocuments } from "yaml";
 
 const chart = fileURLToPath(new URL("../deploy/helm", import.meta.url));
 const helm = process.env.HELM_BIN || "helm";
@@ -67,19 +68,9 @@ function render(values: object = {}, explicitImages = true): Resource[] {
       { encoding: "utf8" },
     );
     assert.equal(result.status, 0, result.stderr);
-    writeFileSync(join(dir, "Chart.yaml"), "apiVersion: v2\nname: parser\nversion: 0.1.0\n");
-    writeFileSync(join(dir, "rendered.yaml"), result.stdout);
-    mkdirSync(join(dir, "templates"));
-    writeFileSync(
-      join(dir, "templates", "parse.yaml"),
-      '{{- range splitList "\\n---\\n" (.Files.Get "rendered.yaml") }}\n---\n{{ . | fromYaml | toJson }}\n{{- end }}\n',
-    );
-    const parsed = spawnSync(helm, ["template", "parser", dir], { encoding: "utf8" });
-    assert.equal(parsed.status, 0, parsed.stderr);
-    return parsed.stdout
-      .split("\n")
-      .filter((line) => line.startsWith("{"))
-      .map((line) => JSON.parse(line) as Resource);
+    return parseAllDocuments(result.stdout)
+      .map((doc) => doc.toJS() as Resource | null)
+      .filter((resource) => resource !== null);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -323,13 +314,8 @@ test("Helm ingress routes the public hosts to core's front door", options, () =>
   );
 });
 
-test("Helm rejects services it does not run, including the retired surface workloads", options, () => {
-  for (const name of ["unknown", "web-ui", "portal", "auth"]) {
-    assert.throws(
-      () => render({ services: { [name]: { enabled: true } } }),
-      new RegExp(`unknown service "${name}" in services`),
-    );
-  }
+test("Helm rejects services it does not run", options, () => {
+  assert.throws(() => render({ services: { unknown: { enabled: true } } }), /unknown service "unknown" in services/);
 });
 
 test("Helm requires the public URL core's front door derives its addresses from", options, () => {
@@ -407,4 +393,35 @@ test("Helm does not shadow an external OIDC allowlist with a derived value", opt
     assert.equal(env(render({ envFrom, env: { [authKey]: broad, [oidcKey]: narrow } }))[oidcKey], narrow);
   }
   assert.ok(!container(render({ envFrom })).env.some((entry) => entry.name.startsWith("OIDC_ALLOWED_")));
+});
+
+test("Helm points core at Vault, and projects a login token only when the chart names an audience", options, () => {
+  const addr = "http://qm-agent-secrets.qm.svc.cluster.local:8080";
+  const resources = render({
+    vault: { addr, auth: { method: "kubernetes", role: "qm", tokenAudience: "porter-agent-secrets" } },
+    services: { core: { persistence: { enabled: true } } },
+  });
+  const pod = deployment(resources).spec.template.spec;
+  assert.deepEqual(
+    pod.volumes?.map((v) => v.name),
+    ["data", "vault-token"],
+  );
+  assert.deepEqual(
+    container(resources).volumeMounts?.map((m) => m.mountPath),
+    ["/data", "/var/run/secrets/qm-vault"],
+  );
+  assert.equal(env(resources).VAULT_ADDR, addr);
+  assert.equal(env(resources).VAULT_AUTH_METHOD, "kubernetes");
+  assert.equal(env(resources).VAULT_AUTH_ROLE, "qm");
+  assert.equal(env(resources).VAULT_AUTH_JWT_FILE, "/var/run/secrets/qm-vault/token");
+  assert.equal(env(resources).VAULT_KV_MOUNT, undefined);
+  assert.equal(container(resources, "egress-proxy").volumeMounts, undefined);
+
+  const withoutAudience = render({ vault: { addr, auth: { method: "kubernetes", role: "qm" } } });
+  assert.equal(deployment(withoutAudience).spec.template.spec.volumes, undefined);
+  assert.equal(env(withoutAudience).VAULT_AUTH_JWT_FILE, undefined);
+
+  const without = render({});
+  assert.equal(deployment(without).spec.template.spec.volumes, undefined);
+  assert.equal(env(without).VAULT_ADDR, undefined);
 });

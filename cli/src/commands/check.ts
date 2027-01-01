@@ -4,6 +4,7 @@ import { assertNodeEngine, emailTransportPreflight, flySandboxTokenPreflight } f
 import { readEnvFile } from "../util.ts";
 import { CliError, errMessage, header, note, ok, step, warn } from "../log.ts";
 import { validateSandboxLayer, type SandboxValidation } from "../sandbox-layer.ts";
+import { SANDBOX_PROVIDERS_DIR, sandboxProviderLayout } from "../sandbox-providers.ts";
 import { discoverPlugins, type ResolvedPlugin } from "../plugins.ts";
 import type { QmConfig } from "../config.ts";
 import { computedSecrets, runtimeSecretNames, type ComputedSecret } from "../secrets.ts";
@@ -15,6 +16,7 @@ export interface ChecksResult {
   layer: SandboxValidation;
   plugins: ResolvedPlugin[];
   secrets: ComputedSecret[];
+  sandboxProviders: string[];
 }
 
 export function runChecks(
@@ -26,6 +28,7 @@ export function runChecks(
   const report = opts.report ?? true;
   const layer = validateSandboxLayer(sandboxDir);
   const { plugins, errors: pluginErrors } = discoverPlugins(configDir, config);
+  const sandboxProviders = sandboxProviderLayout(join(configDir, SANDBOX_PROVIDERS_DIR));
   const configErrors: Array<{ clause: string; message: string }> = [];
   const configError = (message: string, clause = "config.v1"): void => void configErrors.push({ clause, message });
   const provider = hostingProvider(config.target);
@@ -133,6 +136,7 @@ export function runChecks(
     }
     const pluginDesc = plugins.map((p) => `${p.name} (${p.kind})`).join(", ");
     step(`plugins: ${pluginDesc || "(none)"}`);
+    if (sandboxProviders.ids.length) step(`sandbox providers: ${sandboxProviders.ids.join(", ")}`);
     step(
       `required secrets: ${
         secrets
@@ -150,6 +154,7 @@ export function runChecks(
     ...configErrors,
     ...layer.errors.map((message) => ({ clause: "sandbox.descriptors", message })),
     ...pluginErrors.map((message) => ({ clause: "plugins.resolved", message })),
+    ...sandboxProviders.errors.map((message) => ({ clause: "sandbox-providers.layout", message })),
   ];
   if (errors.length) {
     throw new CliError(
@@ -158,7 +163,7 @@ export function runChecks(
       { clause: errors[0]!.clause, problems: errors },
     );
   }
-  return { layer, plugins, secrets };
+  return { layer, plugins, secrets, sandboxProviders: sandboxProviders.ids };
 }
 
 export async function runCheckCommand(

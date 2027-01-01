@@ -1,21 +1,24 @@
 import type { RuntimeChoice } from "./agent.ts";
-import type { RuntimeService } from "./runtime-types.ts";
+import type { RuntimeService, RuntimeServiceOptions } from "./runtime-types.ts";
 import type { App } from "../api/app.ts";
-import { runtimeConfigBody, validateRuntimeChoice, type RuntimeDeps } from "../api/runtime-config.ts";
-import { personAtKeyboard } from "../api/artifact-share.ts";
+import {
+  personalRuntimeAccess,
+  runtimeConfigBody,
+  validateRuntimeChoice,
+  withPersonalSources,
+  type RuntimeDeps,
+} from "../api/runtime-config.ts";
+import { carriesPersonAuthority } from "../api/artifact-share.ts";
+import { currentModelRequestContext } from "../model/request-context.ts";
 import { parseScopeId } from "../types.ts";
+import { supportedEffortLevel } from "../model/pi-models.ts";
 
 export function createRuntimeService(deps: RuntimeDeps, app: Pick<App, "authorizesCapabilityScope">): RuntimeService {
   return async (
     claims,
     active,
     request,
-    authorizeChoice,
-    individualAuth,
-    signal,
-    cronFire = false,
-    purpose,
-    defaults,
+    { authorizeChoice, individualAuth, signal, cronFire, purpose, defaults }: RuntimeServiceOptions = {},
   ) => {
     if (!deps.config) return { ok: false, error: "runtime_unavailable" };
     const scope = parseScopeId(claims.scopeId);
@@ -27,13 +30,13 @@ export function createRuntimeService(deps: RuntimeDeps, app: Pick<App, "authoriz
       return { ok: false, error: "forbidden" };
     await deps.refreshModels?.();
     purpose ??= cronFire ? "cron" : undefined;
-    const snapshot = await runtimeConfigBody(
-      { deps },
-      claims.scopeId,
-      individualAuth ? authorizeChoice : undefined,
-      purpose,
-      defaults,
-    );
+    const [offered, personal] = await Promise.all([
+      runtimeConfigBody({ deps }, claims.scopeId, individualAuth ? authorizeChoice : undefined, purpose, defaults),
+      individualAuth
+        ? personalRuntimeAccess({ deps }, claims.actorId, currentModelRequestContext().modelAccount)
+        : undefined,
+    ]);
+    const snapshot = personal ? withPersonalSources(offered, personal.route) : offered;
     if (request.action === "get")
       return {
         ok: true,
@@ -43,8 +46,7 @@ export function createRuntimeService(deps: RuntimeDeps, app: Pick<App, "authoriz
           "The current request or cron fire, including retries and runtime handoffs. Future requests and fires use their configured defaults.",
       };
     const lifetime = request.lifetime ?? "task";
-    const cronTask = cronFire && claims.triggered === true && !claims.botActor && lifetime === "task";
-    if (!cronTask && !personAtKeyboard(claims)) return { ok: false, error: "live_actor_required" };
+    if (!carriesPersonAuthority(claims)) return { ok: false, error: "authority_required" };
     const candidates = snapshot.models;
     let modelId = request.model ?? active.modelId;
     if (!candidates.includes(modelId)) {
@@ -63,7 +65,7 @@ export function createRuntimeService(deps: RuntimeDeps, app: Pick<App, "authoriz
     }
     const choice: RuntimeChoice = {
       modelId,
-      effortLevel: request.effort ?? active.effortLevel ?? "auto",
+      effortLevel: request.effort ?? supportedEffortLevel(modelId, active.effortLevel ?? "auto") ?? "auto",
       fastMode: request.fastMode ?? active.fastMode ?? false,
     };
     const error = validateRuntimeChoice(choice);

@@ -60,6 +60,13 @@ test("the mounted conversation recovers a saved answer after a local polling tim
       assert.match(h.mainText(), /Timed out waiting for the agent/);
     });
 
+    await t.test("another run's saved answer does not erase this run's timeout", async () => {
+      items.push({ ...user, seq: 3, turnId: "other-run" }, { ...answer, seq: 4 });
+      await refresh();
+      assert.equal((agent.state.messages.at(-1) as AssistantWork)?.stopReason, "error");
+      items.splice(1);
+    });
+
     await t.test("a late delivery replaces the timeout with the saved answer", async () => {
       items.push(answer);
       await refresh();
@@ -106,14 +113,6 @@ test("the mounted conversation recovers a saved answer after a local polling tim
       assert.equal((agent.state.messages.at(-1) as AssistantWork).stopReason, "stop");
     });
 
-    await t.test("another run's saved answer does not erase this run's timeout", async () => {
-      reset();
-      items.splice(0, items.length, { ...user, turnId: "other-run" }, answer);
-      await refresh();
-      assert.equal((agent.state.messages.at(-1) as AssistantWork)?.stopReason, "error");
-      items.splice(0, items.length, user, answer);
-    });
-
     await t.test("genuine failures and user cancellation remain visible", async () => {
       const backendFailure = timeout();
       delete backendFailure.interruptedRunId;
@@ -125,6 +124,17 @@ test("the mounted conversation recovers a saved answer after a local polling tim
       reset(aborted);
       await refresh();
       assert.equal(agent.state.messages.at(-1), aborted);
+    });
+
+    await t.test("a stopped reply gives way to a newer turn from another device", async () => {
+      reset({ ...timeout(), stopReason: "aborted" as const });
+      items.push(
+        item("UserMessage", { seq: 3, createdAt: 300, text: "Sent from my phone" }),
+        item("AgentMessage", { seq: 4, createdAt: 400, text: "Phone reply." }),
+      );
+      await refresh();
+      assert.match(h.mainText(), /Phone reply\./);
+      items.splice(2);
     });
 
     await t.test("a failed history read keeps the error and a later delivery can recover", async () => {

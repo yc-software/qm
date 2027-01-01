@@ -1,17 +1,21 @@
+import { seedMembers, storeMembers } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { describe, it, before, after, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
-import { type BuiltApp } from "../src/wiring.ts";
-import { buildApp } from "./support/build-app.ts";
+import { type Core } from "../src/wiring.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer, createInsecureTestServer } from "../src/api/server.ts";
 import { createPrincipalLinkService, PrincipalLinkError } from "../src/identity/principal-links.ts";
 import type { UserLink } from "../src/identity/user-store.ts";
+import { withTenant } from "../src/tenants/context.ts";
 import {
   canonicalPerson,
   installPrincipalLinks,
@@ -20,8 +24,10 @@ import {
   samePerson,
   samePersonInDirectory,
 } from "../src/directory/person.ts";
+import { foundingUserId } from "../src/directory/person-refs.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
+import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../src/auth/portal-identity.ts";
 import { createKeychain, type KeychainCredential } from "../src/credentials/keychain.ts";
 import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
 import { adminStatusFromGrants } from "../src/admin/admin-service.ts";
@@ -53,6 +59,32 @@ describe("principal link service: one person, several sign-ins", () => {
     assert.equal(removed?.principalId, OIDC);
     assert.equal(links.canonical(OIDC), undefined);
     assert.equal(await links.unlink(OIDC), null);
+  });
+
+  it("replaces a set of links in one call and reads them back by key with their origin", async () => {
+    const links = createPrincipalLinkService(testUserStore(), testAdvisoryLock());
+    const first = {
+      principalId: "discord:1500000000000000001",
+      canonicalId: EMAIL,
+      evidence: EVIDENCE,
+      linkedBy: "admin",
+    };
+    const second = { ...first, principalId: "discord:1500000000000000002", origin: "discord-settings" as const };
+    await links.relink(tenant, [], [first]);
+    const stored = await links.relink(tenant, [first.principalId], [second]);
+    assert.deepEqual(
+      stored.map((row) => [row.principalId, row.origin]),
+      [[second.principalId, "discord-settings"]],
+    );
+    assert.deepEqual(
+      (await links.linksFor(tenant, [first.principalId, second.principalId])).map((row) => row.principalId),
+      [second.principalId],
+    );
+    assert.equal(links.canonical(first.principalId), undefined);
+    await assert.rejects(
+      withTenant(randomUUID(), () => links.relink(tenant, [], [first])),
+      /used an explicit token for tenant/,
+    );
   });
 
   it("refuses self-links, chains, reversed links, missing evidence, and conflicting re-links", async () => {
@@ -147,7 +179,7 @@ describe("person primitives fold a linked sign-in to its canonical principal", (
   it("the directory bridge reaches a linked sign-in through the roster row", async () => {
     await installed();
     const dir = createPostgresDirectoryStore(testDatabaseUrl());
-    await dir.replace([{ principalId: EMAIL, displayName: "Jordan", type: "internal", slackId: SLACK }]);
+    await storeMembers(dir, [{ principalId: EMAIL, displayName: "Jordan", type: "internal", slackId: SLACK }]);
     assert.equal(await samePersonInDirectory(dir, OIDC, SLACK), true);
     assert.equal(await samePersonInDirectory(dir, OIDC, "U0CASEY"), false);
   });
@@ -247,7 +279,7 @@ describe("linked sign-ins across the HTTP surface", () => {
   const SECRET = "principal-links-source-secret".repeat(2);
   let server: Server;
   let base: string;
-  let built: BuiltApp;
+  let built: Core;
   let nonce = 0;
 
   const signed = (method: string, rawPath: string, body = "", headers: Record<string, string> = {}) => {
@@ -268,23 +300,14 @@ describe("linked sign-ins across the HTTP surface", () => {
 
   before(async () => {
     built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "principal-links-")), signingSecret: SECRET }));
-    await built.app.upsertDirectory([
+    await seedMembers(built.app, [
       { principalId: EMAIL, displayName: "Jordan", type: "internal", slackId: SLACK },
       { principalId: "U0LISTED", displayName: "Listed bot", type: "internal", isBot: true },
     ]);
     server = createServer(built.app, {
+      ...testCore(built),
       replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
       signingSecret: SECRET,
-      admin: built.admin,
-      auditLog: built.auditLog,
-      keychain: built.keychain,
-      secretDrops: built.secretDrops,
-      deliveries: built.deliveries,
-      runs: built.runs,
-      signals: built.signals,
-      identity: built.identity,
-      principalLinks: built.principalLinks,
-      directory: built.directory,
     });
     await new Promise<void>((resolve) => server.listen(0, resolve));
     base = `http://localhost:${(server.address() as AddressInfo).port}`;
@@ -362,27 +385,30 @@ describe("linked sign-ins across the HTTP surface", () => {
     assert.equal(minted.status, 200);
     const { dropId, formPath } = (await minted.json()) as { dropId: string; formPath: string };
     const t = new URL(formPath, "http://x").searchParams.get("t")!;
-    const owner = (id: string) => ({ "x-drop-owner": id, "x-drop-owner-org": "default-org" });
+    const owner = async (id: string) => ({
+      [PORTAL_IDENTITY_HEADER]: await mintPortalIdentity({ p: id, exp: Date.now() + 60_000 }, SECRET),
+    });
     assert.equal(
       (
         await signed(
           "GET",
           `/v1/keychain/drops/${dropId}/form?t=${encodeURIComponent(t)}`,
           "",
-          owner("casey@acme.test"),
+          await owner("casey@acme.test"),
         )
       ).status,
       403,
     );
     assert.equal(
-      (await signed("GET", `/v1/keychain/drops/${dropId}/form?t=${encodeURIComponent(t)}`, "", owner(OIDC))).status,
+      (await signed("GET", `/v1/keychain/drops/${dropId}/form?t=${encodeURIComponent(t)}`, "", await owner(OIDC)))
+        .status,
       200,
     );
     const redeemed = await signed(
       "POST",
       `/v1/keychain/drops/${dropId}?t=${encodeURIComponent(t)}`,
       JSON.stringify({ secret: "sk_live_x" }),
-      owner(OIDC),
+      await owner(OIDC),
     );
     assert.equal(redeemed.status, 200);
     const { credential } = (await redeemed.json()) as { credential: { id: string; ownerId: string } };
@@ -406,18 +432,16 @@ describe("the portal identity gate accepts a linked sign-in for the canonical vi
   const PID = "portal-only-identity-secret-for-tests-02";
   let server: Server;
   let base: string;
-  let built: BuiltApp;
+  let built: Core;
 
   before(async () => {
     built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "principal-links-gate-")) }));
     await built.principalLinks.link({ principalId: OIDC, canonicalId: EMAIL, evidence: EVIDENCE, linkedBy: "test" });
     await built.identity.refresh(true);
     server = createInsecureTestServer(built.app, {
+      ...testCore(built),
       portalIdentitySecret: PID,
       requireSignedPortalIdentity: true,
-      scheduler: built.scheduler,
-      identity: built.identity,
-      sessionShares: built.sessionShares,
     });
     await new Promise<void>((resolve) => server.listen(0, resolve));
     base = `http://localhost:${(server.address() as AddressInfo).port}`;
@@ -440,6 +464,51 @@ describe("the portal identity gate accepts a linked sign-in for the canonical vi
   });
 });
 
+function stalledLinks(backing: ReturnType<typeof testUserStore>) {
+  const [started, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  let delay = true;
+  const links = async () => {
+    const rows = await backing.links();
+    if (!delay) return rows;
+    delay = false;
+    started.resolve();
+    await release.promise;
+    return rows;
+  };
+  return { started: started.promise, release: release.resolve, store: { ...backing, links } };
+}
+
+describe("recording people a turn claims", () => {
+  it("records everyone else in a batch when one person's id can't be stored", async () => {
+    const users = testUserStore();
+    const links = createPrincipalLinkService(users, testAdvisoryLock());
+    const people = [`claim-a-${randomUUID()}`, `claim-b-${randomUUID()}`];
+    for (const key of [...people, randomBytes(3000).toString("base64")]) links.claim(key, randomUUID());
+    for (let i = 0; i < 100 && (await users.resolve(people)).size < people.length; i++) await sleep(50);
+    assert.equal((await users.resolve(people)).size, people.length);
+  });
+
+  it("keeps a claimed person when a refresh snapshot taken before ensure commits finishes later", async () => {
+    const backing = testUserStore();
+    const stalled = stalledLinks(backing);
+    const ensured = Promise.withResolvers<void>();
+    const ensure = (ids: readonly string[]) => backing.ensure(ids).finally(ensured.resolve);
+    const links = createPrincipalLinkService({ ...stalled.store, ensure }, testAdvisoryLock());
+    const key = `claim-race-${randomUUID()}`;
+    const id = foundingUserId(key);
+    const pending = links.refresh(true);
+    await stalled.started;
+    links.claim(key, id);
+    await ensured.promise;
+    await sleep(0);
+    stalled.release();
+    await pending;
+    assert.deepEqual([links.userId(key), links.canonical(id)], [id, key]);
+    await links.refresh(true);
+    assert.equal(links.userId(key), id);
+  });
+});
+
 describe("link mutation serialization", () => {
   it("rejects concurrent chains", async () => {
     const links = createPrincipalLinkService(testUserStore(), testAdvisoryLock());
@@ -453,30 +522,14 @@ describe("link mutation serialization", () => {
   it("does not reuse a snapshot begun before the mutation lock", async () => {
     const backing = testUserStore();
     const lock = testAdvisoryLock();
-    const delayed = Promise.withResolvers<void>();
-    const started = Promise.withResolvers<void>();
-    let delay = true;
-    const a = createPrincipalLinkService(
-      {
-        ...backing,
-        async links() {
-          const rows = await backing.links();
-          if (delay) {
-            delay = false;
-            started.resolve();
-            await delayed.promise;
-          }
-          return rows;
-        },
-      },
-      lock,
-    );
+    const stalled = stalledLinks(backing);
+    const a = createPrincipalLinkService(stalled.store, lock);
     const b = createPrincipalLinkService(backing, lock);
     const pending = a.refresh(true);
-    await started.promise;
+    await stalled.started;
     await b.link({ principalId: "B", canonicalId: "C", evidence: "qa", linkedBy: "qa" });
     const result = a.link({ principalId: "A", canonicalId: "B", evidence: "qa", linkedBy: "qa" });
-    delayed.resolve();
+    stalled.release();
     await pending;
     await assert.rejects(result, /itself linked/);
   });
@@ -528,6 +581,7 @@ describe("canonical portal claims retain proof of the original sign-in", () => {
     installPrincipalLinks(links);
     await identity.refresh(true);
     const server = createInsecureTestServer(app.app, {
+      ...testCore(app),
       portalIdentitySecret: secret,
       requireSignedPortalIdentity: true,
       identity,
@@ -566,9 +620,9 @@ describe("canonical portal claims retain proof of the original sign-in", () => {
     await app.principalLinks.link({ principalId: OIDC, canonicalId: EMAIL, evidence: EVIDENCE, linkedBy: "qa" });
     await app.identity.refresh(true);
     const server = createInsecureTestServer(app.app, {
+      ...testCore(app),
       portalIdentitySecret: secret,
       requireSignedPortalIdentity: true,
-      identity: app.identity,
     });
     await new Promise<void>((resolve) => server.listen(0, resolve));
     const base = `http://localhost:${(server.address() as AddressInfo).port}`;
@@ -616,7 +670,7 @@ describe("directory sync and bot sign-ins", () => {
       type: "internal" as const,
       isBot,
     }));
-    await app.app.upsertDirectory(members);
+    await seedMembers(app.app, members);
     const bot = (await app.users.get("U0BOT"))!;
     assert.deepEqual([bot.kind, bot.aliases, (await app.users.get(pat))?.aliases], ["app", ["U0BOT"], [pat]]);
     assert.equal(app.identity.classify("U0BOT").id, "U0BOT", "the bot no longer counts as the person");
@@ -635,7 +689,7 @@ describe("directory sync and bot sign-ins", () => {
       await Promise.all(["U0RESET", "U0OLDAPP", "sso:stale"].map(async (id) => (await app.users.get(id))?.kind)),
       ["person", "app", "app"],
     );
-    await app.app.upsertDirectory(members);
+    await seedMembers(app.app, members);
     const reviews = await app.auditLog.tail(tenant, { limit: 5, action: "user_sign_in_review" });
     assert.deepEqual(
       reviews.map((e) => e.resource),

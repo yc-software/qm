@@ -1,7 +1,16 @@
 import type { RunStop } from "../runs/run-store.ts";
 import { contextSummary } from "../sessions/session-store.ts";
-import { isOverheard, isUserItem, itemFields, type Item, proseText, stepMessage } from "../sessions/items.ts";
-import { headSlice, tailSlice } from "../util/text.ts";
+import {
+  isNarration,
+  isOverheard,
+  isUserItem,
+  itemFields,
+  type Item,
+  proseText,
+  stepMessage,
+} from "../sessions/items.ts";
+import { tailSlice } from "../util/text.ts";
+import { headSlice } from "../../plugins/chassis/src/text.ts";
 import { countTokens } from "../util/tokens.ts";
 import { replayableDocumentMetas } from "../core/documents.ts";
 
@@ -17,8 +26,13 @@ function headTailSlice(s: string, maxChars: number, tailChars: number): string {
   return headSlice(s, maxChars - tailChars - notice.length) + notice + tailSlice(s, tailChars);
 }
 
-export const INTERRUPTED_TOOL_RESULT =
-  "[system] This call was interrupted; its outcome wasn't recorded. Check what happened before retrying.";
+const UNRECORDED_OUTCOME = "its outcome wasn't recorded. Check what happened before retrying.";
+
+export const INTERRUPTED_TOOL_RESULT = `[system] This call was interrupted; ${UNRECORDED_OUTCOME}`;
+
+export function stoppedToolResult(reason: string): string {
+  return `[system] Turn stopped ${reason} while this call was running; ${UNRECORDED_OUTCOME}`;
+}
 
 const STOP_CAUSES = {
   parked: "A pause to let a person's turn run first",
@@ -33,17 +47,13 @@ export function unrecordedToolResult(stop: RunStop | undefined): string {
     stop?.kind === "error" && stop.code
       ? `${STOP_CAUSES.provider} (${stop.code}${stop.status !== undefined ? `, HTTP ${stop.status}` : ""})`
       : stop && STOP_CAUSES[stop.kind];
-  return by
-    ? `[system] ${by} interrupted this call; its outcome wasn't recorded. Check what happened before retrying.`
-    : INTERRUPTED_TOOL_RESULT;
+  return by ? `[system] ${by} interrupted this call; ${UNRECORDED_OUTCOME}` : INTERRUPTED_TOOL_RESULT;
 }
 
 export function contextSummaryHeader(throughSeq: number, writtenAt: number): string {
   const stamp = entryStamp(writtenAt);
   return `[Earlier conversation summary, covering entries through seq ${throughSeq}${stamp ? ` (written${stamp})` : ""}: an index of turns compacted out of your context. Entries after it appear verbatim and are newer; where they disagree, such as a task listed here as open but answered later, the later entries win. Conversation turns and tool calls can be reopened with the history tool (seq parameter; a very long entry returns as head and tail), or searched (query). Tool results are excluded.]`;
 }
-
-const isNarration = (item: Item): boolean => item.kind === "AgentMessage" && item.variant === "narration";
 
 function stepId(item: Item): string | null {
   const id = stepMessage(item)?.id;
@@ -66,7 +76,12 @@ export function forModelContext(items: Item[]): Item[] {
   const latest = replayable.findLast((e) => contextSummary(e));
   if (!latest) return replayable;
   const throughSeq = contextSummary(latest)!.throughSeq;
-  return [latest, ...replayable.filter((e) => !contextSummary(e) && e.seq > throughSeq)];
+  return [
+    latest,
+    ...replayable.filter(
+      (e) => !contextSummary(e) && e.seq > throughSeq && (e.kind !== "Reasoning" || e.seq > latest.seq),
+    ),
+  ];
 }
 
 export function forSearchView(items: Item[]): Item[] {
@@ -149,7 +164,14 @@ export function compactTranscript(history: Item[]): string {
     if (text) push(`${label}: ${text}${files.length ? ` (files: ${files.join(", ")})` : ""}`);
     else if (ov && ovFiles.length) push(`${label}: (shared file) (files: ${ovFiles.join(", ")})`);
     else if (!ov) {
-      const fields = { ...itemFields(item), memoryRecall: undefined, memoryRecallOutcomes: undefined };
+      const fields = {
+        ...itemFields(item),
+        memoryRecall: undefined,
+        memoryRecallOutcomes: undefined,
+        screenedLabels: undefined,
+        environmentLabels: undefined,
+        rosterSnapshot: undefined,
+      };
       push(`${label}:${item.isError === true ? " [isError]" : ""} ${JSON.stringify(fields)}`);
     }
     if (item.kind === "ToolCall" && item.callId && !recorded.has(item.callId))
@@ -196,12 +218,22 @@ export function planCompaction(
 
   const keptCount = recentItemCountWithinBudget(afterSummary, keepRecentTokens);
   let overflowCount = Math.max(0, afterSummary.length - keptCount);
+  const overflowCalls = new Set(
+    afterSummary.slice(0, overflowCount).flatMap((e) => (e.kind === "ToolCall" && e.callId ? [e.callId] : [])),
+  );
+  const neededCalls = new Set(
+    afterSummary
+      .slice(overflowCount)
+      .flatMap((e) => (e.kind === "ToolResult" && e.callId && overflowCalls.has(e.callId) ? [e.callId] : [])),
+  );
   while (overflowCount > 0) {
     const last = afterSummary[overflowCount - 1]!;
-    if (last.kind !== "ToolCall" || !last.callId) break;
-    const cid = last.callId;
-    const pairedInBatch = afterSummary.slice(0, overflowCount).some((e) => e.kind === "ToolResult" && e.callId === cid);
-    if (pairedInBatch) break;
+    if (neededCalls.size === 0) {
+      if (last.kind !== "ToolCall" || !last.callId) break;
+      if (afterSummary.slice(0, overflowCount).some((e) => e.kind === "ToolResult" && e.callId === last.callId)) break;
+    }
+    if (last.kind === "ToolCall" && last.callId) neededCalls.delete(last.callId);
+    else if (last.kind === "ToolResult" && last.callId && overflowCalls.has(last.callId)) neededCalls.add(last.callId);
     overflowCount -= 1;
   }
   const overflow = afterSummary.slice(0, overflowCount);

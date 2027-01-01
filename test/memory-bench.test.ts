@@ -1,20 +1,14 @@
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import { createMemoryStrategy } from "../src/memory/strategy.ts";
+import { readFixtures } from "../src/util/judge-bench.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import {
-  floorFailures,
-  formatTable,
   parseBenchConversation,
-  parseJudgeVerdict,
   renderJudgeInput,
   replayConversation,
-  summarize,
   type BenchConversation,
-  type BenchResult,
 } from "../src/memory/bench.ts";
 import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
@@ -22,12 +16,11 @@ import { testDatabaseUrl } from "./support/test-database.ts";
 const FIXTURE_DIR = fileURLToPath(new URL("./memory-bench/conversations/", import.meta.url));
 
 test("every bench fixture parses and has at least two turns", () => {
-  const files = readdirSync(FIXTURE_DIR).filter((f) => f.endsWith(".json"));
-  assert.ok(files.length >= 5, "fixed conversation set exists");
-  for (const f of files) {
-    const conv = parseBenchConversation(JSON.parse(readFileSync(join(FIXTURE_DIR, f), "utf8")), f);
+  const fixtures = readFixtures(FIXTURE_DIR, (raw, f) => ({ f, conv: parseBenchConversation(raw, f) }));
+  assert.ok(fixtures.length >= 5, "fixed conversation set exists");
+  for (const { f, conv } of fixtures) {
     assert.ok(conv.turns.length >= 2, `${f} has a real conversation`);
-    assert.equal(conv.id, f.replace(/\.json$/, ""), `${f} id matches filename`);
+    assert.equal(`${conv.id}.json`, f, `${f} id matches filename`);
   }
 });
 
@@ -67,54 +60,4 @@ test("renderJudgeInput includes the transcript and marks an empty notebook", () 
   assert.match(out, /USER: a/);
   assert.match(out, /ASSISTANT: b/);
   assert.match(out, /\(empty\)/);
-});
-
-test("parseJudgeVerdict reads plain JSON, fenced JSON, and clamps out-of-range scores", () => {
-  const v1 = parseJudgeVerdict('{"signalToNoise": 8, "staleness": 7, "inferenceVsObservation": 9, "notes": "good"}');
-  assert.deepEqual(v1, { signalToNoise: 8, staleness: 7, inferenceVsObservation: 9, notes: "good" });
-
-  const v2 = parseJudgeVerdict(
-    'Here you go:\n```json\n{"signalToNoise": 14, "staleness": -2, "inferenceVsObservation": 5.6, "notes": "x"}\n```',
-  );
-  assert.deepEqual(v2, { signalToNoise: 10, staleness: 0, inferenceVsObservation: 6, notes: "x" });
-
-  assert.throws(() => parseJudgeVerdict("no json here"));
-});
-
-function result(kind: "per-turn" | "agent-only", id: string, s: number, st: number, i: number): BenchResult {
-  return {
-    kind,
-    conversationId: id,
-    notebook: "",
-    verdict: { signalToNoise: s, staleness: st, inferenceVsObservation: i, notes: "" },
-  };
-}
-
-test("summarize averages per strategy and sorts by overall; formatTable renders every row", () => {
-  const rows = summarize([
-    result("per-turn", "a", 8, 6, 9),
-    result("per-turn", "b", 6, 4, 7),
-    result("agent-only", "a", 2, 10, 10),
-  ]);
-  assert.equal(rows.length, 2);
-  const perTurn = rows.find((r) => r.kind === "per-turn")!;
-  assert.equal(perTurn.conversations, 2);
-  assert.equal(perTurn.signalToNoise, 7);
-  assert.equal(perTurn.staleness, 5);
-  assert.equal(perTurn.inferenceVsObservation, 8);
-  assert.ok(rows[0]!.overall >= rows[1]!.overall, "sorted best-first");
-
-  const table = formatTable(rows);
-  assert.match(table, /per-turn/);
-  assert.match(table, /agent-only/);
-  assert.match(table, /signal\/noise/);
-});
-
-test("floorFailures flags only axes below the default-strategy floors", () => {
-  const good = summarize([result("per-turn", "a", 8, 8, 8)])[0]!;
-  assert.deepEqual(floorFailures(good), []);
-  const bad = summarize([result("per-turn", "a", 3, 8, 8)])[0]!;
-  assert.equal(bad.signalToNoise, 3);
-  assert.equal(floorFailures(bad).length, 1);
-  assert.match(floorFailures(bad)[0]!, /signalToNoise/);
 });

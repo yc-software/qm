@@ -3,10 +3,11 @@ import { test } from "node:test";
 import { createNoopLeaderLease } from "../src/persistence/leader-lease.ts";
 import { createSessionWork } from "../src/sessions/session-work.ts";
 import { createTaskAcknowledgements, type TaskAckState } from "../src/slack/task-ack.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import type { OrchestratorInput } from "../src/core/orchestrator.ts";
 import { testMap, testDatabaseUrl } from "./support/test-database.ts";
 import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
+import { personalScope } from "../src/types.ts";
 
 function setup() {
   const store = testMap<TaskAckState>();
@@ -141,7 +142,7 @@ for (const outbound of ["run", "post", "ack", "silent"] as const) {
   test(`restart clears completed task acknowledgement only after delivery, outbound=${outbound}`, async () => {
     const { client, manager, store, events } = setup();
     const { runs } = createPostgresRunStore(testDatabaseUrl());
-    const deliveries = createDeliveryStore();
+    const deliveries = createMemoryDeliveryStore();
     const actor = { id: "person", type: "internal" as const };
     const { run } = await runs.enqueue({
       sessionId: "task-session",
@@ -175,7 +176,7 @@ for (const outbound of ["run", "post", "ack", "silent"] as const) {
               trigger: "conversation",
               surface: "slack",
               fireKey: run.id,
-              sourceScopeId: "personal:person",
+              sourceScopeId: personalScope("person"),
               sourceThreadRef: "task-session",
             },
           });

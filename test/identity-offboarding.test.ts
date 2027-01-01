@@ -1,3 +1,4 @@
+import { seedMembers } from "./support/directory-fixtures.ts";
 import { describe, it, before, after } from "node:test";
 import { testTenant } from "./support/test-tenant.ts";
 import assert from "node:assert/strict";
@@ -6,8 +7,8 @@ import type { Server } from "node:http";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type BuiltApp } from "../src/wiring.ts";
-import { buildApp } from "./support/build-app.ts";
+import { type Core } from "../src/wiring.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer } from "../src/api/server.ts";
 import { signRequest } from "../src/auth/source-auth.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS } from "../src/auth/capability-token.ts";
@@ -15,6 +16,7 @@ import { scopeId } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { ambientTenant } from "../src/tenants/context.ts";
 
 const SECRET = "offboarding-secret".repeat(3);
 
@@ -23,7 +25,7 @@ const member = (principalId: string) => ({ principalId, displayName: principalId
 describe("offboarding: directory sync and the /v1/principals routes drive deactivation (§3)", () => {
   let server: Server;
   let base: string;
-  let built: BuiltApp;
+  let built: Core;
 
   const signedPost = (path: string) => {
     const ts = Math.floor(Date.now() / 1000);
@@ -47,10 +49,9 @@ describe("offboarding: directory sync and the /v1/principals routes drive deacti
     );
     await built.identity.refresh();
     server = createServer(built.app, {
+      ...testCore(built),
       replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
       signingSecret: SECRET,
-      identity: built.identity,
-      auditLog: built.auditLog,
     });
     await new Promise<void>((resolve) => server.listen(0, resolve));
     base = `http://localhost:${(server.address() as AddressInfo).port}`;
@@ -61,10 +62,10 @@ describe("offboarding: directory sync and the /v1/principals routes drive deacti
   });
 
   it("a roster swap that drops a member deactivates them; reappearing reactivates", async () => {
-    await built.app.upsertDirectory([member("U-stay"), member("U-leave")]);
+    await seedMembers(built.app, [member("U-stay"), member("U-leave")]);
     assert.equal(built.identity.classify("U-leave").type, "internal");
 
-    await built.app.upsertDirectory([member("U-stay")]);
+    await seedMembers(built.app, [member("U-stay")]);
     assert.equal(built.identity.classify("U-leave").type, "guest");
     assert.equal(built.identity.classify("U-stay").type, "internal");
     assert.ok(
@@ -73,7 +74,7 @@ describe("offboarding: directory sync and the /v1/principals routes drive deacti
       ),
     );
 
-    await built.app.upsertDirectory([member("U-stay"), member("U-leave")]);
+    await seedMembers(built.app, [member("U-stay"), member("U-leave")]);
     assert.equal(built.identity.classify("U-leave").type, "internal");
     assert.ok(
       (await built.auditLog.events(testTenant)).some(
@@ -82,9 +83,28 @@ describe("offboarding: directory sync and the /v1/principals routes drive deacti
     );
   });
 
+  it("a message to a person no chat surface knows lands in a web conversation of their own", async () => {
+    await seedMembers(built.app, [member("U-stay")]);
+    const send = (recipient: string) =>
+      built.app.reachNow({
+        tenant: ambientTenant(),
+        senderId: "U-stay",
+        senderScope: scopeId("personal", "U-stay"),
+        recipient,
+        text: "hi",
+      });
+    const offChat = await send("allowed@example.com");
+    assert.ok(offChat.ok, JSON.stringify(offChat));
+    assert.equal(offChat.delivery.destination.type, "web");
+    assert.equal(offChat.delivery.destination.target, "web:allowed@example.com:direct");
+    const onChat = await send("U-stay");
+    assert.ok(onChat.ok, JSON.stringify(onChat));
+    assert.equal(onChat.delivery.destination.type, "principal");
+  });
+
   it("a Slack roster omission does not deactivate or hide a configured email-auth principal", async () => {
-    await built.app.upsertDirectory([member("U-stay"), member("allowed@example.com")]);
-    await built.app.upsertDirectory([member("U-stay")]);
+    await seedMembers(built.app, [member("U-stay"), member("allowed@example.com")]);
+    await seedMembers(built.app, [member("U-stay")]);
 
     assert.equal(built.identity.classify("allowed@example.com").type, "internal");
     const resolved = await built.app.resolveRecipient("allowed@example.com");
@@ -106,7 +126,7 @@ describe("offboarding: directory sync and the /v1/principals routes drive deacti
     assert.deepEqual(await off.json(), { ok: true, principalId: "U-manual", active: false });
     assert.equal(built.identity.classify("U-manual").type, "guest");
 
-    await built.app.upsertDirectory([member("U-manual")]);
+    await seedMembers(built.app, [member("U-manual")]);
     assert.equal(built.identity.classify("U-manual").type, "guest");
 
     const on = await signedPost("/v1/principals/U-manual/reactivate");

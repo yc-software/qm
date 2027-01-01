@@ -10,10 +10,13 @@ function isHighestEffort(level: string): boolean {
 }
 
 export function burstEffortConfetti(event: Event, level: string): void {
-  if (!isHighestEffort(level) || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
   const target = event.currentTarget as HTMLElement | null;
-  if (!target?.isConnected || typeof target.animate !== "function") return;
-  const anchor = target.querySelector<HTMLElement>(".effort-peak") ?? target;
+  if (target && isHighestEffort(level)) burstConfetti(target.querySelector<HTMLElement>(".effort-peak") ?? target);
+}
+
+export function burstConfetti(anchor: HTMLElement): void {
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  if (!anchor.isConnected || typeof anchor.animate !== "function") return;
   if (activeBurst && activeAnchor === anchor) return;
   const rect = anchor.getBoundingClientRect();
   if (!rect.width || !rect.height) return;

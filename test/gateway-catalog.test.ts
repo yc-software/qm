@@ -1,9 +1,9 @@
 import { nativeDocumentFormat } from "../src/agent/document-inputs.ts";
-import { runtimeFallback } from "../src/api/runtime-config.ts";
-import { validateRuntimeChoice, validateWebTurnModelOptions } from "../src/api/runtime-config.ts";
+import { runtimeFallback, validateRuntimeChoice, validateWebTurnModelOptions } from "../src/api/runtime-config.ts";
 import { resolveRuntimeChoice } from "../src/agent/runtime-choice.ts";
 import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
+import { clampThinkingLevel } from "@earendil-works/pi-ai";
 import { createGatewayCatalog } from "../src/model/gateway-catalog.ts";
 import { setGatewayModels } from "../src/model/gateway-models.ts";
 import { modelGatewayRequest } from "../src/model/provider-endpoints.ts";
@@ -20,6 +20,7 @@ import { builtInModelCatalog } from "../src/model/model-catalog.ts";
 import { setCustomProviders, validateCustomProviderSpec } from "../src/model/custom-providers.ts";
 import { loadConfig } from "../src/config.ts";
 import { testConfigStore } from "./support/test-database.ts";
+import { personalScope } from "../src/types.ts";
 
 const config = {
   url: "https://gateway.example/prefix/v1",
@@ -274,7 +275,7 @@ test("custom provider models live in their own namespace, never the gateway one"
 test("removed gateway selections never fall back to a different org or direct model", async () => {
   const store = testConfigStore("default-org");
   const org = "org:default-org" as const;
-  const personal = "personal:alice" as const;
+  const personal = personalScope("alice");
   const fallback = { modelId: "claude-opus-5" };
   await store.setRuntimeSelection(org, { modelId: "gateway/removed" });
   await assert.rejects(
@@ -367,6 +368,24 @@ test("gateway document support uses provider metadata rather than vision alone",
   assert.equal(nativeDocumentFormat(resolveModel("gateway/google-docs")!, pdf), "chat");
   for (const id of ["unknown-docs", "mixed-docs"])
     assert.equal(nativeDocumentFormat(resolveModel(`gateway/${id}`)!, pdf), undefined);
+});
+
+test("gateway reasoning follows the gateway's flag on any provider, within its advertised effort levels", async () => {
+  const levels = { supports_reasoning: true, supported_reasoning_efforts: ["high", "max"] };
+  const groups = { gemini: ["gemini"], anthropic: ["anthropic"], openai: ["openai"], budgeted: ["anthropic"] };
+  await fixture(
+    Object.entries(groups).map(([id, providers]) =>
+      group(id, { ...levels, providers, supports_adaptive_thinking: id === "anthropic" }),
+    ),
+  ).catalog.refresh();
+  for (const id of Object.keys(groups)) {
+    const model = resolveModel(`gateway/${id}`)!;
+    const clamped = (["medium", "max"] as const).map((level) => clampThinkingLevel(model, level));
+    assert.deepEqual(
+      [model.reasoning, ...clamped],
+      [true, ...(id === "budgeted" ? ["medium", "high"] : ["high", "max"])],
+    );
+  }
 });
 
 test("the Fast toggle is accepted on a gateway model only when the gateway flags it for Anthropic fast mode", async () => {

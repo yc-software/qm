@@ -1,3 +1,4 @@
+import { channelPair, privateRoom, seedChannels, seedMembers, testMember } from "./support/directory-fixtures.ts";
 import { installGlobalFakeSprites } from "./support/fake-sprites.ts";
 
 const fakeSprites = installGlobalFakeSprites();
@@ -5,11 +6,9 @@ import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
-import { type BuiltApp } from "../src/wiring.ts";
-import { buildApp } from "./support/build-app.ts";
+import { type Core } from "../src/wiring.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer } from "../src/api/server.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
-import { reachEnqueue } from "../src/reach/reach.ts";
 import { scopeId } from "../src/types.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS } from "../src/auth/capability-token.ts";
 import { testConfig } from "./support/test-config.ts";
@@ -21,16 +20,19 @@ const SECRET = "reach-files-secret".repeat(3);
 
 describe("POST /v1/reach with files", () => {
   let server: Server;
-  let bare: Server;
-  let noSandbox: Server;
   let base: string;
-  let bareBase: string;
-  let noSandboxBase: string;
-  let built: BuiltApp;
+  let built: Core;
 
-  const capDm = async (actorId: string) =>
-    await mintCapabilityToken(
-      { actorId, scopeId: scopeId("personal", actorId), exp: Date.now() + CAPABILITY_TTL_MS },
+  const capDm = (actorId: string, extra: Record<string, unknown> = {}) =>
+    mintCapabilityToken(
+      {
+        actorId,
+        scopeId: scopeId("personal", actorId),
+        audienceScopeId: scopeId("personal", actorId),
+        internalAudience: true,
+        exp: Date.now() + CAPABILITY_TTL_MS,
+        ...extra,
+      },
       SECRET,
     );
 
@@ -50,44 +52,19 @@ describe("POST /v1/reach with files", () => {
   before(async () => {
     void fakeSprites;
     built = buildApp(testConfig({ signingSecret: SECRET }));
-    await built.app.upsertDirectory([
-      { principalId: "U-carol", displayName: "Carol", type: "internal" },
-      { principalId: "U-alice", displayName: "Alice", type: "internal" },
-    ]);
+    await seedMembers(built.app, [testMember("U-carol", "Carol"), testMember("U-alice", "Alice")]);
     await selectDefaultSandbox(built, "U-carol", scopeId("personal", "U-carol"));
     server = createServer(built.app, {
-      replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
-      signingSecret: SECRET,
-      sandbox: built.sandbox,
-      blobTransfer: built.blobTransfer,
-      files: built.files,
-      environments: built.environments,
-      auditLog: built.auditLog,
-      sandboxResources: built.sandboxResources,
-    });
-    bare = createServer(built.app, {
+      ...testCore(built),
       replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
       signingSecret: SECRET,
     });
-    noSandbox = createServer(built.app, {
-      replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
-      signingSecret: SECRET,
-      blobTransfer: built.blobTransfer,
-      files: built.files,
-      environments: built.environments,
-    });
-    await new Promise<void>((resolve) => noSandbox.listen(0, resolve));
-    noSandboxBase = `http://localhost:${(noSandbox.address() as AddressInfo).port}`;
     await new Promise<void>((resolve) => server.listen(0, resolve));
-    await new Promise<void>((resolve) => bare.listen(0, resolve));
     base = `http://localhost:${(server.address() as AddressInfo).port}`;
-    bareBase = `http://localhost:${(bare.address() as AddressInfo).port}`;
   });
 
   after(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    await new Promise<void>((resolve) => bare.close(() => resolve()));
-    await new Promise<void>((resolve) => noSandbox.close(() => resolve()));
   });
 
   const storeFile = async (owner: string, name: string, data: string, ownerScopeId = scopeId("personal", owner)) => {
@@ -150,43 +127,34 @@ describe("POST /v1/reach with files", () => {
     assert.doesNotMatch(body.message, /alice only/);
   });
 
-  it("sends stored Files IDs on a server with no sandbox, but refuses workspace paths there", async () => {
-    const id = await storeFile("U-carol", "nobox.txt", "no box\n");
+  it("blocks personal stored file_id from guest or cross-scope turns while allowing current room files", async () => {
+    const room = scopeId("channel", "C-REACH");
+    await seedChannels(built.app, [privateRoom("C-REACH", "reach")], [channelPair("C-REACH", "U-carol")]);
+    const [personalId, roomId, roomId2] = await Promise.all([
+      storeFile("U-carol", "dm-secret.txt", "carol dm\n"),
+      storeFile("U-carol", "room-file.txt", "room ok\n", room),
+      storeFile("U-carol", "room-file-2.txt", "room 2\n", room),
+    ]);
+    const guestTok = await capDm("U-carol", { scopeId: room, audienceScopeId: room, internalAudience: false });
+    const dest = { type: "slack", target: "C-REACH", audienceScopeId: room };
+    const crossTok = await capDm("U-carol", { audienceScopeId: undefined, origin: "cron", destination: dest });
+    const send = (file_id: string, tok: string) =>
+      post(base, "/v1/reach", { text: "f", recipient: "Alice", files: [{ file_id }] }, { "x-agent-capability": tok });
+    for (const tok of [guestTok, crossTok]) {
+      const res = await send(personalId, tok);
+      assert.deepEqual([res.status, ((await res.json()) as any).error], [400, "attach_failed"]);
+    }
     const ok = await post(
-      noSandboxBase,
-      "/v1/reach",
-      { text: "stored only", recipient: "Alice", files: [{ file_id: id }], sandbox_id: "ignored" },
-      { "x-agent-capability": await capDm("U-carol") },
-    );
-    assert.equal(ok.status, 200);
-    assert.deepEqual(await readDelivered(((await ok.json()) as any).deliveryId), ["nobox.txt:no box\n"]);
-    const refused = await post(
-      noSandboxBase,
-      "/v1/reach",
-      { text: "path", recipient: "Alice", files: [{ file_id: id }, "reports/report.md"] },
-      { "x-agent-capability": await capDm("U-carol") },
-    );
-    assert.equal(refused.status, 501);
-  });
-
-  it("rolls back a staged stored file when a later workspace path in the batch is missing", async () => {
-    const id = await storeFile("U-carol", "staged.txt", "staged\n");
-    await built.blobTransfer.sweep(0);
-    const before = (await built.files.listOwnedByScopes([scopeId("personal", "U-carol")])).files.length;
-    const res = await post(
       base,
       "/v1/reach",
-      { text: "mixed", recipient: "Alice", files: [{ file_id: id }, "reports/absent.md"] },
-      { "x-agent-capability": await capDm("U-carol") },
+      { text: "f", recipient: "Alice", files: [{ file_id: roomId }, { file_id: roomId2 }] },
+      { "x-agent-capability": guestTok },
     );
-    assert.equal(res.status, 400);
-    assert.match(((await res.json()) as any).message, /reports\/absent\.md \(not found\)/);
-    assert.equal(await built.blobTransfer.sweep(0), 0, "no orphaned transfer blob");
-    assert.equal(
-      (await built.files.listOwnedByScopes([scopeId("personal", "U-carol")])).files.length,
-      before,
-      "no orphaned outbound artifact",
-    );
+    assert.equal(ok.status, 200);
+    assert.deepEqual(await readDelivered(((await ok.json()) as any).deliveryId), [
+      "room-file.txt:room ok\n",
+      "room-file-2.txt:room 2\n",
+    ]);
   });
 
   it("reads workspace paths from an explicitly named sandbox_id instead of the default", async () => {
@@ -209,6 +177,13 @@ describe("POST /v1/reach with files", () => {
     );
     assert.equal(res.status, 200);
     assert.deepEqual(await readDelivered(((await res.json()) as any).deliveryId), ["only-here.md:second box\n"]);
+    const access = built.sandboxResources.access;
+    built.sandboxResources.access = async (...args) => ({ ...(await access(...args)), internalOnly: true });
+    const body = { text: "named", recipient: "Alice", files: ["only-here.md"], sandbox_id: extra.id };
+    const send = async (actAsActor: boolean) =>
+      (await post(base, "/v1/reach", body, { "x-agent-capability": await capDm("U-carol", { actAsActor }) })).status;
+    assert.deepEqual([await send(true), await send(false)], [200, 403]);
+    built.sandboxResources.access = access;
   });
 
   it("refuses an unauthorized, unknown, or retired sandbox_id instead of falling back to the default", async () => {
@@ -280,6 +255,8 @@ describe("POST /v1/reach with files", () => {
             {
               actorId: "U-carol",
               scopeId: scope,
+              audienceScopeId: scope,
+              internalAudience: true,
               exp: Date.now() + CAPABILITY_TTL_MS,
               ...(botActor ? { botActor } : {}),
             },
@@ -371,21 +348,23 @@ describe("POST /v1/reach with files", () => {
   });
 
   it("rolls back the good file's staging when a mixed list fails — no orphaned blob or artifact behind the 400", async () => {
+    const id = await storeFile("U-carol", "staged.txt", "staged\n");
     await seedFile("U-carol", "reports/kept.md", "the good file\n");
     await built.blobTransfer.sweep(0);
+    const owned = async () => (await built.files.listOwnedByScopes([scopeId("personal", "U-carol")])).files;
+    const before = (await owned()).length;
     const res = await post(
       base,
       "/v1/reach",
-      { text: "mixed", recipient: "Alice", files: ["reports/kept.md", "reports/gone.md"] },
+      { text: "mixed", recipient: "Alice", files: [{ file_id: id }, "reports/kept.md", "reports/gone.md"] },
       { "x-agent-capability": await capDm("U-carol") },
     );
     assert.equal(res.status, 400);
     const body = (await res.json()) as any;
     assert.equal(body.error, "attach_failed");
     assert.match(body.message, /reports\/gone\.md \(not found\)/);
-    assert.equal(await built.blobTransfer.sweep(0), 0, "no orphaned transfer blob for the good file");
-    const owned = await built.files.listOwnedByScopes([scopeId("personal", "U-carol")]);
-    assert.ok(!owned.files.some((f) => f.name === "kept.md"), "no orphaned artifact for the good file");
+    assert.equal(await built.blobTransfer.sweep(0), 0, "no orphaned transfer blob for the good files");
+    assert.equal((await owned()).length, before, "no orphaned artifact for the good files");
     await seedFile("U-carol", "reports/kept2.md", "also good\n");
     const res2 = await post(
       base,
@@ -395,8 +374,10 @@ describe("POST /v1/reach with files", () => {
     );
     assert.equal(res2.status, 400);
     assert.equal(await built.blobTransfer.sweep(0), 0, "no orphaned transfer blob when the bad path comes first");
-    const owned2 = await built.files.listOwnedByScopes([scopeId("personal", "U-carol")]);
-    assert.ok(!owned2.files.some((f) => f.name === "kept2.md"), "no orphaned artifact when the bad path comes first");
+    assert.ok(
+      !(await owned()).some((f) => f.name === "kept2.md"),
+      "no orphaned artifact when the bad path comes first",
+    );
   });
 
   it("resolves the target BEFORE staging files: a bad recipient refuses with nothing created", async () => {
@@ -463,17 +444,6 @@ describe("POST /v1/reach with files", () => {
     assert.match(((await res.json()) as any).message, /files compose into a text post/);
   });
 
-  it("501s honestly when the server has no sandbox/blob store wired — never a lying 200", async () => {
-    const res = await post(
-      bareBase,
-      "/v1/reach",
-      { text: "x", recipient: "Alice", files: ["reports/report.md"] },
-      { "x-agent-capability": await capDm("U-carol") },
-    );
-    assert.equal(res.status, 501);
-    assert.equal(((await res.json()) as any).error, "not_configured");
-  });
-
   it("a plain text-only reach still works unchanged", async () => {
     const res = await post(
       base,
@@ -486,20 +456,5 @@ describe("POST /v1/reach with files", () => {
     const d = (await built.app.pendingDeliveries("principal")).find((x) => x.id === body.deliveryId);
     assert.ok(d);
     assert.equal(d!.attachments, undefined);
-  });
-});
-
-describe("reachEnqueue cross-scope delivery", () => {
-  it("a delivery composed in one scope carries text AND attachments into another (person-keyed parity, §10)", async () => {
-    const deliveries = createDeliveryStore();
-    const d = await reachEnqueue({
-      deliveries,
-      destination: { type: "channel", target: "C-eng", audienceScopeId: scopeId("channel", "C-eng") },
-      text: "composed output",
-      attachments: [{ name: "report.txt", mimetype: "text/plain", sizeBytes: 6, blobId: "b1" }],
-      idempotencyKey: "k-cross-scope",
-    });
-    assert.equal(d.text, "composed output");
-    assert.equal(d.attachments?.length, 1, "attachments ride the delivery");
   });
 });

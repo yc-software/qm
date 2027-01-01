@@ -1,10 +1,9 @@
-import type { Item } from "./items.ts";
-import type { GetItemsOptions, SessionStore } from "./session-store.ts";
+import type { GetItemsOptions, SessionStore, TranscriptItem } from "./session-store.ts";
 
 type TranscriptStore = Pick<SessionStore, "getItems" | "visibleItems" | "countItemsBefore">;
 
-interface TranscriptRead {
-  items: Item[];
+export interface TranscriptRead {
+  items: TranscriptItem[];
   earlier: number;
 }
 
@@ -16,19 +15,30 @@ export interface TranscriptSource {
 const emptyWindowStart = (opts?: GetItemsOptions): number =>
   Math.min(opts?.sinceSeq ?? Infinity, opts?.beforeSeq ?? Infinity, Number.MAX_SAFE_INTEGER);
 
+export function transcriptPage(sessions: TranscriptStore, sessionId: string, opts?: GetItemsOptions) {
+  return sessions.getItems(sessionId, { ...opts, transcript: true });
+}
+
 export function createTranscriptSource(sessions: TranscriptStore): TranscriptSource {
   const read = async (
     sessionId: string,
     opts: GetItemsOptions | undefined,
     principalId?: string,
   ): Promise<TranscriptRead> => {
-    const items =
+    const load = (o: GetItemsOptions) =>
       principalId === undefined
-        ? await sessions.getItems(sessionId, { ...opts, transcript: true })
-        : await sessions.visibleItems(sessionId, principalId, { ...opts, transcript: true });
-    const windowed = opts?.sinceSeq !== undefined || (opts?.limit !== undefined && items.length >= opts.limit);
+        ? transcriptPage(sessions, sessionId, o)
+        : sessions.visibleItems(sessionId, principalId, { ...o, transcript: true });
+    const page = await load(opts ?? {});
+    const laterEdits =
+      opts?.beforeSeq === undefined
+        ? []
+        : await load({ sinceSeq: opts.beforeSeq, targetSeqs: page.map((item) => item.seq) });
+    const items = [...page, ...laterEdits];
+    const windowed =
+      opts?.sinceClear || opts?.sinceSeq !== undefined || (opts?.limit !== undefined && page.length >= opts.limit);
     const earlier = windowed
-      ? await sessions.countItemsBefore(sessionId, items[0]?.seq ?? emptyWindowStart(opts), principalId)
+      ? await sessions.countItemsBefore(sessionId, page[0]?.seq ?? emptyWindowStart(opts), principalId)
       : 0;
     return { items, earlier };
   };

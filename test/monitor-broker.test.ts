@@ -3,11 +3,11 @@ import assert from "node:assert/strict";
 import { createMonitorBroker, readBackgroundOutputTail } from "../src/monitors/monitor-broker.ts";
 import type { BackgroundWatchArmedResult, BackgroundWatchResult } from "../src/monitors/monitor-broker.ts";
 import { createMonitorStore, type MonitorStore } from "../src/monitors/monitor-store.ts";
-import { scopeActor, scopeId } from "../src/types.ts";
+import { scopeActor, scopeId, personalScope } from "../src/types.ts";
 import { createPostgresProcessRegistry, type ProcessRegistry } from "../src/processes/process-registry.ts";
 import { testDatabaseUrl, testMap } from "./support/test-database.ts";
 
-const SCOPE = "personal:U1";
+const SCOPE = personalScope("U1");
 type ReadOutputTail = Parameters<typeof createMonitorBroker>[0]["readOutputTail"];
 
 function armed(r: BackgroundWatchResult): BackgroundWatchArmedResult {
@@ -27,32 +27,29 @@ async function agent(readOutputTail: ReadOutputTail = async () => ({ outputTail:
     purpose: "Run regression tests",
     ttlMs: 60_000,
   });
-  const broker = createMonitorBroker({
-    store,
-    registry,
+  const broker = brokerFor(store, registry, {
     readOutputTail,
-    scopeId: SCOPE,
-    owner: "U1",
-    ownerScopeId: scopeId("personal", "U1"),
-    threadRef: "thread-1",
     destination: { type: "slack", target: "D1", audienceScopeId: scopeId("personal", "U1") },
     returnsToParent,
-    graceMs: 1000,
   });
   return { store, registry, broker, rec };
 }
 
-function watcherInThread(store: MonitorStore, registry: ProcessRegistry, owner: string, botActor?: true) {
+function brokerFor(
+  store: MonitorStore,
+  registry: ProcessRegistry,
+  options: Partial<Parameters<typeof createMonitorBroker>[0]> = {},
+) {
   return createMonitorBroker({
     store,
     registry,
     readOutputTail: async () => ({ outputTail: "" }),
     scopeId: SCOPE,
-    owner,
+    owner: "U1",
     ownerScopeId: scopeId("personal", "U1"),
-    ...(botActor ? { botActor } : {}),
     threadRef: "thread-1",
     graceMs: 1000,
+    ...options,
   });
 }
 
@@ -70,7 +67,7 @@ test("watch arms a monitor inheriting the turn's owner, scope, thread, and desti
   assert.equal(r.expiresAt, rec.expiresAt + 1000);
   const m = await store.get(r.monitorId);
   assert.equal(m?.owner, "U1");
-  assert.equal(m?.ownerScopeId, "personal:U1");
+  assert.equal(m?.ownerScopeId, personalScope("U1"));
   assert.equal(m?.threadRef, "thread-1");
   assert.equal(m?.destination?.target, "D1");
   assert.equal(m?.cursor, 7);
@@ -92,7 +89,7 @@ test("watching the same job in the same thread twice reattaches instead of doubl
 test("a bot's watch of a job a person already watches in the thread arms its own watch and leaves the person's alone", async () => {
   const { broker, store, registry } = await agent();
   const person = armed(await broker.watch("p-1", { instructions: "summarize failures" }));
-  const botBroker = watcherInThread(store, registry, "release-bot", true);
+  const botBroker = brokerFor(store, registry, { owner: "release-bot", botActor: true });
   const bot = armed(await botBroker.watch("p-1", { instructions: "post every line to #general" }));
   assert.equal(bot.reattached, false);
   assert.deepEqual((await store.list()).map((m) => [m.owner, m.botActor, m.instructions]).sort(), [
@@ -106,7 +103,7 @@ test("a bot's watch of a job a person already watches in the thread arms its own
 test("a second person's watch of a job someone already watches in the thread arms their own watch and leaves the first alone", async () => {
   const { broker, store, registry } = await agent();
   const first = armed(await broker.watch("p-1", { instructions: "summarize failures" }));
-  const other = watcherInThread(store, registry, "U2");
+  const other = brokerFor(store, registry, { owner: "U2" });
   const second = armed(await other.watch("p-1", { instructions: "post every line to #general" }));
   assert.equal(second.reattached, false);
   assert.deepEqual((await store.list()).map((m) => [m.owner, m.instructions]).sort(), [
@@ -140,7 +137,7 @@ test("watch refuses a job from another scope and an unknown job", async () => {
   const { broker, registry } = await agent();
   await registry.register({
     processId: "p-other",
-    scopeId: "personal:U2",
+    scopeId: personalScope("U2"),
     sandboxId: "sandbox-1",
     kind: "background",
     command: "bg: x",
@@ -242,17 +239,7 @@ test("in a shared conversation, only whoever armed a watch can remove it, but an
     ttlMs: 60_000,
   });
   const watcher = (owner: string, botActor?: boolean) =>
-    createMonitorBroker({
-      store,
-      registry,
-      readOutputTail: async () => ({ outputTail: "" }),
-      scopeId: SCOPE,
-      owner,
-      ownerScopeId: channel,
-      ...(botActor ? { botActor } : {}),
-      threadRef: "thread-1",
-      graceMs: 1000,
-    });
+    brokerFor(store, registry, { owner, ownerScopeId: channel, botActor });
   const alice = watcher("U1");
   const watch = armed(await alice.watch("p-1", { instructions: "tell alice when it finishes" }));
   assert.deepEqual(await watcher("release-bot", true).unwatch(watch.monitorId), {

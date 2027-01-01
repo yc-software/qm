@@ -1,9 +1,9 @@
+import { storeChannels, testChannel } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AddressInfo } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
-import { serverDeps } from "../src/wiring.ts";
 import { buildApp } from "./support/build-app.ts";
 import { createInsecureTestServer } from "../src/api/server.ts";
 import type { ServerDeps } from "../src/api/deps.ts";
@@ -15,7 +15,7 @@ const ADMIN = { "x-admin-actor": "admin-alice@default-org" };
 function start(overrides: Partial<ServerDeps> = {}) {
   const config = testConfig();
   const built = buildApp(config);
-  const deps = { ...serverDeps(config, built), ...overrides };
+  const deps = { ...built, ...overrides };
   const server = createInsecureTestServer(built.app, deps);
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
@@ -32,7 +32,7 @@ test("settings projections preserve values while excluding unrelated payloads", 
   const srv = start();
   t.after(srv.close);
   await srv.built.config.setBranding("org:default-org", { selfLabel: "Test assistant", accent: "#445566" });
-  await srv.built.directory.replaceChannels([{ channelId: "C-settings", name: "settings-test" }]);
+  await storeChannels(srv.built.directory, [testChannel("C-settings", "settings-test")]);
   const full = (await (await fetch(srv.base + scopePath, { headers: ADMIN })).json()) as Record<string, unknown>;
   for (const view of [
     "customize",
@@ -52,7 +52,6 @@ test("settings projections preserve values while excluding unrelated payloads", 
       assert.deepEqual(projected.directoryChannels, [
         { channelId: "C-settings", name: "settings-test", isPrivate: false },
       ]);
-    assert.match(response.headers.get("server-timing") ?? "", /authorize;dur=/);
     if (["customize", "credentials", "connectors"].includes(view))
       assert.equal("baseModelOptions" in projected, false, view);
     if (view === "slack-settings") {

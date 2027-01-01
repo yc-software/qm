@@ -6,13 +6,15 @@ import { API_ALIASES, apiAlias } from "../src/api/browser-session.ts";
 import { apiRoutes } from "../src/api/routes/index.ts";
 import { findRoute } from "../src/api/routes/route.ts";
 import { createServer } from "../src/api/server.ts";
+import { approvalGrantsOf } from "../src/core/orchestrator/approvals.ts";
 import { startQm } from "../src/start.ts";
-import { buildApp, serverDeps } from "../src/wiring.ts";
+import { buildApp } from "../src/wiring.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { stopAtEnd } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
 import { freePort } from "../scripts/dev/lib/proc.ts";
+import { personalScope } from "../src/types.ts";
 
 const SIGNING = "browser-alias-signing-secret-0123456789";
 const PORTAL_IDENTITY = "browser-alias-identity-secret-0123456789";
@@ -24,15 +26,13 @@ const QUERY: Record<string, string> = {
 const HANDLER_REFUSALS: Record<string, unknown> = {
   "/api/sessions/:id/swarm": { error: "session access denied" },
   ...Object.fromEntries(
-    ["/api/composio/callback", "/api/composio/slack", "/api/composio/toolkits", "/api/composio/connections"].map(
-      (path) => [
-        path,
-        {
-          error: "composio_unavailable",
-          message: "App connections aren’t available for your account yet. Ask your administrator to enable them.",
-        },
-      ],
-    ),
+    ["/api/composio/callback", "/api/composio/toolkits", "/api/composio/connections"].map((path) => [
+      path,
+      {
+        error: "composio_unavailable",
+        message: "App connections aren’t available for your account yet. Ask your administrator to enable them.",
+      },
+    ]),
   ),
 };
 
@@ -50,7 +50,7 @@ async function core(t: TestContext, onBuilt: (built: ReturnType<typeof buildApp>
   const config = testConfig({ signingSecret: SIGNING, publicWebUrl: "https://qm.example.com" });
   const built = stopAtEnd(buildApp(config));
   onBuilt(built);
-  const server = createServer(built.app, { ...serverDeps(config, built), ...browserSessionDeps });
+  const server = createServer(built.app, { ...built, ...browserSessionDeps });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -69,9 +69,10 @@ test("each aliased /api path resolves to the browser-enabled /v1 route that serv
     ["GET", "/api/turn"],
     ["POST", "/api/approvals/1/2"],
     ["POST", "/api/crons"],
-    ["POST", "/api/webhooks/1/update"],
     ["PUT", "/api/inbox"],
     ["DELETE", "/api/loops/1/grants/2"],
+    ["GET", "/api/files/upload-client"],
+    ["GET", "/api/files/uploads"],
     ["GET", "/v1/sessions"],
   ] as const)
     assert.equal(apiAlias(method, path), null, `${method} ${path}`);
@@ -82,7 +83,7 @@ test("each aliased path answers a cookie-only browser exactly as its /v1 route d
   const base = await core(t, (built) => {
     flags = built.featureFlags;
   });
-  await flags!.setEnabled("inbox_loops", "personal:alice", true, "test");
+  await flags!.setEnabled("inbox_loops", personalScope("alice"), true, "test");
   const cookie = browserSessionCookie("alice");
   for (const { path, target } of aliases.filter(({ method }) => method === "GET")) {
     const query = QUERY[path] ?? "";
@@ -94,7 +95,8 @@ test("each aliased path answers a cookie-only browser exactly as its /v1 route d
     else
       assert.ok(viaAlias.status < 500 && ![401, 403].includes(viaAlias.status), `${path} answered ${viaAlias.status}`);
     assert.equal(viaAlias.status, direct.status, path);
-    assert.deepEqual(answered, await direct.json(), path);
+    const stable = (v: unknown) => (v && typeof v === "object" && "asOf" in v ? { ...v, asOf: 0 } : v);
+    assert.deepEqual(stable(answered), stable(await direct.json()), path);
     const actor = findRoute(apiRoutes, "GET", concrete(target))?.route.actor ?? "";
     const field = actor.startsWith("query.") ? actor.slice("query.".length) : "principalId";
     const other = await fetch(`${base}${concrete(path)}?${query}&${field}=bob`, { headers: { cookie } });
@@ -179,19 +181,20 @@ test("browser writes act as the signed-in person under their canonical id", asyn
       headers: { cookie, origin: browserSessionDeps.portalUrl, "content-type": "application/json" },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
-  const created = await write("POST", "/api/projects", { name: "Launch", principalId: spelled });
-  assert.equal(created.status, 201, sub);
-  assert.equal(((await created.json()) as { project: { ownerId: string } }).project.ownerId, sub);
   const saved = await write("PUT", "/api/ui-state", { principalId: spelled, key: "sidebar", value: 1 });
   assert.equal(saved.status, 200, sub);
   const read = await fetch(`${base}/api/ui-state?key=sidebar`, { headers: { cookie } });
   assert.equal(((await read.json()) as { value?: unknown }).value, 1, sub);
   const pinned = await write("PUT", "/api/channel-header-pin", { on: false });
-  assert.deepEqual(await pinned.json(), { scopeId: `personal:${sub}`, on: false, configured: false }, sub);
   const pin = await fetch(`${base}/api/channel-header-pin`, { headers: { cookie } });
-  assert.equal(((await pin.json()) as { scopeId?: string }).scopeId, `personal:${sub}`, sub);
+  const expected = { scopeId: personalScope(sub), on: false, configured: false, default: false };
+  assert.deepEqual([await pinned.json(), await pin.json()], [expected, expected], sub);
   assert.equal((await fetch(`${base}/api/runtime-config`, { headers: { cookie } })).status, 200, sub);
-  const session = await built.sessions.getOrCreateByThread("web:alice:fork-me", "dm", "personal:alice@example.com");
+  const session = await built.sessions.getOrCreateByThread(
+    "web:alice:fork-me",
+    "dm",
+    personalScope("alice@example.com"),
+  );
   await built.sessions.addParticipant(session.id, "alice@example.com", "Fork me");
   const forked = await write("POST", `/api/sessions/${session.id}/fork`);
   assert.equal(forked.status, 200);
@@ -240,10 +243,47 @@ test("the public front door hands every browser request to core in-process", asy
       headers: { cookie, origin: publicWebUrl, "content-type": "application/json" },
       body,
     });
-  const migratedWrite = await write("POST", "/api/projects");
+  const migratedWrite = await write("POST", "/api/personas");
   assert.equal(migratedWrite.status, 400);
-  assert.equal(((await migratedWrite.json()) as { message?: string }).message, "principalId and name required");
+  assert.equal(((await migratedWrite.json()) as { message?: string }).message, "name required");
   const webhook = await write("POST", "/api/webhooks", '{"verification":{}}');
   assert.equal(((await webhook.json()) as { message?: string }).message, "verification requires a scheme");
   assert.equal((await read(`http://127.0.0.1:${port}/api/sessions`)).status, 200);
+});
+
+test("a person lists and revokes only their own standing approvals", async (t) => {
+  let grants: ReturnType<typeof buildApp>["approvalGrants"] | undefined;
+  let sessions: ReturnType<typeof buildApp>["sessions"] | undefined;
+  const base = await core(t, (built) => {
+    grants = built.approvalGrants;
+    sessions = built.sessions;
+  });
+  const always = { command: "Example / mail", scope: "always" as const, createdAt: 1, approvalKey: "tool-grant:x" };
+  await grants!.put("mine", { ...always, actorId: "Alice@Example.com" });
+  await grants!.put("theirs", { ...always, actorId: "bøb" });
+  const headers = { cookie: browserSessionCookie("alice@example.com"), origin: browserSessionDeps.portalUrl };
+  const listed = (await (await fetch(`${base}/api/approval-grants`, { headers })).json()) as { grants: unknown[] };
+  assert.deepEqual(listed.grants, [{ id: "mine", covers: "Example / mail", scope: "always", createdAt: 1 }]);
+  const inSession = { ...always, scope: "session" as const, actorId: "alice@example.com" };
+  await grants!.put("here", { ...inSession, sessionId: "s1" });
+  await grants!.put("elsewhere", { ...inSession, sessionId: "s2" });
+  const usable = async (sessionId?: string) =>
+    (await approvalGrantsOf(grants!, "alice@example.com", { sessionId })).map(([id]) => id);
+  assert.deepEqual([await usable("s1"), await usable()], [["here", "mine"], ["mine"]], "a turn reads its session's");
+  const chat = await sessions!.getOrCreateByThread("web:alice:granted", "dm", personalScope("alice@example.com"));
+  await sessions!.addParticipant(chat.id, "alice@example.com", "My name for it");
+  await grants!.put("named", { ...inSession, sessionId: chat.id });
+  const named = (await (await fetch(`${base}/api/approval-grants`, { headers })).json()) as {
+    sessions: Array<{ id: string; title?: string }>;
+  };
+  assert.deepEqual(
+    named.sessions.map((row) => [row.id, row.title]),
+    [[chat.id, "My name for it"]],
+    "chats are named from the person's own rows, and only those they can see",
+  );
+  await grants!.delete("named");
+  const revoke = (id: string) => fetch(`${base}/api/approval-grants/${id}`, { method: "DELETE", headers });
+  assert.equal((await revoke("theirs")).status, 404, "someone else's grant is not revocable");
+  assert.equal((await revoke("mine")).status, 200);
+  assert.deepEqual([await grants!.get("mine"), (await grants!.get("theirs"))?.actorId], [null, "bøb"]);
 });

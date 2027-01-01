@@ -5,6 +5,11 @@ import type { UserOAuthTokens } from "./user-model-credential-store.ts";
 const CHATGPT_ISSUER = "https://auth.openai.com";
 const CHATGPT_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
 const CHATGPT_SCOPE = "openid profile email offline_access";
+const CHATGPT_DEVICE_USER_CODE = `${CHATGPT_ISSUER}/api/accounts/deviceauth/usercode`;
+const CHATGPT_DEVICE_TOKEN = `${CHATGPT_ISSUER}/api/accounts/deviceauth/token`;
+const CHATGPT_DEVICE_VERIFY = `${CHATGPT_ISSUER}/codex/device`;
+const CHATGPT_DEVICE_REDIRECT = `${CHATGPT_ISSUER}/deviceauth/callback`;
+const CHATGPT_DEVICE_TTL_MS = 15 * 60 * 1000;
 
 const CLAUDE_CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
 const CLAUDE_AUTHORIZE = "https://claude.ai/oauth/authorize";
@@ -42,6 +47,87 @@ async function postToken(
   const raw = (await res.json()) as Partial<TokenResponse>;
   if (!raw.access_token) throw new Error(`${action} response missing access_token`);
   return { ...raw, access_token: raw.access_token };
+}
+
+export async function startChatGPTLogin(): Promise<ChatGPTDevicePrompt> {
+  const res = await fetch(CHATGPT_DEVICE_USER_CODE, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({ client_id: CHATGPT_CLIENT_ID }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!res.ok) throw await oauthFailure("chatgpt device login", res);
+  const raw = (await res.json()) as { device_auth_id?: unknown; user_code?: unknown; interval?: unknown };
+  const intervalSeconds = typeof raw.interval === "string" ? Number(raw.interval.trim()) : raw.interval;
+  if (
+    typeof raw.device_auth_id !== "string" ||
+    !raw.device_auth_id ||
+    typeof raw.user_code !== "string" ||
+    !raw.user_code ||
+    typeof intervalSeconds !== "number" ||
+    !Number.isFinite(intervalSeconds) ||
+    intervalSeconds < 0
+  ) {
+    throw new Error("chatgpt device login response missing required fields");
+  }
+  return {
+    deviceAuthId: raw.device_auth_id,
+    userCode: raw.user_code,
+    verificationUrl: CHATGPT_DEVICE_VERIFY,
+    intervalMs: intervalSeconds * 1000,
+    expiresAt: Date.now() + CHATGPT_DEVICE_TTL_MS,
+  };
+}
+
+export async function pollChatGPTLogin(deviceAuthId: string, userCode: string): Promise<UserOAuthTokens | "pending"> {
+  const res = await fetch(CHATGPT_DEVICE_TOKEN, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({ device_auth_id: deviceAuthId, user_code: userCode }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (res.status === 403 || res.status === 404) return "pending";
+  if (!res.ok) {
+    const body = await res.json().catch(() => undefined);
+    const err = body && typeof body === "object" ? (body as Record<string, unknown>).error : undefined;
+    const code = err && typeof err === "object" ? (err as Record<string, unknown>).code : err;
+    if (code === "deviceauth_authorization_pending" || code === "slow_down") return "pending";
+    throw await oauthFailure("chatgpt device poll", { status: res.status, json: async () => body });
+  }
+  const auth = (await res.json()) as { authorization_code?: unknown; code_verifier?: unknown };
+  if (
+    typeof auth.authorization_code !== "string" ||
+    !auth.authorization_code ||
+    typeof auth.code_verifier !== "string" ||
+    !auth.code_verifier
+  ) {
+    throw new Error("chatgpt device poll response missing authorization_code");
+  }
+  const tokenRes = await fetch(`${CHATGPT_ISSUER}/oauth/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      client_id: CHATGPT_CLIENT_ID,
+      code: auth.authorization_code,
+      code_verifier: auth.code_verifier,
+      redirect_uri: CHATGPT_DEVICE_REDIRECT,
+    }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!tokenRes.ok) throw await oauthFailure("chatgpt token exchange", tokenRes);
+  const raw = (await tokenRes.json()) as Partial<TokenResponse>;
+  const accountId = chatgptAccountIdFromToken(raw.id_token) ?? chatgptAccountIdFromToken(raw.access_token);
+  if (!raw.access_token || !raw.refresh_token || !accountId) {
+    throw new Error("ChatGPT login completed without a usable subscription token");
+  }
+  return {
+    accessToken: raw.access_token,
+    refreshToken: raw.refresh_token,
+    idToken: raw.id_token,
+    accountId,
+    expiresAt: tokenExpiry(raw),
+  };
 }
 
 export async function refreshChatGPTTokens(refreshToken: string): Promise<UserOAuthTokens> {

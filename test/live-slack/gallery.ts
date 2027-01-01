@@ -1,5 +1,5 @@
 import type { ScenarioResult, TimelineSnapshot } from "./harness.ts";
-import { isLiveStatusText, slug } from "./harness.ts";
+import { slug } from "./harness.ts";
 
 export interface ShotIndex {
   [threadKey: string]: string;
@@ -52,8 +52,7 @@ function renderTimeline(t: TimelineSnapshot): string {
   }
 
   for (const b of t.botMessages) {
-    const finalV =
-      [...b.versions].reverse().find((v) => !isLiveStatusText(v.text)) ?? b.versions[b.versions.length - 1];
+    const finalV = b.versions[b.versions.length - 1];
     const frames = b.versions.filter((v) => v !== finalV);
     const framesHtml = frames.length
       ? `<details class="frames"><summary>${frames.length} streaming ${frames.length === 1 ? "edit" : "edits"}</summary>` +
@@ -95,10 +94,8 @@ function renderCard(r: ScenarioResult, shots: ShotIndex): string {
         .join("")
     : "";
   const errorHtml = r.error
-    ? `<div class="error"><b>error</b><pre>${esc(r.error.slice(0, 1500))}</pre>${
-        r.coreErrors?.length
-          ? `<b>core turn errors</b><pre>${esc(r.coreErrors.map((e) => e.slice(0, 500)).join("\n"))}</pre>`
-          : ""
+    ? `<div class="error"><b>error</b><pre>${esc(r.error)}</pre>${
+        r.coreErrors?.length ? `<b>core turn errors</b><pre>${esc(r.coreErrors.join("\n"))}</pre>` : ""
       }</div>`
     : "";
   return (

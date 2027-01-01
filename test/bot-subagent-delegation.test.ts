@@ -1,3 +1,4 @@
+import { channelPair, storeChannels, testChannel } from "./support/directory-fixtures.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createRuntimeService } from "../src/agent/runtime-control.ts";
@@ -9,9 +10,10 @@ import { createIdentityService } from "../src/identity/identity-service.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
 import { createResolutionService } from "../src/resolution/resolution-service.ts";
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createSessionMailbox, type SessionMessage } from "../src/sessions/session-mailbox.ts";
-import { createSessionSyscalls, stopSessionRuns } from "../src/sessions/session-syscalls.ts";
+import { stopSessionRuns } from "../src/sessions/session-syscalls.ts";
+import { testSessionSyscalls as createSessionSyscalls } from "./support/session-syscalls.ts";
 import { liveTurnOf } from "../src/wake/route-incoming.ts";
 import type { Principal } from "../src/types.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
@@ -72,9 +74,10 @@ test("subagents a Slack bot's turns open and message keep the bot marker and its
   const auditLog = createPostgresAuditLog(testDatabaseUrl());
   const config = testConfigStore("org");
   const deps = orchestratorTestDeps();
-  await deps.directory.replaceChannels(
-    [{ channelId: "C1", name: "eng" }],
-    [bot, alice].map((p) => ({ channelId: "C1", principalId: p.id })),
+  await storeChannels(
+    deps.directory,
+    [testChannel("C1", "eng")],
+    [bot, alice].map((p) => channelPair("C1", p.id)),
   );
   const orchestrator = createOrchestrator({
     ...deps,
@@ -94,7 +97,7 @@ test("subagents a Slack bot's turns open and message keep the bot marker and its
     memory: createPostgresMemoryService(testDatabaseUrl()),
     acl,
     deploy: {} as never,
-    deliveries: createDeliveryStore(),
+    deliveries: createMemoryDeliveryStore(),
     users: { record: async () => true, markApps: async (ids: readonly string[]) => apps.push(...ids) },
     sessionSyscalls: createSessionSyscalls({
       advisoryLock: testAdvisoryLock(),
@@ -102,7 +105,7 @@ test("subagents a Slack bot's turns open and message keep the bot marker and its
       runs,
       mailbox: createSessionMailbox(testMap<SessionMessage>()),
       signals,
-      steerRun: async (run, signal) => ({ sent: await signals.send(run.id, signal) }),
+      steerRun: async (run, signal) => ({ sent: Boolean(await signals.send(run.id, signal)) }),
       maxAttempts: 1,
     }),
     mcp: {
@@ -163,6 +166,6 @@ test("subagents a Slack bot's turns open and message keep the bot marker and its
   for (const ref of [threadRef, child.threadRef])
     assert.deepEqual(await runtimes.get(ref)!(active, { action: "set", model: "Astra", lifetime: "task" }), {
       ok: false,
-      error: "live_actor_required",
+      error: "authority_required",
     });
 });

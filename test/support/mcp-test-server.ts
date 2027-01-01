@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { z } from "zod";
 import { addressGuardedFetch, type AddressFetch } from "../../src/util/network.ts";
+import type { McpSkill } from "../../src/mcp/mcp-client.ts";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import {
@@ -9,6 +11,7 @@ import {
   ErrorCode,
   ListToolsRequestSchema,
   McpError,
+  ReadResourceRequestSchema,
   type CallToolResult,
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
@@ -19,7 +22,10 @@ interface McpRequest {
   rpc?: string;
   authorization?: string;
   actor?: string;
+  aliases?: string;
   approval?: string;
+  messageId?: string;
+  source?: string;
 }
 
 export interface McpTestServer {
@@ -54,7 +60,10 @@ export async function startMcpTestServer(
   t: { after(fn: () => Promise<void>): void },
   opts: {
     tools?: Tool[];
+    skills?: McpSkill[];
+    auxiliaryResources?: Pick<McpSkill, "uri" | "digest" | "size">[];
     pageSize?: number;
+    emptySkillPages?: number;
     json?: boolean;
     authorize?: (authorization: string | undefined) => boolean;
     clients?: Record<string, string>;
@@ -64,8 +73,10 @@ export async function startMcpTestServer(
       args: Record<string, unknown>,
       authorization?: string,
       actor?: string,
+      toolsChanged?: () => Promise<void>,
     ) => CallToolResult | Promise<CallToolResult>;
     description?: string;
+    serverInfo?: { name: string; version: string };
     instructions?: string;
     stateless?: boolean;
     deleteStatus?: number;
@@ -82,14 +93,44 @@ export async function startMcpTestServer(
 
   function mcpServer(): Server {
     const server = new Server(
-      { name: "qm-test", version: "1.0.0", ...(opts.description ? { description: opts.description } : {}) },
-      { capabilities: { tools: {} }, ...(opts.instructions ? { instructions: opts.instructions } : {}) },
+      {
+        name: "qm-test",
+        version: "1.0.0",
+        ...opts.serverInfo,
+        ...(opts.description ? { description: opts.description } : {}),
+      },
+      {
+        capabilities: { tools: { listChanged: true }, ...(opts.skills ? { resources: {} } : {}) },
+        ...(opts.instructions ? { instructions: opts.instructions } : {}),
+      },
     );
     server.setRequestHandler(ListToolsRequestSchema, (req) => {
       const start = Number(req.params?.cursor ?? 0);
       const end = start + pageSize;
       return { tools: tools.slice(start, end), ...(end < tools.length ? { nextCursor: String(end) } : {}) };
     });
+    const skills = opts.skills;
+    if (skills) {
+      server.setRequestHandler(
+        z.object({ method: z.literal("skills/list"), params: z.object({ cursor: z.string().optional() }).optional() }),
+        (req) => {
+          const start = Number(req.params?.cursor ?? -(opts.emptySkillPages ?? 0));
+          if (start < 0) return { skills: [], nextCursor: String(start + 1) };
+          const end = start + (opts.pageSize ?? skills.length);
+          return {
+            skills: skills.slice(start, end).map(({ uri, name, digest, size }) => ({
+              uri,
+              frontmatter: { name },
+              resources: [{ uri, digest, size }, ...(opts.auxiliaryResources ?? [])],
+            })),
+            ...(end < skills.length ? { nextCursor: String(end) } : {}),
+          };
+        },
+      );
+      server.setRequestHandler(ReadResourceRequestSchema, (req) => ({
+        contents: skills.filter(({ uri }) => uri === req.params.uri).map(({ uri, text }) => ({ uri, text })),
+      }));
+    }
     server.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       const { name } = req.params;
       if (!tools.some((tool) => tool.name === name))
@@ -102,6 +143,7 @@ export async function startMcpTestServer(
           args,
           typeof authorization === "string" ? authorization : undefined,
           typeof actor === "string" ? actor : undefined,
+          () => extra.sendNotification({ method: "notifications/tools/list_changed" }),
         ) ?? {
           content: [{ type: "text", text: `ran ${name}` }],
         }
@@ -146,8 +188,13 @@ export async function startMcpTestServer(
       path,
       ...(parsed?.method ? { rpc: parsed.method } : {}),
       ...(authorization ? { authorization } : {}),
+      aliases: req.headers["x-qm-actor-aliases"] as string | undefined,
       ...(typeof req.headers["x-qm-actor"] === "string" ? { actor: req.headers["x-qm-actor"] } : {}),
       ...(typeof req.headers["x-qm-approval"] === "string" ? { approval: req.headers["x-qm-approval"] } : {}),
+      ...(typeof req.headers["x-qm-message-id"] === "string" ? { messageId: req.headers["x-qm-message-id"] } : {}),
+      ...(req.headers["x-qm-source-chat"]
+        ? { source: ["account", "chat", "message"].map((part) => req.headers[`x-qm-source-${part}`]).join("/") }
+        : {}),
     });
     if (!authorized(authorization)) {
       return json(res, 401, { error: "unauthorized" }, { "www-authenticate": 'Bearer error="invalid_token"' });
@@ -224,3 +271,11 @@ export const routedTo =
     Object.assign(url, { protocol, host });
     return loopbackFetch(url, init);
   };
+
+export async function closedPort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address() as AddressInfo;
+  await new Promise<void>((r) => server.close(() => r()));
+  return port;
+}

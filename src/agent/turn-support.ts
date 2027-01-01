@@ -1,6 +1,7 @@
+import type { MessageSource } from "../../plugins/chassis/src/client-surface.ts";
 import { steerWithheldItem } from "../core/turn-error.ts";
 import type { ResumableToolCall } from "../core/turn-resume.ts";
-import type { ReplayImageRef } from "./replay.ts";
+import { toolReplayText, type ReplayImageRef } from "./replay.ts";
 import type { ToolContextRef } from "./agent-tools.ts";
 import type { AgentTurnInput, ApprovedToolCall } from "./agent.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
@@ -8,6 +9,10 @@ import { INTERRUPTED_TOOL_RESULT } from "./context-compaction.ts";
 import type { Item, NewItem } from "../sessions/items.ts";
 import { DuplicateCallError } from "../sessions/session-store.ts";
 import type { StepFields } from "./step-recorder.ts";
+import type { SelfApiCall } from "../tools/self-api.ts";
+import { API_ACTION_TOOL } from "../api/contract.ts";
+
+type SelfApiMethod = Parameters<SelfApiCall>[0];
 
 export type BridgedTool = {
   name: string;
@@ -24,12 +29,15 @@ export type BridgedTool = {
 
 export interface SteerIntake {
   text: string;
+  display?: string;
   prompt?: string;
   ts?: string;
   attachments?: AgentTurnInput["attachments"];
   images?: AgentTurnInput["images"];
   author?: string;
+  speakerId?: string;
   authorName?: string;
+  source?: MessageSource;
   withheld?: boolean;
   acknowledge?: () => Promise<void>;
 }
@@ -45,7 +53,7 @@ export function imageRefs(images: AgentTurnInput["images"]): { images?: ReplayIm
 }
 
 export async function recordSteerIntake(turn: AgentTurnInput, steer: SteerIntake): Promise<void> {
-  if (steer.withheld) await turn.emit(steerWithheldItem(steer.authorName ?? steer.author ?? ""));
+  if (steer.withheld) await turn.emit(steerWithheldItem(steer.authorName ?? steer.author ?? "", steer.source));
   else
     await turn.emit({
       kind: "SteeringMessage",
@@ -53,6 +61,9 @@ export async function recordSteerIntake(turn: AgentTurnInput, steer: SteerIntake
       author: steer.author ?? null,
       body: {
         ...(steer.authorName ? { name: steer.authorName } : {}),
+        ...(steer.display?.trim() ? { display: steer.display } : {}),
+        ...(steer.speakerId ? { speakerId: steer.speakerId } : {}),
+        ...(steer.source ? { source: steer.source } : {}),
         ...(steer.prompt !== undefined && steer.prompt !== steer.text ? { prompt: steer.prompt } : {}),
         ...(steer.ts ? { ts: steer.ts } : {}),
         ...(steer.attachments?.length ? { attachments: steer.attachments } : {}),
@@ -69,14 +80,21 @@ export async function recordStoppedTurn(
   partial: string,
   reason: string = STOPPED_FALLBACK_REASON,
   replay: StepFields | null = null,
+  stoppedByUser = false,
 ): Promise<Item | null> {
-  if (turn.shutdown?.aborted) return null;
+  if (turn.shutdown?.aborted && !stoppedByUser) return null;
+  const cancelSignal = turn.runCancel !== undefined ? turn.runCancel : turn.cancel;
+  const cancelled = cancelSignal?.aborted === true && !stoppedByUser;
   const answer = partial.trim()
     ? await turn.emit({
         kind: "AgentMessage",
         text: partial,
         step: replay?.step ?? null,
-        body: { stopped: true, ...(turn.cancel?.aborted ? { cancelled: true } : {}), ...replay?.body },
+        body: {
+          stopped: true,
+          ...(cancelled ? { cancelled: true } : {}),
+          ...replay?.body,
+        },
       })
     : null;
   const note = await turn.emit({ kind: "Stop", body: { reason } });
@@ -186,10 +204,11 @@ async function runToolCallOnce(
         console.error(`[agent] approved call: ${call.tool} call ${call.callId} was already recorded; not run again`);
         return { items, text: ALREADY_RAN, content: [{ type: "text", text: ALREADY_RAN }], isError: true };
       }
-      content = (await route.tool.execute(call.callId, route.args)).content ?? [];
+      const returned = await route.tool.execute(call.callId, route.args);
+      content = returned.content ?? [];
       text = content.flatMap((block) => (typeof block.text === "string" ? [block.text] : [])).join("\n");
       isError = false;
-      if (!result) await recordResult(isError, text);
+      if (!result) await recordResult(isError, toolReplayText(returned) ?? text);
     }
   } catch (error) {
     isError = result ? result.isError === true : true;
@@ -234,12 +253,31 @@ export async function resumeInterruptedToolCall(
   };
 }
 
+function approvedApiTool(call: ApprovedToolCall, ref: ToolContextRef): BridgedTool {
+  return {
+    name: API_ACTION_TOOL,
+    description: "",
+    parameters: {},
+    async execute() {
+      const selfApi = ref.current?.selfApi;
+      if (!selfApi) throw new Error("the approved request can't be sent from this turn");
+      const { method, path, body } = call.input as { method: SelfApiMethod; path: string; body?: unknown };
+      const response = await selfApi(method, path, body, ref.abortSignal, call.requestId);
+      const text = `HTTP ${response.status}\n${typeof response.body === "string" ? response.body : JSON.stringify(response.body)}`;
+      const reraised = (response.body as { error?: unknown } | null)?.error === "approval_required";
+      if (response.status >= 400 || reraised) throw new Error(text);
+      return { content: [{ type: "text", text }] };
+    },
+  };
+}
+
 export async function runApprovedToolCall(
   call: ApprovedToolCall,
   ref: ToolContextRef,
   tools: readonly BridgedTool[],
   opts: { cancel?: AbortSignal },
 ): Promise<ApprovedToolCallOutcome> {
+  if (call.tool === API_ACTION_TOOL) tools = [approvedApiTool(call, ref)];
   const { items, text, isError } = await runToolCallOnce(call, ref, tools, {
     ...opts,
     fresh: { approvedRequestId: call.requestId },
@@ -265,5 +303,5 @@ export function approvedCallSteerNote(
 }
 
 export function deniedCallSteerNote(outcome: { summary: string; approver: string }): string {
-  return `[system] ${outcome.approver} denied the pending call ${outcome.summary}, so it did not run. Do not retry it unless they ask again.`;
+  return `[system] ${outcome.approver} declined the pending call ${outcome.summary}, so it did not run. Do not retry it unless they ask again.`;
 }

@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Items</title>
+    <link rel="stylesheet" href="kit/app.css" />
+    <script src="kit/lucide.js" defer></script>
+  </head>
+  <body class="min-h-screen text-sm">
+    <header class="sticky top-0 z-40 flex h-14 items-center gap-4 border-b bg-background/95 px-4 backdrop-blur">
+      <div class="font-semibold">My app</div>
+    </header>
+
+    <main class="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-8">
+      <div class="flex flex-wrap items-end justify-between gap-4">
+        <div class="flex flex-col gap-1">
+          <h1 class="text-2xl font-semibold tracking-tight">Items</h1>
+          <p class="text-muted-foreground" id="count"></p>
+        </div>
+        <button
+          id="add-btn"
+          hidden
+          class="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-all disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 bg-primary text-primary-foreground shadow-xs hover:bg-primary/90 h-9 px-4 py-2"
+        >
+          <i data-lucide="plus"></i>New item
+        </button>
+      </div>
+
+      <div
+        id="empty"
+        hidden
+        class="flex flex-col items-center gap-3 rounded-xl border bg-card px-6 py-12 text-center shadow-sm"
+      >
+        <div class="flex size-10 items-center justify-center rounded-lg bg-muted [&_svg]:size-5">
+          <i data-lucide="inbox"></i>
+        </div>
+        <div class="flex flex-col gap-1">
+          <div class="font-semibold">No items yet</div>
+          <p class="text-muted-foreground">Add the first one to get started.</p>
+        </div>
+        <button
+          data-open-add
+          class="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-all disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 bg-primary text-primary-foreground shadow-xs hover:bg-primary/90 h-9 px-4 py-2"
+        >
+          New item
+        </button>
+      </div>
+
+      <div id="list" hidden class="rounded-xl border bg-card shadow-sm">
+        <table class="w-full caption-bottom text-sm">
+          <thead class="[&_tr]:border-b">
+            <tr>
+              <th class="h-10 px-4 text-left align-middle font-medium whitespace-nowrap text-muted-foreground">Name</th>
+              <th class="h-10 px-4 text-right align-middle font-medium whitespace-nowrap text-muted-foreground">
+                Added
+              </th>
+            </tr>
+          </thead>
+          <tbody id="rows" class="[&_tr:last-child]:border-0"></tbody>
+        </table>
+      </div>
+    </main>
+
+    <dialog id="add" class="m-auto w-full max-w-lg rounded-lg border bg-background p-6 shadow-lg backdrop:bg-black/50">
+      <form id="add-form" class="flex flex-col gap-4">
+        <div class="flex flex-col gap-2">
+          <h2 class="text-lg font-semibold leading-none">New item</h2>
+          <p class="text-sm text-muted-foreground">Give it a short name.</p>
+        </div>
+        <div class="flex flex-col gap-2">
+          <label for="name" class="text-sm font-medium leading-none">Name</label>
+          <input
+            id="name"
+            name="name"
+            required
+            autofocus
+            class="flex h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 md:text-sm"
+          />
+        </div>
+        <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+          <button
+            type="button"
+            data-close
+            class="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-all disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 border bg-background shadow-xs hover:bg-accent hover:text-accent-foreground h-9 px-4 py-2"
+          >
+            Cancel
+          </button>
+          <button
+            class="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-all disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 bg-primary text-primary-foreground shadow-xs hover:bg-primary/90 h-9 px-4 py-2"
+          >
+            Add
+          </button>
+        </div>
+      </form>
+    </dialog>
+
+    <script>
+      const rows = document.getElementById("rows");
+      const dialog = document.getElementById("add");
+
+      async function load() {
+        const items = await (await fetch("api/items")).json();
+        document.getElementById("empty").hidden = items.length > 0;
+        document.getElementById("list").hidden = items.length === 0;
+        document.getElementById("add-btn").hidden = items.length === 0;
+        document.getElementById("count").textContent = items.length ? `${items.length} total` : "";
+        rows.replaceChildren(
+          ...items.map((item) => {
+            const tr = document.createElement("tr");
+            tr.className = "border-b transition-colors hover:bg-muted/50";
+            const name = tr.insertCell();
+            name.className = "p-4 align-middle";
+            name.textContent = item.name;
+            const added = tr.insertCell();
+            added.className = "p-4 text-right align-middle tabular-nums text-muted-foreground";
+            added.textContent = new Date(item.created_at + "Z").toLocaleDateString();
+            return tr;
+          }),
+        );
+        lucide.createIcons();
+      }
+
+      for (const button of document.querySelectorAll("#add-btn, [data-open-add]")) {
+        button.addEventListener("click", () => dialog.showModal());
+      }
+      dialog.querySelector("[data-close]").addEventListener("click", () => dialog.close());
+
+      document.getElementById("add-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const form = e.currentTarget;
+        await fetch("api/items", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(Object.fromEntries(new FormData(form))),
+        });
+        form.reset();
+        dialog.close();
+        load();
+      });
+
+      document.addEventListener("DOMContentLoaded", load);
+    </script>
+  </body>
+</html>

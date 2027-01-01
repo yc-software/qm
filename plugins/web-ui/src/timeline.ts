@@ -1,4 +1,5 @@
 import { postCallText, postResultOk } from "./surface-post.ts";
+import { headSlice } from "../../chassis/src/text.ts";
 import type { PendingApproval, WorkBlock } from "./core-bridge.ts";
 import {
   activityItems,
@@ -52,19 +53,24 @@ export interface ToolRowModel {
   approval?: Item;
   attempts?: number;
   pending?: PendingApproval;
+  waiting?: number;
 }
 
 export type TimelineItem =
   | { kind: "steer"; item: Item }
   | { kind: "thinking"; seq: number; step: string | null; text: string }
   | { kind: "text"; item: Item }
-  | { kind: "tool"; row: ToolRowModel }
-  | { kind: "approval"; approval: PendingApproval };
+  | { kind: "tool"; row: ToolRowModel };
 
-export function workTimelineSegments(items: TimelineItem[]): TimelineItem[][] {
+export function breaksWork(item: TimelineItem | undefined, inline: ReadonlySet<number>): boolean {
+  if (item?.kind === "steer") return true;
+  return item?.kind === "text" && !inline.has(item.item.seq) && !retractedReason(item.item);
+}
+
+export function workTimelineSegments(items: TimelineItem[], inline: ReadonlySet<number> = new Set()): TimelineItem[][] {
   const segments: TimelineItem[][] = [[]];
   for (const item of items) {
-    if (item.kind === "steer" || item.kind === "text") segments.push([item], []);
+    if (breaksWork(item, inline)) segments.push([item], []);
     else segments.at(-1)!.push(item);
   }
   return segments;
@@ -263,8 +269,22 @@ function buildTimelineUncached(work: WorkBlock): TimelineItem[] {
     const queue = pendingByCmd.get(cmd);
     if (queue?.length) item.row.pending = queue.shift();
   }
-  for (const queue of pendingByCmd.values()) for (const a of queue) collapsed.push({ kind: "approval", approval: a });
-  return collapsed;
+  const out: TimelineItem[] = [];
+  for (const item of collapsed) {
+    const prev = out[out.length - 1];
+    if (
+      item.kind === "tool" &&
+      toolBody(item.row.result).blocked === "needs_approval" &&
+      prev?.kind === "tool" &&
+      toolBody(prev.row.result).blocked === "needs_approval"
+    ) {
+      prev.row.waiting = (prev.row.waiting ?? 1) + 1;
+      prev.row.pending ??= item.row.pending;
+      continue;
+    }
+    out.push(item);
+  }
+  return out;
 }
 
 function liveReasoning(work: WorkBlock): NonNullable<WorkBlock["reasoning"]> {
@@ -312,7 +332,7 @@ export function sessionToolView(
     return { action, detail: `${result.children} subagent${result.children === 1 ? "" : "s"}` };
   }
   if (action === "open" && !session?.title && !result.title && !call.name && call.task) {
-    chipTitle = call.task.split("\n")[0].slice(0, 48);
+    chipTitle = headSlice(call.task.split("\n")[0], 48);
   }
   if (action === "write" || action === "send_message" || action === "followup_task") {
     const verbs: Record<string, string> = {
@@ -377,18 +397,26 @@ export function streamingTextTail(text: string, activity: readonly RunActivityEn
   return tail;
 }
 
+const retractedMemo = new WeakMap<WorkBlock["activity"], Array<{ item: Item; reason: string; text: string }>>();
+
 export function retractedReplies(work: WorkBlock): Array<{ item: Item; reason: string; text: string }> {
-  return activityItems(work.activity).flatMap((item) => {
+  let drafts = retractedMemo.get(work.activity);
+  if (drafts) return drafts;
+  drafts = activityItems(work.activity).flatMap((item) => {
     const reason = retractedReason(item);
     const text = item.text ?? "";
     return reason && text.trim() ? [{ item, reason, text }] : [];
   });
+  retractedMemo.set(work.activity, drafts);
+  return drafts;
 }
 
-export function messageWorkTimeline(work: WorkBlock, finalText: string): TimelineItem[] {
-  const timeline = buildTimeline(work).filter(
-    (item) => !(finalText.trim() && item.kind === "text" && retractedReason(item.item)),
-  );
+export function messageWorkTimeline(
+  work: WorkBlock,
+  finalText: string,
+  replyDrafts?: ReadonlySet<Item>,
+): TimelineItem[] {
+  const timeline = buildTimeline(work).filter((item) => !(item.kind === "text" && replyDrafts?.has(item.item)));
   const lastText = finalText.trim() ? timeline.findLastIndex((item) => item.kind === "text") : -1;
   return timeline.filter((item, index) => {
     if (item.kind === "thinking") return Boolean(item.text.trim());

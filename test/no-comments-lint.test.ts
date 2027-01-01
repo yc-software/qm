@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ESLint } from "eslint";
 
-const eslint = new ESLint();
+const eslint = new ESLint({ overrideConfigFile: "eslint.config.mjs" });
 
 async function rules(text: string, filePath: string) {
   const [result] = await eslint.lintText(text, { filePath });
@@ -10,7 +10,7 @@ async function rules(text: string, filePath: string) {
 }
 
 test("lint fails on every comment and cannot be switched off inline", async () => {
-  for (const filePath of ["scripts/sample.ts", "docs/qa/sample.mjs"]) {
+  for (const filePath of ["scripts/sample.ts", "scripts/sample.mjs"]) {
     assert.deepEqual(await rules("#!/usr/bin/env node\nexport const a = 1;\n", filePath), []);
     assert.deepEqual(await rules("export const a = 1; // why\n", filePath), ["qm/no-comments"]);
     assert.deepEqual(await rules("/** doc */\nexport const a = 1;\n", filePath), ["qm/no-comments"]);

@@ -71,3 +71,20 @@ test("save-login uploads a private login home and re-saving keeps the entry and 
   assert.equal(Buffer.from(token.contentBase64, "base64").toString(), "second");
   assert.equal(token.mode, 0o600);
 });
+
+test("save-login keeps the sign-in directory for a retry unless the keychain rejects the login", async (t) => {
+  let status = 403;
+  const server = createServer((_req, res) => res.writeHead(status).end(JSON.stringify({ error: "forbidden" })));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const home = await mkdtemp(join(tmpdir(), "login-home-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await writeFile(join(home, "token"), "synthetic");
+  const { port } = server.address() as { port: number };
+  const env = { ...process.env, AGENT_API_URL: `http://127.0.0.1:${port}`, AGENT_API_TOKEN: "synthetic-token" };
+  await assert.rejects(run("node", [script, "aws", home], { env }), /run this again to retry/);
+  await access(home);
+  status = 400;
+  await assert.rejects(run("node", [script, "aws", home], { env }), /keychain rejected the login/);
+  await assert.rejects(access(home));
+});

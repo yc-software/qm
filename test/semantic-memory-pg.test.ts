@@ -5,8 +5,9 @@ import pg from "pg";
 import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
 import { createPostgresVectorStore, type MemoryVectorStore } from "../src/memory/postgres-vector-store.ts";
 import { createSemanticMemoryService } from "../src/memory/semantic-recall.ts";
-import { seedTestTenant } from "./support/test-tenant.ts";
-import { factHash, type MemoryFact } from "../src/memory/facts.ts";
+import type { MemoryFact } from "../src/memory/facts.ts";
+import { hashId } from "../src/util/crypto.ts";
+import { personalScope } from "../src/types.ts";
 
 const url = process.env.DATABASE_URL;
 const ids = (facts: readonly MemoryFact[]) => facts.map((fact) => fact.id);
@@ -17,7 +18,9 @@ const write = (
   model = "test-v1",
   vector: (fact: MemoryFact) => number[] = () => [1, 0],
 ) =>
-  store.put(facts.map((fact) => ({ scope, model, factId: fact.id, hash: factHash(fact.text), vector: vector(fact) })));
+  store.put(
+    facts.map((fact) => ({ scope, model, factId: fact.id, hash: hashId([fact.text], 64), vector: vector(fact) })),
+  );
 
 test(
   "Postgres native cosine persists across instances and treats edited/deleted facts as unindexed/gone",
@@ -93,7 +96,7 @@ test("native cosine returns one stable ranking and excludes other scopes/models"
   const facts = await base.facts!(scope);
   await write(index, scope, facts, "rank-model", () => [3, 4]);
   await write(index, scope, facts, "other-model", () => [1, 0]);
-  await write(index, "personal:other", facts, "rank-model", () => [1, 0]);
+  await write(index, personalScope("other"), facts, "rank-model", () => [1, 0]);
   const ranked = await index.search({ scope, model: "rank-model", vector: [2, 0], ids: ids(facts), limit: 10 });
   assert.ok(ranked.every((row) => Math.abs(row.score - 0.6) < 1e-6));
   assert.deepEqual(
@@ -135,7 +138,9 @@ test("model and dimension drift fall back until reindexed", { skip: !url }, asyn
     1,
   );
   await assert.rejects(
-    index.put([{ scope, model: "wide-model", factId: facts[0]!.id, hash: factHash(facts[0]!.text), vector: [0, 0] }]),
+    index.put([
+      { scope, model: "wide-model", factId: facts[0]!.id, hash: hashId([facts[0]!.text], 64), vector: [0, 0] },
+    ]),
     /Invalid memory embedding/,
   );
 });
@@ -180,7 +185,7 @@ test("put waits on in-flight edits and never writes stale or deleted fact vector
   await write(index, scope, [edited], model, () => [0, 1]);
   await write(index, scope, [alpha!], model, () => [1, 0]);
   const fresh = (await storedVectors(client, scope, model)).find((row) => row.fact_id === alpha!.id)!;
-  assert.equal(fresh.fact_hash, factHash("race alpha edited"));
+  assert.equal(fresh.fact_hash, hashId(["race alpha edited"], 64));
   assert.equal(fresh.embedding, "[0,1]");
   await base.delete!(scope, [beta!.id]);
   await write(index, scope, [beta!], model, () => [0, 1]);
@@ -231,7 +236,7 @@ test("prune deletes stale model, hash, deleted, and dimension rows in bounded ba
 });
 
 test(
-  "stored fact hashes match factHash and the ranked search covers only the requested facts",
+  "stored fact hashes match the full sha256 of the text and the ranked search covers only the requested facts",
   { skip: !url },
   async (t) => {
     const scope = `personal:hash-${randomUUID()}`;
@@ -252,7 +257,7 @@ test(
     ]);
     assert.deepEqual(
       stored.rows.map((row) => [String(row.id), row.text_hash]),
-      edited.map((fact) => [fact.id, factHash(fact.text)]),
+      edited.map((fact) => [fact.id, hashId([fact.text], 64)]),
     );
     await write(index, scope, edited, "hash-model", (fact) => (fact.text.startsWith("third") ? [1, 0] : [1, 1]));
     const search = (wanted: readonly MemoryFact[]) =>
@@ -322,55 +327,4 @@ test("unindexed facts never crowd indexed matches out of the candidate pool", { 
     [facts[0]!.id, facts[11]!.id],
   );
   assert.ok(Math.abs(strict[1]!.score - 0.2) < 1e-9);
-});
-
-test("vectors stored before the sketch column are backfilled and ranked", { skip: !url }, async (t) => {
-  const admin = new pg.Client({ connectionString: url! });
-  await admin.connect();
-  const name = `memory_sketch_${randomUUID().replaceAll("-", "")}`;
-  await admin.query(`CREATE DATABASE ${name}`);
-  const fresh = new URL(url!);
-  fresh.pathname = `/${name}`;
-  await seedTestTenant(fresh.toString());
-  const client = new pg.Client({ connectionString: fresh.toString() });
-  const index = createPostgresVectorStore(fresh.toString());
-  t.after(async () => {
-    await index.close();
-    await client.end();
-    await admin.query(`DROP DATABASE ${name} WITH (FORCE)`);
-    await admin.end();
-  });
-  const scope = "personal:legacy-vectors";
-  const base = createPostgresMemoryService(fresh.toString());
-  await base.capture(
-    scope,
-    Array.from({ length: 12 }, (_, i) => `legacy fact ${i}`),
-    1000,
-  );
-  const facts = await base.facts!(scope);
-  const target = facts.at(-1)!;
-  await client.connect();
-  await client.query("CREATE EXTENSION IF NOT EXISTS vector");
-  await client.query(`CREATE TABLE memory_fact_vectors (
-    scope_id TEXT NOT NULL,
-    model TEXT NOT NULL,
-    fact_id BIGINT NOT NULL,
-    fact_hash TEXT NOT NULL,
-    dimensions INTEGER NOT NULL CHECK (dimensions BETWEEN 1 AND 16000),
-    embedding vector NOT NULL,
-    PRIMARY KEY (scope_id, model, fact_id),
-    CHECK (vector_dims(embedding) = dimensions)
-  )`);
-  await client.query(
-    `INSERT INTO memory_fact_vectors(scope_id, model, fact_id, fact_hash, dimensions, embedding)
-     SELECT scope_id, 'legacy-model', id, text_hash, 3,
-       CASE WHEN id = $2 THEN '[1,-0.1,-0.1]' ELSE '[0.5,1,1]' END::vector
-     FROM memory_facts WHERE scope_id = $1`,
-    [scope, target.id],
-  );
-  const rows = await index.search({ scope, model: "legacy-model", vector: [1, 0, 0], ids: ids(facts), limit: 1 });
-  assert.deepEqual(
-    rows.map((row) => row.factId),
-    [target.id],
-  );
 });

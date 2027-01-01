@@ -4,10 +4,12 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createServer } from "../src/api/server.ts";
 import type { App } from "../src/api/app.ts";
+import { selfReadAudience } from "../src/auth/self-read-audience.ts";
 import { CAPABILITY_TTL_MS, CONTROL_PLANE_AUD, mintCapabilityToken } from "../src/auth/capability-token.ts";
 import { scopeId } from "../src/types.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { testCore } from "./support/build-app.ts";
 
 const SECRET = "deploy-logs-route-secret".repeat(2);
 
@@ -21,6 +23,8 @@ describe("deployment logs route", () => {
       {
         actorId,
         scopeId: scopeId("personal", actorId),
+        audienceScopeId: scopeId("personal", actorId),
+        internalAudience: true,
         aud: CONTROL_PLANE_AUD,
         exp: Date.now() + CAPABILITY_TTL_MS,
       },
@@ -34,6 +38,10 @@ describe("deployment logs route", () => {
 
   before(async () => {
     const app = {
+      roomAudience: async (cap: Parameters<App["roomAudience"]>[0]) => ({
+        internalRoom: selfReadAudience(cap, cap.actorId).inOwnPrivate,
+        members: [],
+      }),
       authorizesCapabilityScope: async () => true,
       appLogsFor: async (id: string, viewer: string, opts: { tailLines: number }) => {
         lastTail = opts.tailLines;
@@ -43,7 +51,11 @@ describe("deployment logs route", () => {
         return { status: "ok" as const, logs: "line1\nline2\n" };
       },
     } as unknown as App;
-    server = createServer(app, { replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()), signingSecret: SECRET });
+    server = createServer(app, {
+      ...testCore(),
+      replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
+      signingSecret: SECRET,
+    });
     await new Promise<void>((resolve) => server.listen(0, resolve));
     base = `http://localhost:${(server.address() as AddressInfo).port}`;
   });

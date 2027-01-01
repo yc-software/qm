@@ -17,7 +17,8 @@ import { isUserItem, storedItem } from "../src/sessions/items.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { createAppFiles } from "../src/tools/app-files.ts";
 import { createToolContext } from "../src/tools/primitives.ts";
-import { createDeployStore, deployCurrentGitRef } from "../src/deploy/deploy-store.ts";
+import { createDeployStore } from "../src/deploy/deploy-store.ts";
+import { deployCurrentGitRef } from "../src/deploy/deploy-git-store.ts";
 import { createDeployService } from "../src/deploy/deploy-service.ts";
 import type { DeployEndpoint, DeployProvider } from "../src/deploy/deploy-provider.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
@@ -48,7 +49,7 @@ function harness(opts: { liveEdits?: boolean } = {}) {
     apply: async () => {
       throw new Error("git-backed versions are reconciled");
     },
-    reconcile: async (_d, version) => {
+    applyBundle: async (_d, version) => {
       placed.push(version.commit);
       return ENDPOINT;
     },
@@ -88,7 +89,12 @@ function harness(opts: { liveEdits?: boolean } = {}) {
       throw new Error(`app_files reached for the computer: sandbox.${String(property)}`);
     },
   });
-  const chat = (editingApp: string | undefined, by = OWNER, inlineTokens = 4096) => {
+  const chat = (
+    editingApp: string | undefined,
+    by = OWNER,
+    inlineTokens = 4096,
+    autoPilot?: Parameters<typeof createToolContext>[0]["autoPilot"],
+  ) => {
     const results: Array<Record<string, unknown>> = [];
     const current = createToolContext({
       tenant: testTenant,
@@ -103,6 +109,7 @@ function harness(opts: { liveEdits?: boolean } = {}) {
       grantedHandles: [],
       deploy,
       ...(editingApp ? { editingApp } : {}),
+      ...(autoPilot ? { autoPilot } : {}),
       acl: {} as never,
       createdBy: by,
       toolOutput: { inlineTokens: async () => inlineTokens, save: async () => "blob", read: async () => null },
@@ -237,7 +244,7 @@ test("write creates a file and delete removes one, each as a save, and unchanged
   ]);
   assert.equal(await chat.call({ action: "list" }), `about.html (12 bytes)\nindex.html (${INDEX.length} bytes)`);
   assert.match(await chat.call({ action: "delete", path: "styles.css" }), /no such file: styles\.css/);
-  assert.match(await chat.call({ action: "write", path: "../outside.txt", data: "x" }), /invalid deploy path/);
+  assert.match(await chat.call({ action: "write", path: "../outside.txt", data: "x" }), /invalid app path/);
   assert.equal(h.writes.length, 2);
 });
 
@@ -496,4 +503,11 @@ test("app source budgets file headings, fences and skipped paths along with cont
   const delta = await appSourceShown(files, [prior]);
   assert.ok(delta.text.length <= 80_000, String(delta.text.length));
   assert.ok(delta.text.includes("Deleted:") && delta.text.includes("Changed but not shown"));
+});
+
+test("an app chat with auto-pilot on keeps the review tool its publish gate needs", () => {
+  const store = { get: async () => null, put: async () => undefined, update: async () => null };
+  const none = async () => undefined;
+  const offered = harness().chat("notes", OWNER, 4096, { store, ask: none, credentialHost: none }).offered;
+  assert.ok(offered.includes("apps") && offered.includes("auto_pilot"));
 });

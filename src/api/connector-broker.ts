@@ -1,8 +1,10 @@
 import type { CapabilityClaims } from "../auth/capability-token.ts";
-import type { PublishedApp } from "../deploy/deploy-store.ts";
+import { lentConnectors, type PublishedApp } from "../deploy/deploy-store.ts";
 import { tokenFor, type ConnectorTokenSource } from "../loops/sources/adapter.ts";
-import { errMessage } from "../util/errors.ts";
+import { KeychainError, standingConnectorGrant, type Keychain } from "../credentials/keychain.ts";
+import { PrivateNetworkAddressError } from "../util/network.ts";
 import {
+  brokerAuditError,
   brokerPathAllowed,
   callerHeaders,
   relayedResult,
@@ -16,13 +18,16 @@ import {
 
 interface ConnectorBrokerRequest extends Omit<BrokerRequest, "credential"> {
   connector?: unknown;
+  grantId?: unknown;
 }
 
 export async function brokerConnectorCall(opts: {
   claims: CapabilityClaims;
   body: ConnectorBrokerRequest;
-  loadApp: (id: string) => Promise<Pick<PublishedApp, "id" | "createdBy" | "connectors" | "public"> | null>;
-  tokens: ConnectorTokenSource;
+  loadApp: (
+    id: string,
+  ) => Promise<Pick<PublishedApp, "id" | "createdBy" | "ownerScopeId" | "connectors" | "public"> | null>;
+  tokens: ConnectorTokenSource & Pick<Keychain, "grantsForScope" | "prepareMaterialize">;
   fetchImpl: BrokerFetch;
   audit?: BrokerAudit;
 }): Promise<BrokerResult> {
@@ -55,16 +60,42 @@ export async function brokerConnectorCall(opts: {
   const publishedApp = claims.deployment ? await opts.loadApp(claims.deployment) : null;
   if (!publishedApp || publishedApp.id !== claims.deployment)
     return deny(403, "not_entitled", "only a published app can borrow its publisher's connectors");
-  if (!publishedApp.connectors?.includes(host) || publishedApp.public)
-    return deny(403, "connector_not_lent", "the publisher has not lent this connector to the app");
+  if (body.grantId !== undefined && typeof body.grantId !== "string")
+    return { status: 400, json: { error: "bad_request", message: "grantId must be a string" } };
+  const lent = body.grantId === undefined && lentConnectors(publishedApp).includes(host);
+  const granted =
+    lent || publishedApp.public
+      ? undefined
+      : await standingConnectorGrant(opts.tokens, publishedApp.ownerScopeId, host, body.grantId);
+  if (!lent && !granted)
+    return deny(
+      403,
+      "connector_not_lent",
+      "neither the publisher nor a standing grant to the app's home lends this connector",
+    );
   if (!parsed) return deny(400, "bad_url", "url is not a valid absolute URL");
   if (parsed.protocol !== "https:" || parsed.port || parsed.username || parsed.password)
     return deny(403, "scheme_not_allowed", "only plain https targets are allowed");
   if (parsed.hostname.toLowerCase() !== host)
     return deny(403, "host_not_allowed", "url host is not the connector's host");
   if (!brokerPathAllowed(parsed.pathname)) return deny(403, "path_not_allowed", "url path is not allowed");
-  const token = await tokenFor(opts.tokens, host, publishedApp.createdBy);
-  if (!token) return deny(409, "connector_unavailable", "the publisher's connection is missing or needs reconnecting");
+  let token: string | null | undefined;
+  try {
+    if (!granted) token = await tokenFor(opts.tokens, host, publishedApp.createdBy);
+    else {
+      const prepared = await opts.tokens.prepareMaterialize(
+        granted.grant.id,
+        publishedApp.ownerScopeId,
+        publishedApp.createdBy,
+      );
+      await prepared.commit();
+      token = prepared.materialized.kind === "env" ? prepared.materialized.env[0]?.value : undefined;
+    }
+  } catch (err) {
+    if (!(err instanceof KeychainError)) throw err;
+    return deny(409, "connector_unavailable", err.message);
+  }
+  if (!token) return deny(409, "connector_unavailable", "the lent connection is missing or needs reconnecting");
 
   let resp: BrokerFetchResponse;
   try {
@@ -74,9 +105,10 @@ export async function brokerConnectorCall(opts: {
       ...(typeof body.body === "string" ? { body: body.body } : {}),
     });
   } catch (err) {
-    record("connector.broker.error", "error", errMessage(err));
+    if (err instanceof PrivateNetworkAddressError) return deny(403, "host_not_allowed", err.message);
+    record("connector.broker.error", "error", brokerAuditError(err, token));
     return UPSTREAM_UNREACHABLE;
   }
-  record("connector.broker.use", "ok", `upstream:${resp.status}`);
+  record("connector.broker.use", "ok", `upstream:${resp.status}${granted ? ` grant:${granted.grant.id}` : ""}`);
   return relayedResult(resp);
 }

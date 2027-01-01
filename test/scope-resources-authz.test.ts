@@ -335,7 +335,8 @@ test("webhook secrets are redacted by the route, not the app layer", async () =>
 test("team members belong to their team scope", async () => {
   const deps = makeDeps();
   const teams = {
-    isMember: async (_tenant: unknown, principalId: string, teamId: string) => principalId === U1 && teamId === "labs",
+    memberTeams: async (_tenant: unknown, principalId: string, ids: readonly string[]) =>
+      new Set(ids.filter((id) => principalId === U1 && id === "labs")),
   };
   const app = createApp({ ...deps, teams } as unknown as AppDeps);
 

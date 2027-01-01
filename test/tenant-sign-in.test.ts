@@ -12,14 +12,17 @@ import { createInsecureTestServer } from "../src/api/server.ts";
 import { mintPortalIdentity } from "../src/auth/portal-identity.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 import { createPostgresUserStore } from "../src/identity/user-store.ts";
+import type { AclStore } from "../src/acl/acl-store.ts";
 import type { DirectoryStore } from "../src/directory/directory-store.ts";
 import type { IdentityService } from "../src/identity/identity-service.ts";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { boundTenant, withoutTenant, withTenant } from "../src/tenants/context.ts";
 import { bindBootTenant } from "../src/tenants/boot.ts";
-import { buildApp } from "./support/build-app.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
-import { testMigratedDatabaseUrl } from "./support/test-database.ts";
+import { testAdvisoryLock, testMigratedDatabaseUrl } from "./support/test-database.ts";
+import { installPrincipalLinks } from "../src/directory/person.ts";
+import { createPrincipalLinkService } from "../src/identity/principal-links.ts";
 import { appUrl, ownerUrl } from "./support/test-tenant.ts";
 
 const IDENTITY_SECRET = "tenant-sign-in-identity-secret".repeat(2);
@@ -105,6 +108,8 @@ function start(
     testConfig({ databaseUrl, dataDir: mkdtempSync(join(tmpdir(), "tenant-sign-in-")), orgId: "acme" }),
   );
   const server = createInsecureTestServer(built.app, {
+    ...testCore(built),
+    acl: { find: async () => [] } as unknown as AclStore,
     portalIdentitySecret: IDENTITY_SECRET,
     identity,
     users,
@@ -114,8 +119,6 @@ function start(
     directory: {
       tenantsForEmail: tenants,
       tenantsForPrincipal: (principal: string) => directory.tenantsForPrincipal!(principal),
-      tenantForAppHandle: (handle: string) => directory.tenantForAppHandle!(handle),
-      trustedClientFor: (tenant: string) => directory.trustedClientFor!(tenant),
     } as unknown as DirectoryStore,
   });
   server.listen(0);
@@ -152,7 +155,10 @@ test("a company admin or user is found by email or sign-in principal, directly o
     await signIn(beta, "oidc:issuer:user", "user@copied.test");
     await signIn(alpha, "oidc:issuer:leaver", "leaver@copied.test");
     await withTenant(alpha, () => users.markOffboarded("leaver@copied.test", "linked@copied.test"));
+    await withTenant(alpha, () => users.ensure(["grantee@copied.test"]));
     try {
+      assert.deepEqual(await directory.tenantsForEmail!("grantee@copied.test"), []);
+      assert.deepEqual(await directory.tenantsForPrincipal!("grantee@copied.test"), []);
       assert.deepEqual(await directory.tenantsForEmail!("founder@copied.test"), [{ id: alpha, brandName: "Alpha" }]);
       assert.deepEqual(await directory.tenantsForEmail!("User@Copied.test"), [{ id: beta }]);
       assert.deepEqual(await directory.tenantsForEmail!("leaver@copied.test"), []);
@@ -256,7 +262,7 @@ test("a single-company install keeps admitting by the install list", (t) =>
     const allowed = async (email: string) =>
       (await srv.get(`/v1/auth/broker/email-allowed?email=${encodeURIComponent(email)}`)).body.allowed;
     assert.equal(await allowed("outsider@shared.test"), true);
-    assert.equal(await allowed("stranger@elsewhere.test"), false);
+    assert.equal(await allowed("loner@elsewhere.test"), false);
   }));
 
 test("a trusted principal maps to the tenants whose sign-in links name it, through the broker route", (t) =>
@@ -283,6 +289,12 @@ test("on a shared host the directory, not the install allowlist, permits email s
       (await srv.get(`/v1/auth/broker/email-allowed?email=${encodeURIComponent(email)}`)).body.allowed;
     assert.equal(await allowed("carol@elsewhere.test"), true);
     assert.equal(await allowed("dan@elsewhere.test"), true);
+    installPrincipalLinks(createPrincipalLinkService(users, testAdvisoryLock()));
+    t.after(() => installPrincipalLinks(null));
+    const probe = { p: "stranger@elsewhere.test", t: alpha, exp: Date.now() + 60_000 };
+    const underAlpha = { "x-portal-identity": await mintPortalIdentity(probe, IDENTITY_SECRET) };
+    assert.equal((await srv.get(`/v1/auth/broker/email-allowed?email=${probe.p}`, underAlpha)).body.allowed, false);
+    await new Promise((resolve) => setTimeout(resolve, 300));
     assert.equal(await allowed("stranger@elsewhere.test"), false);
     const canonical = "/v1/principals/carol%40elsewhere.test/canonical";
     assert.equal((await srv.get(canonical)).status, 401);
@@ -293,31 +305,39 @@ test("on a shared host the directory, not the install allowlist, permits email s
     assert.equal((await srv.get(canonical, { "x-portal-identity": asBeta })).status, 200);
   }));
 
-test("a workspace handle names exactly one company and its own trusted client, and a company hostname no longer maps", (t) =>
+test("a company hostname no longer maps and only a workspace app host names its company", (t) =>
   withoutTenant(async () => {
     const srv = start(identityAdmitting(undefined, []), async () => []);
     t.after(srv.close);
     const handle = `ws${randomUUID().replace(/-/g, "").slice(0, 12)}`;
-    await owner.q(
-      `UPDATE tenants SET settings = settings || jsonb_build_object('handle', $2::text,
-        'oidcClient', '{"clientId":"beta-client","clientSecret":"beta-client-secret-0123456789abcdef"}'::jsonb) WHERE id = $1`,
-      [beta, handle],
-    );
-    t.after(() => owner.q(`UPDATE tenants SET settings = settings - 'handle' - 'oidcClient' WHERE id = $1`, [beta]));
-    const workspace = async (name: string) =>
-      (await srv.get(`/v1/auth/broker/workspace?handle=${encodeURIComponent(name)}`)).body;
-    assert.deepEqual(await workspace(handle), {
-      tenant: beta,
-      trustedClient: { clientId: "beta-client", clientSecret: "beta-client-secret-0123456789abcdef" },
-    });
-    assert.deepEqual(await workspace(handle.toUpperCase()), await workspace(handle));
-    assert.deepEqual(await workspace("nosuchworkspace"), { tenant: null });
-    assert.equal((await srv.get("/v1/auth/broker/workspace")).status, 400);
+    await owner.q(`UPDATE tenants SET settings = settings || jsonb_build_object('handle', $2::text) WHERE id = $1`, [
+      beta,
+      handle,
+    ]);
+    t.after(() => owner.q(`UPDATE tenants SET settings = settings - 'handle' WHERE id = $1`, [beta]));
     assert.deepEqual((await srv.get("/v1/auth/broker/host-tenant?host=beta.company.test")).body, { tenant: null });
     const appHost = async (host: string) => (await srv.get(`/v1/auth/broker/host-tenant?host=${host}`)).body;
+    await owner.q(`INSERT INTO deployments(tenant_id, id, json) VALUES ($1, 'dash', '{"name":"sales-dash"}')`, [beta]);
+    t.after(() => owner.q(`DELETE FROM deployments WHERE tenant_id = $1 AND id = 'dash'`, [beta]));
     assert.deepEqual(await appHost(`${handle}-sales-dash.apps.shared.test`), { tenant: beta, app: true });
-    for (const miss of [`${handle}.apps.shared.test`, `${handle}-.apps.shared.test`, `x.${handle}-a.apps.shared.test`])
+    for (const miss of [
+      `${handle}.apps.shared.test`,
+      `${handle}-.apps.shared.test`,
+      `${handle}-other.apps.shared.test`,
+      `x.${handle}-sales-dash.apps.shared.test`,
+    ])
       assert.deepEqual(await appHost(miss), { tenant: null }, miss);
+  }));
+
+test("the broker names the workspace a connect or drop link belongs to, and refuses other kinds", (t) =>
+  withoutTenant(async () => {
+    const srv = start(identityAdmitting(undefined, []), async () => []);
+    t.after(srv.close);
+    await owner.q(`INSERT INTO consent_links(tenant_id, id, json) VALUES ($1, 'in-beta', '{}')`, [beta]);
+    const lookup = (kind: string) => srv.get(`/v1/auth/broker/link-tenant?kind=${kind}&id=in-beta`);
+    assert.deepEqual((await lookup("consent_link")).body, { tenant: beta });
+    assert.deepEqual((await lookup("secret_drop")).body, { tenant: null });
+    assert.equal((await lookup("share")).status, 400);
   }));
 
 test("the portal stores a signed-in person's name in their own tenant, and the canonical lookup returns it", (t) =>

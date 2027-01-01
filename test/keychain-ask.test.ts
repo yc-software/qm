@@ -1,3 +1,13 @@
+import {
+  channelPair,
+  groupPair,
+  privateRoom,
+  seedChannels,
+  seedGroups,
+  seedMembers,
+  testChannel,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import { signedRequestHeaders } from "../plugins/chassis/src/source-auth-sign.ts";
 import "./support/auto-fake-sprites.ts";
 
@@ -8,13 +18,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
-import { type BuiltApp } from "../src/wiring.ts";
-import { buildApp } from "./support/build-app.ts";
+import { type Core } from "../src/wiring.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer } from "../src/api/server.ts";
-import { keychainRoutes } from "../src/api/routes/keychain.ts";
 import {
   createKeychain,
-  askResolutionEvents,
+  renderAskResolutions,
+  resolvedAsksSince,
   KeychainError,
   ASK_TTL_MS,
   ASK_PRUNE_AFTER_MS,
@@ -26,13 +36,14 @@ import { createKeychainApprovals, type KeychainApprovals } from "../src/credenti
 import { runTrigger } from "../src/triggers/run-trigger.ts";
 import { createScheduler } from "../src/cron/scheduler.ts";
 import { createCronStore } from "../src/cron/cron-store.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore, type IdempotencyRecord } from "../src/idempotency/idempotency-store.ts";
+import { sharedChatScope } from "../src/sessions/shared-chat.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS, type CapabilityClaims } from "../src/auth/capability-token.ts";
 import { mintSignedPayload } from "../src/auth/signed-token.ts";
-import { scopeId, type TurnRequest, type TurnResult } from "../src/types.ts";
+import { scopeId, type TurnRequest, type TurnResult, type Session, personalScope } from "../src/types.ts";
 import { fakeSprites } from "./support/auto-fake-sprites.ts";
 import { testConfig } from "./support/test-config.ts";
 import { selectDefaultSandbox } from "./support/default-sandbox.ts";
@@ -40,6 +51,7 @@ import { materializeGrant } from "./support/materialize-grant.ts";
 import { liveRunClaims, liveRunStore } from "./support/live-run.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { testAdvisoryLock, testMap, testDatabaseUrl } from "./support/test-database.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { createPostgresCronFireStore } from "../src/cron/fire-store.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { USER_ITEM_KINDS } from "../src/sessions/items.ts";
@@ -77,12 +89,17 @@ test("createAsk: owner derived from the credential, purpose frozen, dedup per (c
   const self = await k.createAsk({
     credentialId: cred.id,
     requesterId: "U_ALICE",
-    requesterScopeId: "personal:U_ALICE",
+    requesterScopeId: personalScope("U_ALICE"),
     purpose: "scheduled check",
   });
   assert.equal(self.ask.status, "pending");
   await assert.rejects(
-    k.createAsk({ credentialId: cred.id, requesterId: "U_BOB", requesterScopeId: "personal:U_BOB", purpose: "x" }),
+    k.createAsk({
+      credentialId: cred.id,
+      requesterId: "U_BOB",
+      requesterScopeId: personalScope("U_BOB"),
+      purpose: "x",
+    }),
     (e: KeychainError) => e.status === 403,
   );
 
@@ -150,7 +167,7 @@ test("a bot task's declined request survives pruning beside a newer person reque
     requesterThreadRef: "ch:C1-t1",
     purpose: "deploy the release",
   };
-  const bot = { ...base, requesterId: "U_RELEASEBOT", botActor: true, triggered: true };
+  const bot = { ...base, requesterId: "U_RELEASEBOT", botActor: true };
   const { ask } = await k.createAsk(bot);
   await k.declineAsk({ askId: ask.id, ownerId: "U_ALICE" });
   await k.createAsk({ ...base, requesterId: "U_BOB" });
@@ -169,9 +186,8 @@ test("personal cron asks deduplicate recurring fires without combining jobs or r
   const base = {
     credentialId: cred.id,
     requesterId: "U_ALICE",
-    requesterScopeId: "personal:U_ALICE" as const,
+    requesterScopeId: personalScope("U_ALICE"),
     purpose: "first task",
-    triggered: true,
   };
   const first = await k.createAsk({ ...base, requesterThreadRef: "cron:first:fire:one" });
   const second = await k.createAsk({ ...base, requesterThreadRef: "cron:second:fire:one", purpose: "second task" });
@@ -185,10 +201,6 @@ test("personal cron asks deduplicate recurring fires without combining jobs or r
     k.createAsk({ ...base, requesterThreadRef: "cron:first:fire:three" }),
     (e: KeychainError) => e.status === 409,
   );
-  const revived = await k.createAsk({ ...base, triggered: false, requesterThreadRef: "cron:first:fire:four" });
-  const waiting = await k.createAsk({ ...base, requesterThreadRef: "cron:first:fire:five" });
-  assert.equal(waiting.ask.id, revived.ask.id);
-  await k.approveAsk({ askId: revived.ask.id, ownerId: "U_ALICE", mode: "once", purpose: "yes" });
   assert.equal((await k.getAsk(second.ask.id))?.status, "pending");
   now += ASK_TTL_MS + 1;
   await assert.rejects(
@@ -198,17 +210,16 @@ test("personal cron asks deduplicate recurring fires without combining jobs or r
 });
 
 for (const outcome of ["declined", "expired"] as const) {
-  test(`task ${outcome} decisions survive pruning and a later approval supersedes them`, async () => {
+  test(`task ${outcome} decisions survive pruning and keep refusing that task's asks`, async () => {
     let now = 1_000_000;
     const k = kcAt(() => now++);
     const credential = await k.save(GH);
     const input = {
       credentialId: credential.id,
       requesterId: "U_ALICE",
-      requesterScopeId: "personal:U_ALICE" as const,
+      requesterScopeId: personalScope("U_ALICE"),
       requesterThreadRef: "cron:retained:fire:first",
       purpose: "scheduled check",
-      triggered: true,
     };
     const { ask } = await k.createAsk(input);
     if (outcome === "declined") await k.declineAsk({ askId: ask.id, ownerId: "U_ALICE" });
@@ -218,20 +229,19 @@ for (const outcome of ["declined", "expired"] as const) {
     now += ASK_PRUNE_AFTER_MS + 1;
     await sweep(now);
     assert.equal((await k.getAsk(ask.id))?.status, outcome);
-    await assert.rejects(
-      k.createAsk({ ...input, requesterThreadRef: "cron:retained:fire:later" }),
-      (e: KeychainError) => e.status === 409,
-    );
-    const revived = await k.createAsk({ ...input, triggered: false });
-    await k.approveAsk({ askId: revived.ask.id, ownerId: "U_ALICE", mode: "once", purpose: "retry it" });
-    await sweep(now);
-    now += ASK_PRUNE_AFTER_MS + 1;
-    await sweep(now);
-    assert.equal(await k.getAsk(ask.id), null);
-    assert.equal((await k.getAsk(revived.ask.id))?.status, "approved");
-    const next = await k.createAsk({ ...input, requesterThreadRef: "cron:retained:fire:next" });
-    assert.equal(next.existing, false);
-    assert.equal(next.ask.status, "pending");
+    for (const requesterThreadRef of ["cron:retained:fire:later", "cron:retained:fire:first"])
+      await assert.rejects(
+        k.createAsk({ ...input, requesterThreadRef }),
+        (e: KeychainError) => e.status === 409 && /isn't asked again/.test(e.message),
+      );
+    const other = await k.createAsk({ ...input, requesterThreadRef: "cron:other:fire:first" });
+    assert.equal(other.existing, false);
+    assert.equal(other.ask.status, "pending");
+    const ownerTurn = { ...input, requesterThreadRef: "owner-thread", ownerSpoke: true };
+    const fromOwner = await k.createAsk(ownerTurn);
+    if (outcome === "declined") await k.declineAsk({ askId: fromOwner.ask.id, ownerId: "U_ALICE" });
+    else now += ASK_TTL_MS + 1;
+    assert.equal((await k.createAsk(ownerTurn)).existing, false);
   });
 }
 
@@ -356,7 +366,7 @@ test("expiry sweep fires the resolution once and rides the scheduler tick", asyn
   const scheduler = createScheduler({
     ...singleProcessDeps(),
     crons: createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) }),
-    deliveries: createDeliveryStore(),
+    deliveries: createMemoryDeliveryStore(),
     idempotency: idStore,
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     run: async () => ({ status: "ok" }) as TurnResult,
@@ -421,11 +431,11 @@ test("sweep isolates per-ask failures — one failed fire doesn't starve the bat
   assert.notEqual((await k.getAsk(a2.id))?.notifiedAt, undefined);
 });
 
-test("runTrigger marks every trigger-fired turn `triggered` (the consent-gate claim)", async () => {
+test("runTrigger marks every trigger-fired turn as an automation", async () => {
   let seen: TurnRequest | undefined;
   const outcome = await runTrigger(
     {
-      deliveries: createDeliveryStore(),
+      deliveries: createMemoryDeliveryStore(),
       idempotency: createIdempotencyStore(testMap<IdempotencyRecord>()),
       identity: createIdentityService(testMap(), { externalMembers: testMap() }),
       run: async (req) => ((seen = req), { status: "ok" } as TurnResult),
@@ -447,7 +457,7 @@ test("runTrigger marks every trigger-fired turn `triggered` (the consent-gate cl
 });
 
 test("runTrigger: silent markers never silence a notification-shaped fire (keychain-ask)", async () => {
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const outcome = await runTrigger(
     {
       deliveries,
@@ -468,7 +478,9 @@ test("runTrigger: silent markers never silence a notification-shaped fire (keych
   assert.equal((await deliveries.pending("slack")).length, 1, "the sentinel is poll-only; an ask notice must deliver");
 });
 
-test("fireAskResolution: a turn that fires but doesn't land falls back to a plain delivery (once)", async () => {
+test("fireAskResolution: a turn that fires but doesn't land falls back to a plain delivery (once)", async (t) => {
+  const warned: string[] = [];
+  t.mock.method(console, "warn", (...args: unknown[]) => void warned.push(args.join(" ")));
   const ask: KeychainAsk = {
     id: "fa11bacc0000",
     credentialId: "c1",
@@ -484,25 +496,27 @@ test("fireAskResolution: a turn that fires but doesn't land falls back to a plai
     grantId: "g1",
   };
   const mkDeps = (run: (req: TurnRequest) => Promise<TurnResult>, current: KeychainAsk = ask) => {
-    const deliveries = createDeliveryStore();
+    const deliveries = createMemoryDeliveryStore();
     return {
       deliveries,
       idempotency: createIdempotencyStore(testMap<IdempotencyRecord>()),
       identity: createIdentityService(testMap(), { externalMembers: testMap() }),
       run,
       getAsk: async () => current,
+      sessionTree: {
+        getByThread: async (_: string): Promise<Session | null> => null,
+        sameScopeAncestors: async () => [] as Session[],
+      },
     };
   };
+  const fallback = "Access approved. Nothing has run with it yet; it's there when the work needs it.";
   const texts = async (deps: ReturnType<typeof mkDeps>) => (await deps.deliveries.pending("slack")).map((d) => d.text);
 
   const refused = mkDeps(async () => ({ status: "refused", reason: "rate limit exceeded" }) as TurnResult);
   await fireAskResolution(refused, ask);
   await fireAskResolution(refused, ask);
-  assert.deepEqual(
-    await texts(refused),
-    ["Access approved, but the task could not restart on its own. It will have access the next time it runs."],
-    "fallback is plain and at-most-once",
-  );
+  assert.deepEqual(await texts(refused), [fallback], "fallback is plain and at-most-once");
+  assert.match(warned.join("\n"), /ask fa11bacc0000 \(thread none\).*refused: rate limit exceeded/);
   for (const status of ["declined", "expired"] as const) {
     const other = { ...ask, id: `fa11bacc${status}`, status };
     const deps = mkDeps(async () => ({ status: "refused" }) as TurnResult, other);
@@ -546,7 +560,8 @@ test("fireAskResolution: a turn that fires but doesn't land falls back to a plai
   assert.match(prompts[0]!, /until revoked/, "mode comes from the looked-up grant");
   assert.match(prompts[1]!, /for one credential use/);
   for (const prompt of prompts) {
-    assert.match(prompt, /Re-run the blocked command/);
+    assert.match(prompt, /^<wake reason="credential-access" surface="keychain-ask" status="approved"/);
+    assert.match(prompt, /a notification, not an order to resume/);
     assert.ok(!/fa11bacc|g-standing|g-once/.test(prompt), "no ask or grant ids in the resume prompt");
     assert.ok(!prompt.includes(ask.purpose) && !prompt.includes("payments work"), "no purpose text");
   }
@@ -554,6 +569,37 @@ test("fireAskResolution: a turn that fires but doesn't land falls back to a plai
   const ok = mkDeps(async () => ({ status: "ok", reply: "done" }) as TurnResult);
   await fireAskResolution(ok, ask);
   assert.deepEqual(await texts(ok), ["done"], "just the turn's reply, no fallback");
+
+  const sub = { id: "s2", threadRef: "agent:main:subagent:x", parentSessionId: "s1", title: "Push fix" } as Session;
+  const tree = (chain: Session[]) => ({
+    getByThread: async (ref: string) => (ref === sub.threadRef ? sub : null),
+    sameScopeAncestors: async () => chain,
+  });
+  const subagent = { ...ask, requesterThreadRef: sub.threadRef };
+  const root = { id: "s0", threadRef: "ch:C1-t" } as Session;
+  for (const chain of [
+    [{ ...root, id: "s1", parentSessionId: "s0" }, root],
+    [],
+    [{ ...root, parentSessionId: "sX" }],
+  ]) {
+    const reached = chain.some((s) => !s.parentSessionId);
+    const seen: TurnRequest[] = [];
+    const deps = {
+      ...mkDeps(async (req) => (seen.push(req), { status: "ok", reply: "ok" }), subagent),
+      sessionTree: tree(chain),
+    };
+    warned.length = 0;
+    await fireAskResolution(deps, subagent);
+    const logged = warned.filter((line) => /agent:main:subagent:x.*no ancestor in its scope/.test(line));
+    assert.equal(logged.length, reached ? 0 : 1, "a wake with nobody to tell leaves its reason in the log");
+    assert.deepEqual(
+      seen.map((req) => req.conversation.threadRef),
+      reached ? [root.threadRef] : [],
+      "the top of the chain in the ask's scope wakes, never the subagent",
+    );
+    assert.deepEqual(await texts(deps), reached ? ["ok"] : [fallback], "the conversation hears it either way");
+    if (reached) assert.match(seen[0]!.text, /subagent "Push fix" asked for it \(purpose: "clone the payments repo"\)/);
+  }
 });
 
 test("an ask's resolution is one event line, shown only to the first turn after it resolved", async () => {
@@ -577,21 +623,19 @@ test("an ask's resolution is one event line, shown only to the first turn after 
     resolvedAt: now - 60_000,
   };
   const events = (since: number) =>
-    askResolutionEvents(
-      [pending, declined],
-      since,
+    renderAskResolutions(
+      resolvedAsksSince([pending, declined], since),
       () => "alice",
-      async () => ({ service: "github" }) as never,
-    );
-  assert.equal(await events(now - 120_000), "Access request to alice for `github` was declined.");
-  assert.equal(await events(now - 60_000), "");
+      () => ({ id: "cred1", ownerId: "U1", service: "github" }) as never,
+    ).text;
+  assert.equal(events(now - 120_000), "Access request to alice for `github` was declined.");
+  assert.equal(events(now - 60_000), "");
   assert.equal(
-    await askResolutionEvents(
-      [declined],
-      0,
+    renderAskResolutions(
+      resolvedAsksSince([declined], 0),
       () => "alice",
-      async () => null,
-    ),
+      () => undefined,
+    ).text,
     "Access request to alice for deleted credential `cred1` was declined.",
   );
 });
@@ -599,7 +643,7 @@ test("an ask's resolution is one event line, shown only to the first turn after 
 describe("/v1/keychain/asks — card approval end to end", async () => {
   let server: Server;
   let base: string;
-  let built: BuiltApp;
+  let built: Core;
   let approvals: KeychainApprovals;
   const decide = (askId: string, actorId: string, decision: "once" | "standing" | "deny") =>
     approvals.decide(askId, { externalId: actorId }, decision);
@@ -634,25 +678,26 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
 
   before(async () => {
     built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "kc-asks-")), signingSecret: SECRET }));
-    await built.app.upsertDirectory([
-      { principalId: "U_ALICE", displayName: "Alice", type: "internal" },
-      { principalId: "U_BOB", displayName: "Bob", type: "internal" },
-      { principalId: "U_RELEASE_BOT", displayName: "Release bot", type: "internal" },
+    await seedMembers(built.app, [
+      testMember("U_ALICE", "Alice"),
+      testMember("U_BOB", "Bob"),
+      testMember("U_RELEASE_BOT", "Release bot"),
     ]);
-    await built.app.upsertChannels(
+    await seedChannels(
+      built.app,
       [
-        { channelId: "C_INFRA", name: "infra", isPrivate: true },
-        { channelId: "C_NOALICE", name: "no-alice", isPrivate: true },
-        { channelId: "C_PUBLIC", name: "public-room" },
-        { channelId: "C_RELEASE", name: "release", isPrivate: true },
+        privateRoom("C_INFRA", "infra"),
+        privateRoom("C_NOALICE", "no-alice"),
+        testChannel("C_PUBLIC", "public-room"),
+        privateRoom("C_RELEASE", "release"),
       ],
       [
-        { channelId: "C_INFRA", principalId: "U_ALICE" },
-        { channelId: "C_INFRA", principalId: "U_BOB" },
-        { channelId: "C_NOALICE", principalId: "U_BOB" },
-        { channelId: "C_PUBLIC", principalId: "U_BOB" },
-        { channelId: "C_RELEASE", principalId: "U_ALICE" },
-        { channelId: "C_RELEASE", principalId: "U_RELEASE_BOT" },
+        channelPair("C_INFRA", "U_ALICE"),
+        channelPair("C_INFRA", "U_BOB"),
+        channelPair("C_NOALICE", "U_BOB"),
+        channelPair("C_PUBLIC", "U_BOB"),
+        channelPair("C_RELEASE", "U_ALICE"),
+        channelPair("C_RELEASE", "U_RELEASE_BOT"),
       ],
     );
     approvals = createKeychainApprovals({
@@ -664,15 +709,11 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
       resume: (ask, grant) => built.fireAskResolution!(ask, grant),
     });
     server = createServer(built.app, {
+      ...testCore(built),
       replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
       signingSecret: SECRET,
-      keychain: built.keychain,
       keychainApprovals: approvals,
-      deliveries: built.deliveries,
-      admin: built.admin,
       ...(built.fireAskResolution ? { fireAskResolution: built.fireAskResolution } : {}),
-      auditLog: built.auditLog,
-      credentialUsage: built.credentialUsage,
       runs: liveRunStore(built.runs),
     });
     await new Promise<void>((resolve) => server.listen(0, resolve));
@@ -831,9 +872,10 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
       await bobInInfra(),
     );
     assert.equal(res.status, 200);
-    const { ask, existing } = (await res.json()) as any;
+    const { ask, existing, message } = (await res.json()) as any;
     assert.equal(existing, false);
     assert.equal(ask.status, "pending");
+    assert.match(message, /Don't wait for it/, "the request returns at once; nothing is suspended");
     assert.equal(ask.ownerId, "U_ALICE");
     assert.equal(ask.requesterScopeId, "channel:C_INFRA", "scope comes from the token, not the body");
     assert.equal(ask.requesterThreadRef, "ch:C_INFRA-thread");
@@ -931,7 +973,9 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
     const prompt = resolution[0]!.text ?? "";
     const environment = String(resolution[0]!.body.environment);
     const listSystems = async () =>
-      (await built.sessions.listLlmRequests(session!.id)).map((r) => (r.promptEnvelope as { system: string }).system);
+      (await built.sessions.listLlmRequests(session!.id))
+        .filter((r) => r.model === "mock")
+        .map((r) => (r.promptEnvelope as { system: string }).system);
     await waitFor(async () => ((await listSystems()).length > 1 ? [true] : []));
     const systems = await listSystems();
     assert.ok(
@@ -1006,6 +1050,34 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
     assert.equal(run?.request.botActor, true);
   });
 
+  it("an ask records the chat user who started the turn as the owner's chat identity only when they own the credential", async () => {
+    const author = { surface: "partner-chat", account: "7001", id: "5" };
+    const askFrom = async (actorId: string, service: string, threadRef: string) => {
+      const { credential } = (await (
+        await post("/v1/keychain/credentials", { service, secret: "s" }, await capFor("U_ALICE"))
+      ).json()) as any;
+      const { run } = await built.runs.enqueue({
+        sessionId: threadRef,
+        request: {
+          surface: "partner-chat",
+          actor: { id: actorId, type: "internal" },
+          conversation: { kind: "channel", channelRef: "C_INFRA", threadRef, audience: [] },
+          origin: { kind: "human", messageTs: "1700000000.000100" },
+          surfaceOrigin: { author, workspace: "7001", audience: "internal" },
+          text: "deploy it",
+        },
+        maxAttempts: 1,
+      });
+      const cap = await capFor(actorId, "channel:C_INFRA", { threadRef, runId: run.id });
+      const made = (await (
+        await post("/v1/keychain/asks", { credential: credential.id, purpose: "deploy" }, cap)
+      ).json()) as any;
+      return (await built.keychain!.getAsk(made.ask.id))!;
+    };
+    assert.deepEqual((await askFrom("U_ALICE", "chat-owned", "ch:C_INFRA-owner")).ownerSurfaceUser, author);
+    assert.equal((await askFrom("U_BOB", "chat-borrowed", "ch:C_INFRA-borrower")).ownerSurfaceUser, undefined);
+  });
+
   it("bot work in a person's name can't ask for a person's credential", async () => {
     const { credential } = (await (
       await post("/v1/keychain/credentials", { service: "deploy-key", secret: "s" }, await capFor("U_ALICE"))
@@ -1016,47 +1088,35 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
     assert.equal(res.status, 403);
   });
 
-  it("the removed chat-approval routes are gone; background requests may still ask", async () => {
+  it("background requests may ask", async () => {
     const creds = (await (await get("/v1/keychain/credentials", await capFor("U_ALICE"))).json()) as any;
     const gh = creds.credentials.find((c: any) => c.service === "github");
-    const liveOwner = await capFor("U_ALICE", "channel:C_INFRA", { liveActor: true });
-    const registered = keychainRoutes.flatMap((r) => ("path" in r ? [`${r.method} ${r.path}`] : []));
-    assert.ok(registered.includes("POST /v1/keychain/asks"));
-    for (const removed of ["POST /v1/keychain/grants", "POST /v1/keychain/asks/:id/decline"])
-      assert.ok(!registered.includes(removed), `${removed} is no longer registered`);
-    for (const [path, body] of [
-      ["/v1/keychain/grants", { credential: gh.id, mode: "standing", purpose: "owner says yes" }],
-      ["/v1/keychain/grants", { ask: "anything", mode: "once", purpose: "x" }],
-      ["/v1/keychain/asks/anything/decline", {}],
-    ] as const) {
-      const res = await post(path, body, liveOwner);
-      assert.equal(res.status, 404, path);
-    }
     const send = await post(
       "/v1/keychain/asks",
       { credential: gh.id, purpose: "p" },
-      await capFor("U_BOB", "channel:C_INFRA", { triggered: true }),
+      await capFor("U_BOB", "channel:C_INFRA"),
     );
     assert.equal(send.status, 200, "background requests may ask but cannot approve");
   });
 
-  for (const kind of ["channel", "group", "project"] as const) {
+  for (const kind of ["channel", "group", "shared"] as const) {
     for (const requesterId of ["U_ALICE", "U_BOB"]) {
       it(`${kind} scheduled request for ${requesterId === "U_ALICE" ? "own" : "another person's"} credential requires approval and resumes in place`, async () => {
         let scope: CapabilityClaims["scopeId"] = "channel:C_INFRA";
         let scopeVersion: string | undefined;
         if (kind === "group") {
           scope = "group:G_SHARED";
-          await built.app.upsertGroups([
-            { groupId: "G_SHARED", principalId: "U_ALICE" },
-            { groupId: "G_SHARED", principalId: "U_BOB" },
-          ]);
-        } else if (kind === "project") {
-          const project = await built.app.createProject("U_ALICE", `Approval QA ${requesterId}`);
-          assert.ok(project);
-          assert.equal((await built.app.addProjectMember(project.id, "U_ALICE", "U_BOB")).status, "ok");
-          scope = project.scopeId;
-          scopeVersion = await built.projects.version(scope.slice("group:".length));
+          await seedGroups(built.app, [groupPair("G_SHARED", "U_ALICE"), groupPair("G_SHARED", "U_BOB")]);
+        } else if (kind === "shared") {
+          const spawned = await built.app.spawnSession("U_ALICE", { scopeId: personalScope("U_ALICE") });
+          assert.ok(spawned);
+          assert.equal(
+            (await built.app.addSessionParticipants(testTenant, spawned.session.id, "U_ALICE", ["U_BOB"], ["U_BOB"]))
+              .status,
+            "ok",
+          );
+          scope = sharedChatScope(spawned.session.threadRef);
+          scopeVersion = await built.sharedChats.directory.version(spawned.session.threadRef);
         }
         const credential = await built.keychain!.save({
           ownerId: "U_ALICE",
@@ -1074,7 +1134,6 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
         });
         const threadRef = `cron:${cron.id}:fire:first`;
         const token = await capFor(requesterId, scope, {
-          triggered: true,
           threadRef,
           ...(scopeVersion ? { scopeVersion } : {}),
         });
@@ -1108,7 +1167,6 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
         assert.equal(notices.length, 1);
         assert.equal(notices[0]!.destination.target, "U_ALICE");
         assert.match(notices[0]!.text, /Scheduled task "Shared credential QA"/);
-        if (kind === "project") assert.match(notices[0]!.text, /Approval QA/);
         assert.ok(!notices[0]!.text.includes("synthetic-shared-value"));
         assert.ok(!notices[0]!.text.includes(ask.id) && !notices[0]!.text.includes(ask.purpose));
         if (requesterId !== "U_ALICE")
@@ -1122,23 +1180,20 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
     }
   }
 
-  it("shared background requests reject nonmembers, outsiders, stale project membership and inaccessible credentials", async () => {
+  it("shared background requests reject nonmembers, outsiders, stale shared-chat membership and inaccessible credentials", async () => {
     const credential = await built.keychain!.save({
       ownerId: "U_ALICE",
       service: "shared-private-gates",
       secret: "dummy",
       envKey: "QA_TOKEN",
     });
-    await built.app.upsertDirectory([
-      { principalId: "U_ALICE", displayName: "Alice", type: "internal" },
-      { principalId: "U_BOB", displayName: "Bob", type: "internal" },
-      { principalId: "U_EVE", displayName: "Eve", type: "internal" },
+    await seedMembers(built.app, [
+      testMember("U_ALICE", "Alice"),
+      testMember("U_BOB", "Bob"),
+      testMember("U_EVE", "Eve"),
       { principalId: "U_EXTERNAL", displayName: "External", type: "guest" },
     ]);
-    await built.app.upsertGroups([
-      { groupId: "G_GUEST_QA", principalId: "U_ALICE" },
-      { groupId: "G_GUEST_QA", principalId: "U_EXTERNAL" },
-    ]);
+    await seedGroups(built.app, [groupPair("G_GUEST_QA", "U_ALICE"), groupPair("G_GUEST_QA", "U_EXTERNAL")]);
     const external = await built.keychain!.save({
       ownerId: "U_EXTERNAL",
       service: "external-gate",
@@ -1151,26 +1206,34 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
       ["U_BOB", "group:G_UNKNOWN", credential.id],
       ["U_BOB", "channel:C_PUBLIC", external.id],
       ["U_EXTERNAL", "group:G_GUEST_QA", credential.id],
-      ["U_BOB", "personal:U_BOB", credential.id],
+      ["U_BOB", personalScope("U_BOB"), credential.id],
     ] as const) {
       assert.equal(
         (
           await post(
             "/v1/keychain/asks",
             { credential: credentialId, purpose: "denied check" },
-            await capFor(actor, scope, { triggered: true }),
+            await capFor(actor, scope),
           )
         ).status,
         403,
         `${actor} in ${scope} requesting ${credentialId}`,
       );
     }
-    const project = await built.app.createProject("U_BOB", "Membership check");
-    assert.ok(project);
-    await built.app.addProjectMember(project.id, "U_BOB", "U_ALICE");
-    const scopeVersion = await built.projects.version(project.scopeId.slice("group:".length));
-    const stale = await capFor("U_BOB", project.scopeId, { triggered: true, scopeVersion });
-    await built.app.removeProjectMember(project.id, "U_BOB", "U_ALICE");
+    const spawned = await built.app.spawnSession("U_BOB", { scopeId: personalScope("U_BOB") });
+    assert.ok(spawned);
+    assert.equal(
+      (await built.app.addSessionParticipants(testTenant, spawned.session.id, "U_BOB", ["U_ALICE"], ["U_ALICE"]))
+        .status,
+      "ok",
+    );
+    const chatScope = sharedChatScope(spawned.session.threadRef);
+    const scopeVersion = await built.sharedChats.directory.version(spawned.session.threadRef);
+    const stale = await capFor("U_BOB", chatScope, { scopeVersion });
+    assert.equal(
+      (await built.app.removeSessionParticipant(testTenant, spawned.session.id, "U_BOB", "U_ALICE")).status,
+      "ok",
+    );
     assert.equal(
       (await post("/v1/keychain/asks", { credential: credential.id, purpose: "stale check" }, stale)).status,
       403,
@@ -1181,13 +1244,13 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
     it(`personal scheduled request waits for approval, resumes its original thread, and respects ${mode} grants`, async () => {
       const threadRef = `dm:U_ALICE-cron-${mode}`;
       const personal = scopeId("personal", "U_ALICE");
-      const token = await capFor("U_ALICE", personal, { triggered: true, threadRef });
-      const live = await capFor("U_ALICE", personal, liveRunClaims("U_ALICE"));
+      const token = await capFor("U_ALICE", personal, { threadRef });
+      const ownerCap = await capFor("U_ALICE", personal, liveRunClaims("U_ALICE"));
       const { credential } = (await (
         await post(
           "/v1/keychain/credentials",
           { service: `cron-${mode}`, secret: "dummy-cron-value", envKey: "CRON_QA_TOKEN" },
-          live,
+          ownerCap,
         )
       ).json()) as any;
       const seed = await built.app.turn({
@@ -1244,19 +1307,22 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
       if (mode === "once") assert.ok(after.usedAt !== undefined);
       assert.equal(after.expiresAt, approved.grant.expiresAt);
       if (mode === "standing") {
-        assert.equal((await post(`/v1/keychain/grants/${approved.grant.id}/revoke`, {}, live)).status, 200);
+        assert.equal((await post(`/v1/keychain/grants/${approved.grant.id}/revoke`, {}, ownerCap)).status, 200);
       }
     });
   }
 
   it("a scheduled personal request can be declined without granting access", async () => {
-    const live = await capFor("U_ALICE", "personal:U_ALICE", { liveActor: true });
-    const token = await capFor("U_ALICE", "personal:U_ALICE", { triggered: true });
+    const ownerCap = await capFor("U_ALICE", personalScope("U_ALICE"), {
+      internalAudience: true,
+      personAuthority: true,
+    });
+    const token = await capFor("U_ALICE", personalScope("U_ALICE"));
     const { credential } = (await (
       await post(
         "/v1/keychain/credentials",
         { service: "cron-decline", secret: "dummy", envKey: "CRON_QA_TOKEN" },
-        live,
+        ownerCap,
       )
     ).json()) as any;
     const { ask } = (await (
@@ -1270,7 +1336,7 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
         await post(
           "/v1/keychain/asks",
           { credential: credential.id, purpose: "wrong scope" },
-          await capFor("U_ALICE", "personal:U_BOB", { triggered: true }),
+          await capFor("U_ALICE", personalScope("U_BOB")),
         )
       ).status,
       403,
@@ -1310,7 +1376,7 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
   });
 });
 
-test("turn e2e: trigger-fired turns mint `triggered` into the capability token; threadRef is carried", async () => {
+test("turn e2e: a person's typed turn and their fire carry person authority, an unproven delegation does not; threadRef is carried", async () => {
   const built = buildApp(
     testConfig({
       dataDir: mkdtempSync(join(tmpdir(), "kc-claims-")),
@@ -1330,28 +1396,38 @@ test("turn e2e: trigger-fired turns mint `triggered` into the capability token; 
 
   await selectDefaultSandbox(built, "U_ALICE", "channel:C9");
   let mark = fakeSprites.execScripts().length;
-  const turn = (triggered: boolean): TurnRequest =>
+  const turn = (fire: boolean): TurnRequest =>
     ({
-      surface: triggered ? "keychain-ask" : "slack",
+      surface: fire ? "keychain-ask" : "slack",
       actor: { externalId: "U_ALICE" },
-      conversation: { kind: "channel", threadRef: "ch:C9-t", channelRef: "C9", audience: [{ externalId: "U_ALICE" }] },
+      conversation: {
+        kind: "channel",
+        threadRef: "ch:C9-t",
+        channelRef: "C9",
+        audience: [{ externalId: "U_ALICE" }],
+        publishMembers: [{ externalId: "U_ALICE" }],
+      },
       text: "!run true",
-      ...(triggered ? { origin: { kind: "automation" } } : {}),
+      origin: fire ? { kind: "automation" } : { kind: "human" },
     }) as TurnRequest;
 
   assert.equal((await built.app.turn(turn(false))).status, "ok");
   const human = extractToken(mark);
   assert.ok(human, "the turn exported a capability token into the sandbox");
-  assert.equal(human!.triggered, undefined, "a surface-authenticated human turn carries no triggered claim");
+  assert.equal(human!.personAuthority, true, "a surface-authenticated typed turn carries the person's authority");
   assert.equal(human!.threadRef, "ch:C9-t", "the token carries the conversation threadRef for ask continuity");
 
   mark = fakeSprites.execScripts().length;
   assert.equal((await built.app.turn(turn(true))).status, "ok");
   const fired = extractToken(mark);
   assert.ok(fired);
-  assert.equal(fired!.triggered, true, "a trigger-fired turn's token says so — consent routes refuse it");
+  assert.equal(fired!.personAuthority, true, "a person's fire carries the owner's authority");
   mark = fakeSprites.execScripts().length;
   const unproven = { ...turn(false), spawned: true, sessionSenderId: "gone", delegatingRunId: "gone" } as TurnRequest;
   assert.equal((await built.app.turn(unproven)).status, "ok");
-  assert.equal(extractToken(mark)!.triggered, true, "a session turn whose delegation can't be proven runs unattended");
+  assert.equal(
+    extractToken(mark)!.personAuthority,
+    undefined,
+    "a session turn whose delegation can't be proven carries no authority",
+  );
 });

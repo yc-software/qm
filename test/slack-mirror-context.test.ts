@@ -10,6 +10,7 @@ import { testDatabaseUrl } from "./support/test-database.ts";
 import { testSurfaces } from "./support/single-process.ts";
 
 const ids = { botUserId: "UBOT", ownBotId: "BBOT" } as BotIdentity;
+const allow = { externalParticipantsEnabled: async () => true, outsiderAccess: async () => "allowed" as const };
 const directory = {
   classifyUserCached: async (id: unknown, user: string) => ({ actor: { displayName: user } }),
 } as unknown as Directory;
@@ -25,6 +26,8 @@ function fixture() {
   const readHistory = createSlackHistoryReader({
     core,
     ids,
+    directory,
+    ...allow,
     managed: true,
     setupUrl: "https://qm.test/admin/?setup=slack",
   });
@@ -75,7 +78,7 @@ test("automatic context renders overheard messages and preserves literal entitie
   const serializer = createConversationSerializer({
     ids,
     directory,
-    externalParticipantsEnabled: async () => false,
+    outsiderAccess: async () => "blocked" as const,
     readHistory,
   });
   const result = await serializer.serializeSlackConversation(
@@ -104,7 +107,7 @@ test("a top-level tag after a multi-day gap still sees earlier channel messages"
   const serializer = createConversationSerializer({
     ids,
     directory,
-    externalParticipantsEnabled: async () => false,
+    outsiderAccess: async () => "blocked" as const,
     readHistory,
   });
   const result = await serializer.serializeSlackConversation(
@@ -146,7 +149,7 @@ test("external audience is rejected before reading mirror or Slack", async () =>
   const serializer = createConversationSerializer({
     ids,
     directory,
-    externalParticipantsEnabled: async () => false,
+    outsiderAccess: async () => "blocked" as const,
     readHistory: async () => {
       throw new Error("unauthorized read");
     },
@@ -163,7 +166,7 @@ test("failed reads preserve the triggering event in automatic context", async ()
   const serializer = createConversationSerializer({
     ids,
     directory,
-    externalParticipantsEnabled: async () => false,
+    outsiderAccess: async () => "blocked" as const,
     readHistory: async () => {
       throw new Error("storage unavailable");
     },
@@ -235,33 +238,71 @@ test("backfilled edit timestamps reject older delayed edit events", async () => 
 test("surface context combines channel coverage and thread rate-limit notes", async () => {
   const { createSurfaceContextFulfiller } = await import("../src/slack/surface-context.ts");
   let outcome: any;
-  const fulfiller = createSurfaceContextFulfiller({
+  const opts = {
     core: {
-      fulfillContextRequest: async (_id, result) => {
+      fulfillContextRequest: async (_id: string, result: any) => {
         outcome = result;
       },
     } as SlackCoreClient,
     directory,
+    ...allow,
     serializer: {
       shapeRecentMessages: async () => [],
     } as unknown as import("../src/slack/conversation-view.ts").ConversationSerializer,
     botToken: "test",
     clientOptions: {},
-    readHistory: async (_client, _channel, thread) => ({
+    readHistory: async (_client: any, _channel: string, thread?: string) => ({
       raw: [],
       hasMore: false,
       note: thread
         ? "Retry in 60 seconds; setup: https://qm.test/admin/?setup=slack"
         : "Stored events may be incomplete.",
     }),
-  });
-  await fulfiller.fulfillSurfaceContext({}, {
+  };
+  await createSurfaceContextFulfiller(opts).fulfillSurfaceContext({}, {
     id: "request",
     query: { conversationTarget: "C1:1.0" },
   } as import("../src/api/slack-core-client.ts").SurfaceContextRequest);
   assert.match(outcome.result.note, /Stored events/);
   assert.match(outcome.result.note, /60 seconds/);
   assert.match(outcome.result.note, /setup=slack/);
+  const ext = createSurfaceContextFulfiller({ ...opts, externalAccess: true });
+  await ext.fulfillSurfaceContext({}, { id: "e", query: { channelId: "C1" } } as any);
+  assert.match(outcome.error, /external Slack/);
+});
+
+test("a room is read from inside when its outsiders are trusted there, and never from another room", async () => {
+  const { createSurfaceContextFulfiller } = await import("../src/slack/surface-context.ts");
+  const outcomes: any[] = [];
+  const fulfiller = createSurfaceContextFulfiller({
+    core: { fulfillContextRequest: async (_id: string, result: any) => void outcomes.push(result) } as SlackCoreClient,
+    directory: {
+      getChannelInfo: async (_client: unknown, id: string) => ({ id, is_member: true }),
+      isAllInternalRoom: async () => false,
+      channelMembership: async (_client: unknown, id: string) => ({
+        audience: [{ externalId: "G", isExternalGuest: true, outsiderKey: `T2:${id}` }],
+      }),
+    } as unknown as Directory,
+    externalParticipantsEnabled: async () => false,
+    outsiderAccess: async (_room, audience) => (audience[0]?.outsiderKey === "T2:C1" ? "allowed" : "askable"),
+    serializer: {
+      shapeRecentMessages: async () => [],
+    } as unknown as import("../src/slack/conversation-view.ts").ConversationSerializer,
+    botToken: "test",
+    clientOptions: {},
+    readHistory: async () => ({ raw: [], hasMore: false }),
+  });
+  for (const query of [
+    { conversationTarget: "C1:1.0", ownRoom: true },
+    { conversationTarget: "C2:1.0", ownRoom: true },
+    { conversationTarget: "C1:1.0" },
+    { channelId: "C1" },
+  ])
+    await fulfiller.fulfillSurfaceContext({}, { id: "r", query } as any);
+  assert.deepEqual(
+    outcomes.map((outcome) => !!outcome.error),
+    [false, true, true, true],
+  );
 });
 
 test("surface context keeps a successful channel page when an empty thread is throttled", async () => {
@@ -274,6 +315,7 @@ test("surface context keeps a successful channel page when an empty thread is th
       },
     } as SlackCoreClient,
     directory,
+    ...allow,
     serializer: {
       shapeRecentMessages: async (_client: unknown, raw: import("../src/slack/payloads.ts").SlackHistoryMessage[]) =>
         raw.map((m) => ({ ts: m.ts!, text: m.text!, name: "Alice" })),
@@ -339,7 +381,7 @@ test("thread history keeps file references and authors but only current files ar
   const serializer = createConversationSerializer({
     ids,
     directory,
-    externalParticipantsEnabled: async () => false,
+    outsiderAccess: async () => "blocked" as const,
     readHistory: async () => ({
       hasMore: false,
       raw: [
@@ -388,7 +430,7 @@ test("automatic context keeps the thread parent and recent exchange but excludes
   const serializer = createConversationSerializer({
     ids,
     directory,
-    externalParticipantsEnabled: async () => false,
+    outsiderAccess: async () => "blocked" as const,
     readHistory: async () => ({ raw, hasMore: false }),
   });
   const { view } = await serializer.serializeSlackConversation(
@@ -420,13 +462,19 @@ for (const source of ["mirror", "explicit-live"] as const) {
       { user: "UBOT", ts: "2", text: "Working", blocks: [{ type: "task_card", task_id: "qm_status:test" }] },
       { user: "UBOT", ts: "3", text: "ordinary answer" },
       { user: "UOTHER", ts: "4", text: "other bot task", blocks: [{ type: "task_card", task_id: "qm_status:other" }] },
+      {
+        user: "UBOT",
+        ts: "5",
+        text: "On it.",
+        blocks: [{ type: "section" }, { type: "task_card", task_id: "qm_status:t" }],
+      },
     ];
-    const read = createSlackHistoryReader({ core: f.core, ids });
+    const read = createSlackHistoryReader({ core: f.core, ids, directory, ...allow });
     const client = { conversations: { history: async () => ({ messages }), replies: async () => ({ messages }) } };
     const result = await read(client, "C1", "1", undefined, false, source === "explicit-live");
     assert.deepEqual(
       result.raw.map((m) => m.ts),
-      ["1", "3", "4"],
+      ["1", "3", "4", "5"],
     );
     assert.ok(!(await f.cache.readMessages("C1", { limit: 100 })).some((m) => m.ts === "2"));
     const expanded = await read(client, "C1", undefined, undefined, true, source === "explicit-live");
@@ -459,7 +507,7 @@ test("explicit live context verifies reactions and never substitutes mirrored da
       replies: async () => ({ messages: [{ ts: "1.0", text: "waiting", user: "U1" }] }),
     },
   };
-  const readHistory = createSlackHistoryReader({ core, ids, historyClient });
+  const readHistory = createSlackHistoryReader({ core, ids, directory, ...allow, historyClient });
   let outcome: any;
   const fulfiller = createSurfaceContextFulfiller({
     core: {
@@ -468,11 +516,12 @@ test("explicit live context verifies reactions and never substitutes mirrored da
       },
     } as SlackCoreClient,
     directory,
+    ...allow,
     serializer: createConversationSerializer({
       ids,
       directory,
       readHistory,
-      externalParticipantsEnabled: async () => false,
+      outsiderAccess: async () => "blocked" as const,
     }),
     botToken: "test",
     clientOptions: {},
@@ -526,7 +575,7 @@ test("explicit live context verifies reactions and never substitutes mirrored da
 
 test("explicit live reads reject truncated threads instead of returning an unusable backward cursor", async () => {
   const f = fixture();
-  const read = createSlackHistoryReader({ core: f.core, ids, managed: true });
+  const read = createSlackHistoryReader({ core: f.core, ids, directory, ...allow, managed: true });
   const client = {
     conversations: {
       replies: async ({ limit }: { limit: number }) => ({
@@ -536,4 +585,20 @@ test("explicit live reads reject truncated threads instead of returning an unusa
     },
   };
   await assert.rejects(read(client, "C1", "1.0", undefined, false, true), /thread exceeds the history limit/);
+});
+
+test("a reply another of the deployment's bots wrote is not read back as this bot's own", async () => {
+  const f = fixture();
+  await f.cache.ingest([
+    { container: "C7", ts: "1", text: "root <@UADA>", authorId: "U1", mentionsSelf: true },
+    { container: "C7", ts: "2", sub: "1", text: "on it", botId: "BADA", bot: true, self: true },
+  ]);
+  const { raw } = await createSlackHistoryReader({ core: f.core, ids, directory, ...allow })({}, "C7", "1", "3");
+  assert.deepEqual(
+    raw.map((m) => [m.user, m.bot_id]),
+    [
+      ["U1", undefined],
+      [undefined, "BADA"],
+    ],
+  );
 });

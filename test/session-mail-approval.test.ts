@@ -12,14 +12,14 @@ import type { Agent } from "../src/agent/agent.ts";
 import { createDeployStore } from "../src/deploy/deploy-store.ts";
 import { createDockerDeployProvider } from "../src/deploy/docker-deploy-provider.ts";
 import { createDeployService } from "../src/deploy/deploy-service.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { scopeId, type Conversation, type Principal } from "../src/types.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
 
 import { createAgentTools } from "../src/agent/agent-tools.ts";
 import { createFeatureFlagStore } from "../src/feature-flags.ts";
 import { createSessionMailbox, type SessionMessage } from "../src/sessions/session-mailbox.ts";
-import { createSessionSyscalls } from "../src/sessions/session-syscalls.ts";
+import { testSessionSyscalls as createSessionSyscalls } from "./support/session-syscalls.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { orchestratorTestDeps } from "./support/orchestrator-deps.ts";
 import { createPostgresAuditLog } from "../src/admin/postgres-audit-log.ts";
@@ -72,7 +72,7 @@ async function scenario() {
     runs,
     mailbox,
     signals,
-    steerRun: async (run, signal) => ({ sent: await signals.send(run.id, signal) }),
+    steerRun: async (run, signal) => ({ sent: Boolean(await signals.send(run.id, signal)) }),
     maxAttempts: 3,
     advisoryLock: testAdvisoryLock(),
   });
@@ -120,7 +120,7 @@ async function scenario() {
       acl,
     }),
     acl,
-    deliveries: createDeliveryStore(),
+    deliveries: createMemoryDeliveryStore(),
     featureFlags,
     sessionSyscalls,
   });
@@ -140,7 +140,6 @@ async function scenario() {
     senderId: sender.id,
     recipientId: parent.id,
     actor,
-    audience: [actor],
     text: "QUARANTINED_FINDING",
     createdAt: Date.now(),
   });

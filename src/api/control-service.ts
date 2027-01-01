@@ -1,40 +1,83 @@
+import { canonicalJson } from "../../cli/src/canonical-json.ts";
 import { isDeepStrictEqual } from "node:util";
-import { authoredNow, reauthored } from "../cron/authority.ts";
+import { isPullKey } from "../auto-pilot/pull-watch.ts";
+import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
+import { canReconfigureCron } from "../../plugins/chassis/src/cron.ts";
 import type { Destination } from "../types.ts";
+import type { SignOffStep } from "../tools/sign-off.ts";
+import { webhookSignOff } from "../webhooks/sign-off.ts";
 import type { Cron, CronFireLogEntry, CronSchedule, CronScript, Webhook } from "../triggers/types.ts";
-import { cronScriptFrom, type CronScriptTrial } from "../cron/script.ts";
+import { cronScriptFrom, scriptTrialRefusal } from "../cron/script.ts";
+import { selfReadAudience } from "../auth/self-read-audience.ts";
 import type { CreateCronInput, CronPatch } from "../cron/cron-store.ts";
-import type { CreateWebhookInput } from "../webhooks/webhook-store.ts";
-import { personOrOwningBot, type CapabilityClaims } from "../auth/capability-token.ts";
+import {
+  invalidWebhookFilters,
+  type CreateWebhookInput,
+  type WebhookEvent,
+  type WebhookPatch,
+} from "../webhooks/webhook-store.ts";
+import {
+  asOrgAdmin,
+  asScopeAdmin,
+  personOrOwningBot,
+  scopeAuthorizationClaims,
+  type ActingClaims,
+  type CapabilityClaims,
+} from "../auth/capability-token.ts";
 import {
   cronFireReadsNotes,
   describeRunNowRefusal,
   echoesCronContextMarkers,
-  flattenFireNote,
   type Scheduler,
+  type ScriptTrialCron,
 } from "../cron/scheduler.ts";
 import { DEFAULT_CRON_TIMEZONE } from "../cron/schedule.ts";
+import { flatText } from "../util/text.ts";
+import { personaOwner } from "../personas/persona-owner.ts";
+import { canAdministerLoop } from "./loop-administration.ts";
 import { resolveCapabilityDestination } from "./capability-destination.ts";
 import { withSlackUnfurlOption, principalDestination } from "../reach/reach.ts";
+import { resolveRoomAudience, type ResolvedRoomAudience } from "../reach/room-audience.ts";
+import { ownsAppInScope } from "../deploy/deploy-store.ts";
 import { notifyOwnerOfCronEdit, type CronEditDetail } from "../triggers/edit-notice.ts";
-import { errMessage } from "../util/errors.ts";
-import { SoulUpdateDeniedError, SoulVersionConflictError } from "./app-types.ts";
+import { errMessage, swallow } from "../util/errors.ts";
+import { SoulUpdateDeniedError, SoulVersionConflictError, type SessionViewer } from "./app-types.ts";
 import { AdminError } from "../admin/admin-service.ts";
+import { DeployAccessError } from "../deploy/deploy-service.ts";
 import {
-  personAtKeyboard,
+  type ArtifactHome,
+  type ArtifactType,
+  isMultiMemberSkillScope,
+  carriesPersonAuthority,
   resolveShareTarget,
-  SHARED_SKILL_TRIGGER_REFUSAL,
+  shareSignOff,
+  type ShareAccessResult,
   type ShareArtifactRequest,
   type ShareArtifactResult,
-  isMultiMemberSkillScope,
+  SHARED_SKILL_REFUSAL,
+  shareOffers,
+  ARTIFACT_NOUN,
 } from "./artifact-share.ts";
-import { actsAsScope, parseScopeId, type Permission, type ScopeId } from "../types.ts";
-import { cronRef, encodeRef } from "../acl/resource-ref.ts";
+import { parseScopeId, scopeId, type Permission, type ScopeId } from "../types.ts";
+import {
+  administersCron,
+  administersCronFires,
+  canAdministerCron,
+  cronTaskRewrite,
+  ownsGuestCron,
+  cronTrialAudience,
+  ownsCron,
+  retiresCron,
+} from "./cron-administration.ts";
+import { deliversToOwner, withSharing } from "./app-cron-share.ts";
 import type { App, VisibleCron } from "./app.ts";
-import { ambientTenant } from "../tenants/context.ts";
+import { ambientTenant, explicitTenantId, type Tenant } from "../tenants/context.ts";
 import { isOwnScopeBotWork, loadsScopeContext } from "../resolution/context-filter.ts";
 
 export interface CronCreateRequest {
+  distinctFromWatchIds?: string[];
+  watchKey?: string;
+  watchSubmitSha?: string;
   runtime?: Cron["runtime"];
   schedule: CronSchedule;
   title?: string;
@@ -48,6 +91,7 @@ export interface CronCreateRequest {
   unfurlLinks?: boolean;
   session?: boolean;
   script?: CronScript;
+  persona?: string | null;
 }
 
 export type CronCreateResult =
@@ -66,6 +110,7 @@ export type CronCreateResult =
         | "ambiguous_recipient"
         | "channel_not_found"
         | "ambiguous_channel"
+        | "internal_audience_required"
         | "group_not_found"
         | "not_a_member"
         | "identity_unverified"
@@ -77,15 +122,26 @@ export type CronCreateResult =
     };
 
 export interface WebhookCreateRequest {
+  title?: string;
   action: string;
   verification: Webhook["verification"];
   filters?: Webhook["filters"];
   destinationKey?: string;
+  persona?: string | null;
 }
 
 export type WebhookCreateResult =
   | { ok: true; webhook: Webhook; url: string; secret?: string }
-  | { ok: false; code: "bad_request" | "forbidden" | "unknown_destination" | "webhook_create_failed"; message: string };
+  | {
+      ok: false;
+      code: "bad_request" | "forbidden" | "unknown_destination" | "webhook_create_failed" | "approval_required";
+      message: string;
+    };
+
+type SignOff = (step: SignOffStep) => Promise<boolean>;
+
+const SIGN_OFF_PENDING = "this step waits on the approval card sent to the person";
+const unsigned: SignOff = async () => false;
 
 export interface CronPatchRequest {
   runtime?: Cron["runtime"];
@@ -115,47 +171,52 @@ export const CRON_PATCH_NOTHING_TO_CHANGE =
 
 export const CRON_FIRE_NOTE_MAX_CHARS = 400;
 
-const CRON_SCRIPT_HOME_ONLY =
-  "a cron's script can only be set from a conversation in the scope the cron runs in, so its trial run matches its fires";
-
 export type ControlOk<T> = { ok: true } & T;
 export type ControlErr<C extends string> = { ok: false; code: C; message: string };
 
+export type ActionClaims = CapabilityClaims & { allowGuestActions?: true; connectorSource?: Cron["connectorSource"] };
+
 export interface ControlService {
-  createCron(req: CronCreateRequest, claims: CapabilityClaims, trial?: CronScriptTrial): Promise<CronCreateResult>;
-  listCrons(claims: CapabilityClaims): Promise<{ crons: Cron[]; visible: VisibleCron[] }>;
+  inInternalRoom(claims: CapabilityClaims): Promise<boolean>;
+  roomAudience(claims: CapabilityClaims): Promise<ResolvedRoomAudience>;
+  createCron(
+    tenant: Tenant,
+    req: CronCreateRequest,
+    claims: ActionClaims,
+    enrollment?: { watchCreatedAt: number; watchedHeadSha?: string; continuesRunId: string },
+  ): Promise<CronCreateResult>;
+  listCrons(claims: ActionClaims, tenant: Tenant): Promise<{ crons: Cron[]; visible: VisibleCron[] }>;
   getCron(
     id: string,
-    claims: CapabilityClaims,
-  ): Promise<ControlOk<{ cron: Cron }> | ControlErr<"not_found" | "forbidden">>;
+    claims: ActionClaims,
+  ): Promise<ControlOk<{ cron: Cron; watchHere?: boolean }> | ControlErr<"not_found" | "forbidden">>;
   getCronRuns(
     id: string,
     req: CronRunsRequest,
-    claims: CapabilityClaims,
+    claims: ActionClaims,
   ): Promise<ControlOk<CronRunsResult> | ControlErr<"not_found" | "forbidden" | "bad_request">>;
   patchCron(
     id: string,
     req: CronPatchRequest,
-    claims: CapabilityClaims,
-    trial?: CronScriptTrial,
+    claims: ActionClaims,
   ): Promise<ControlOk<{ cron: Cron }> | ControlErr<"not_found" | "forbidden" | "bad_request" | "cron_update_failed">>;
   noteCron(
     id: string,
     text: string,
-    claims: CapabilityClaims,
+    claims: ActionClaims,
   ): Promise<ControlOk<{ applied: boolean }> | ControlErr<"not_found" | "forbidden" | "bad_request">>;
   deleteCron(
     id: string,
-    claims: CapabilityClaims,
+    claims: ActionClaims,
   ): Promise<ControlOk<Record<never, never>> | ControlErr<"not_found" | "forbidden">>;
   setCronEnabled(
     id: string,
     enabled: boolean,
-    claims: CapabilityClaims,
+    claims: ActionClaims,
   ): Promise<ControlOk<{ cron: Cron }> | ControlErr<"not_found" | "forbidden">>;
   runCron(
     id: string,
-    claims: CapabilityClaims,
+    claims: ActionClaims,
   ): Promise<
     | ControlOk<{ fireKey: string }>
     | ControlErr<"not_found" | "forbidden" | "unavailable" | "bad_request" | "already_running">
@@ -163,30 +224,41 @@ export interface ControlService {
   retargetCron(
     id: string,
     destinationKey: string,
-    claims: CapabilityClaims,
+    claims: ActionClaims,
   ): Promise<ControlOk<{ cron: Cron }> | ControlErr<"not_found" | "forbidden" | "unknown_destination">>;
   createWebhook(
     req: WebhookCreateRequest,
     claims: CapabilityClaims,
     publicBase: string | undefined,
+    signOff?: SignOff,
   ): Promise<WebhookCreateResult>;
-  listWebhooks(claims: CapabilityClaims): Promise<Webhook[]>;
-  disableWebhook(
+  listWebhooks(viewer: SessionViewer): Promise<Webhook[]>;
+  listWebhookEvents(
     id: string,
-    claims: CapabilityClaims,
-  ): Promise<ControlOk<Record<never, never>> | ControlErr<"not_found" | "forbidden">>;
+    viewer: SessionViewer,
+  ): Promise<ControlOk<{ events: WebhookEvent[] }> | ControlErr<"not_found" | "forbidden">>;
+  setWebhookEnabled(
+    id: string,
+    enabled: boolean,
+    viewer: SessionViewer,
+    signOff?: SignOff,
+  ): Promise<ControlOk<Record<never, never>> | ControlErr<"not_found" | "forbidden" | "approval_required">>;
   updateWebhook(
     id: string,
-    patch: { action: string },
-    claims: CapabilityClaims,
-  ): Promise<ControlOk<{ webhook: Webhook }> | ControlErr<"not_found" | "forbidden" | "bad_request">>;
+    patch: WebhookPatch,
+    viewer: SessionViewer,
+    signOff?: SignOff,
+  ): Promise<
+    ControlOk<{ webhook: Webhook }> | ControlErr<"not_found" | "forbidden" | "bad_request" | "approval_required">
+  >;
   readSoul(claims: CapabilityClaims): { effectiveSoul: string; soul: string | null; soulVersion: number };
   writeSoul(
     content: string,
     claims: CapabilityClaims,
     expectedVersion?: number,
   ): Promise<ControlOk<{ version: number }> | ControlErr<SoulWriteFailureCode>>;
-  shareArtifact(req: ShareArtifactRequest, claims: CapabilityClaims): Promise<ShareArtifactResult>;
+  shareArtifact(req: ShareArtifactRequest, claims: ActionClaims, signOff?: SignOff): Promise<ShareArtifactResult>;
+  shareAccess(type: ArtifactType, id: string, claims: CapabilityClaims, tenant: Tenant): Promise<ShareAccessResult>;
 }
 
 type SoulWriteFailureCode = "soul_update_denied" | "soul_version_conflict" | "soul_update_failed";
@@ -197,63 +269,73 @@ function soulWriteFailureCode(e: unknown): SoulWriteFailureCode {
   return "soul_update_failed";
 }
 
-async function ownsCron(
-  app: Pick<App, "samePerson" | "isCurrentSharedScopeMember" | "membershipControlsScope" | "managesScope">,
-  cron: Cron,
-  actorId: string,
-  isActor?: (id: string) => Promise<boolean>,
-): Promise<boolean> {
-  if (actsAsScope(cron.owner, cron.ownerScopeId)) return app.isCurrentSharedScopeMember(actorId, cron.ownerScopeId);
-  if (!(await (isActor ? isActor(cron.owner) : app.samePerson(cron.owner, actorId)))) return false;
-  return !(await app.membershipControlsScope(cron.ownerScopeId)) || app.managesScope(actorId, cron.ownerScopeId);
-}
-
-export async function canAdministerCron(
-  app: Pick<
-    App,
-    "samePerson" | "isCurrentSharedScopeMember" | "artifactGrantPermission" | "membershipControlsScope" | "managesScope"
-  >,
-  cron: Cron,
-  actor: Pick<CapabilityClaims, "actorId" | "botActor">,
-  isActor?: (id: string) => Promise<boolean>,
-): Promise<boolean> {
-  const owns = () => (isActor ? isActor(cron.owner) : app.samePerson(cron.owner, actor.actorId));
-  if (!(await personOrOwningBot(actor, owns, cron))) return false;
-  if (await ownsCron(app, cron, actor.actorId, isActor)) return true;
-  if (actsAsScope(cron.owner, cron.ownerScopeId) || cron.ownerScopeId.startsWith("personal:")) return false;
-  if (await ownsCron(app, { ...cron, owner: cron.createdBy }, actor.actorId, isActor)) return true;
-  return (await app.artifactGrantPermission(cron.ownerScopeId, encodeRef(cronRef(cron.id)), actor.actorId)) === "write";
-}
-
-export async function cronTaskRewrite(
-  app: Pick<App, "samePerson" | "isCurrentSharedScopeMember" | "membershipControlsScope" | "managesScope">,
-  cron: Cron,
-  editorId: string,
-  atKeyboard: boolean,
-): Promise<Pick<CronPatch, "owner" | "script" | "taskAuthor">> {
-  const authored = reauthored(atKeyboard, cron);
-  if (actsAsScope(cron.owner, cron.ownerScopeId) || (await ownsCron(app, cron, editorId))) return authored;
-  return { ...authored, owner: editorId, ...(cron.script ? { script: null } : {}) };
-}
-
-const WEBHOOK_TASK_OWNER_ONLY =
-  "only the webhook's owner can change its task — its fires run as them. Create your own webhook to run a different task as yourself.";
-
-export async function editWebhookTask(
+async function inShareAudience(
   app: App,
-  id: string,
-  action: string,
-  principalId: string,
-): Promise<ControlOk<{ webhook: Webhook }> | ControlErr<"not_found" | "forbidden" | "bad_request">> {
-  if (!action.trim()) return { ok: false, code: "bad_request", message: "task cannot be empty" };
-  const webhook = await app.getWebhook(id);
-  if (!webhook) return { ok: false, code: "not_found", message: `no webhook ${id}` };
-  if (!(await canAdministerWebhook(app, webhook, { actorId: principalId })))
-    return { ok: false, code: "forbidden", message: "not your webhook" };
-  if (!(await app.samePerson(webhook.owner, principalId)))
-    return { ok: false, code: "forbidden", message: WEBHOOK_TASK_OWNER_ONLY };
-  const updated = await app.updateWebhook(id, { action });
-  return updated ? { ok: true, webhook: updated } : { ok: false, code: "not_found", message: `no webhook ${id}` };
+  type: ArtifactType,
+  home: ArtifactHome,
+  capability: ActionClaims,
+): Promise<boolean> {
+  if (capability.allowGuestActions)
+    return type === "deploy" && ownsAppInScope(home, capability.actorId, capability.scopeId);
+  const { inOwnPrivate, roomScope } = selfReadAudience(capability, capability.actorId);
+  if (inOwnPrivate) return app.authorizesAudienceScope(capability, capability.scopeId);
+  return (
+    roomScope !== undefined &&
+    ((type !== "file" && type !== "meeting") || home.ownerScopeId === roomScope) &&
+    (await app.authorizesAudienceScope(capability, roomScope)) &&
+    (await app.roomAudience(capability)).internalRoom
+  );
+}
+
+async function managesHome(app: App, type: ArtifactType, home: ArtifactHome, actor: ActingClaims): Promise<boolean> {
+  return (
+    (await app.canManageArtifactHome(home.ownerScopeId, home.createdBy, actor.actorId)) ||
+    (type === "skill" ? asScopeAdmin(app, actor, home.ownerScopeId) : asOrgAdmin(app, actor))
+  );
+}
+
+async function canShareArtifact(
+  app: App,
+  type: ArtifactType,
+  home: ArtifactHome,
+  cron: Cron | null,
+  actor: ActingClaims,
+): Promise<boolean> {
+  if (type === "deploy") return app.canManageApp(home.id, actor);
+  if (type === "cron") return cron !== null && canReconfigureCron(cron) && administersCron(app, cron, actor);
+  if (!(await personOrOwningBot(actor, () => app.samePerson(home.createdBy, actor.actorId)))) return false;
+  return (
+    (await managesHome(app, type, home, actor)) ||
+    (await app.artifactGrantPermission(home.ownerScopeId, home.grantRef, actor.actorId)) === "write"
+  );
+}
+
+const UNKNOWN_DESTINATION: ControlErr<"unknown_destination"> = {
+  ok: false,
+  code: "unknown_destination",
+  message: "destinationKey is not one of the destinations available for this conversation",
+};
+const TASK_AND_TEXT: ControlErr<"bad_request"> = {
+  ok: false,
+  code: "bad_request",
+  message: "provide either task or text, not both",
+};
+const UNFURL_WITHOUT_DESTINATION: ControlErr<"bad_request"> = {
+  ok: false,
+  code: "bad_request",
+  message: "unfurlLinks can only be set on a cron with a delivery destination",
+};
+
+function validateWebhookPatch(patch: WebhookPatch): ControlErr<"bad_request"> | null {
+  if (patch.action === undefined && patch.title === undefined && patch.filters === undefined)
+    return { ok: false, code: "bad_request", message: "expected a new task, title and/or filters" };
+  if (patch.action !== undefined && !patch.action.trim())
+    return { ok: false, code: "bad_request", message: "task cannot be empty" };
+  if (patch.title !== undefined && !patch.title.trim())
+    return { ok: false, code: "bad_request", message: "title cannot be empty" };
+  if (invalidWebhookFilters(patch.filters))
+    return { ok: false, code: "bad_request", message: "every filter requires a path and at least one value" };
+  return null;
 }
 
 export async function canAdministerWebhook(
@@ -262,11 +344,7 @@ export async function canAdministerWebhook(
   actor: Pick<CapabilityClaims, "actorId" | "botActor">,
   isActor?: (id: string) => Promise<boolean>,
 ): Promise<boolean> {
-  const owns = () => (isActor ? isActor(webhook.owner) : app.samePerson(webhook.owner, actor.actorId));
-  if (!(await personOrOwningBot(actor, owns, webhook))) return false;
-  if (await app.membershipControlsScope(webhook.ownerScopeId))
-    return app.managesScope(actor.actorId, webhook.ownerScopeId);
-  return owns();
+  return canAdministerLoop(isActor ? { ...app, samePerson: (owner) => isActor(owner) } : app, webhook, actor, true);
 }
 
 function withDefaultTimezone(schedule: CronSchedule, cap: CapabilityClaims): CronSchedule {
@@ -275,31 +353,30 @@ function withDefaultTimezone(schedule: CronSchedule, cap: CapabilityClaims): Cro
   return { ...schedule, timezone: tz };
 }
 
-function hasCronPatchField(req: CronPatchRequest): boolean {
-  return (
-    req.runtime !== undefined ||
-    req.title !== undefined ||
-    req.action !== undefined ||
-    req.text !== undefined ||
-    req.schedule !== undefined ||
-    req.enabled !== undefined ||
-    req.archived !== undefined ||
-    req.unfurlLinks !== undefined ||
-    req.session !== undefined ||
-    req.script !== undefined
-  );
-}
+const CRON_PATCH_FIELDS = [
+  "runtime",
+  "title",
+  "action",
+  "text",
+  "schedule",
+  "enabled",
+  "archived",
+  "unfurlLinks",
+  "session",
+  "script",
+] as const satisfies ReadonlyArray<keyof CronPatchRequest>;
 
-function liveSessionRef(
-  capability: Pick<CapabilityClaims, "threadRef" | "triggered" | "scopeId">,
+function conversationSessionRef(
+  capability: Pick<CapabilityClaims, "threadRef" | "origin" | "scopeId">,
   cronScopeId: string,
 ): string | undefined {
-  return capability.triggered || capability.scopeId !== cronScopeId ? undefined : capability.threadRef;
+  const background = capability.origin !== undefined && capability.origin !== "conversation";
+  return background || capability.scopeId !== cronScopeId ? undefined : capability.threadRef;
 }
 
 function cronPatchChanges(before: Cron, patch: CronPatch): boolean {
   return (Object.entries(patch) as Array<[keyof CronPatch, unknown]>).some(
-    ([key, value]) => !isDeepStrictEqual(before[key as keyof Cron], value),
+    ([key, value]) => key !== "expectedAuthority" && !isDeepStrictEqual(before[key as keyof Cron], value),
   );
 }
 
@@ -308,21 +385,11 @@ function patchFromCronPatchRequest(
   req: CronPatchRequest,
   capability: CapabilityClaims,
 ): CronPatch | ControlErr<"bad_request"> {
-  if (!hasCronPatchField(req)) {
-    return {
-      ok: false,
-      code: "bad_request",
-      message: CRON_PATCH_NOTHING_TO_CHANGE,
-    };
-  }
-  if (req.unfurlLinks !== undefined && !before.destination) {
-    return {
-      ok: false,
-      code: "bad_request",
-      message: "unfurlLinks can only be set on a cron with a delivery destination",
-    };
-  }
-  const sessionRef = req.session ? liveSessionRef(capability, before.ownerScopeId) : undefined;
+  if (CRON_PATCH_FIELDS.every((field) => req[field] === undefined))
+    return { ok: false, code: "bad_request", message: CRON_PATCH_NOTHING_TO_CHANGE };
+  if (req.action !== undefined && req.text !== undefined) return TASK_AND_TEXT;
+  if (req.unfurlLinks !== undefined && !before.destination) return UNFURL_WITHOUT_DESTINATION;
+  const sessionRef = req.session ? conversationSessionRef(capability, before.ownerScopeId) : undefined;
   if (req.session && !sessionRef) {
     return {
       ok: false,
@@ -330,12 +397,16 @@ function patchFromCronPatchRequest(
       message: "session:true needs a live conversation in the cron's own scope to tie it to",
     };
   }
+  let runtime = req.runtime;
+  if (runtime === undefined && req.text !== undefined && before.runtime) runtime = null;
   return {
     ...(req.session !== undefined && sessionRef !== before.sessionRef ? { sessionRef: sessionRef ?? null } : {}),
-    ...(req.runtime !== undefined ? { runtime: req.runtime } : {}),
+    ...(runtime !== undefined ? { runtime } : {}),
     ...(req.title !== undefined ? { title: req.title } : {}),
-    ...(req.action !== undefined ? { action: req.action } : {}),
-    ...(req.text !== undefined ? { message: req.text } : {}),
+    ...(req.action !== undefined
+      ? { action: req.action, ...(before.message !== undefined ? { message: null } : {}) }
+      : {}),
+    ...(req.text !== undefined ? { message: req.text, ...(before.action !== undefined ? { action: null } : {}) } : {}),
     ...(req.schedule !== undefined ? { schedule: withDefaultTimezone(req.schedule, capability) } : {}),
     ...(req.enabled !== undefined ? { enabled: req.enabled } : {}),
     ...(req.archived !== undefined ? { archived: req.archived } : {}),
@@ -346,6 +417,17 @@ function patchFromCronPatchRequest(
 }
 
 export function createControlService(app: App, scheduler?: Scheduler): ControlService {
+  async function watchOrigins(capability: CapabilityClaims, ref?: string) {
+    if (!ref) return [];
+    if (!isSubagentThreadRef(ref) || !capability.personAuthority || capability.botActor || capability.externalSlack)
+      return [ref];
+    const parent = await app.delegatedWatchOrigin(capability);
+    if (!parent) {
+      swallow("auto-pilot: unresolved delegated watch origin", "No verified accessible parent conversation");
+      return null;
+    }
+    return parent === ref ? [ref] : [ref, parent];
+  }
   const notifyEdit = (
     cron: Cron,
     cap: CapabilityClaims,
@@ -358,11 +440,115 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       changeSummary,
       ...(detail ? { detail } : {}),
     });
+  const trialIn =
+    (cron: ScriptTrialCron, capability: CapabilityClaims) =>
+    async (script: CronScript): Promise<string | undefined> => {
+      if (!scheduler) return "the scheduler isn't running here, so a cron's script can't be tried";
+      const audience = cronTrialAudience(cron, capability);
+      if (audience === "wrong_room") return "change this script in the cron's own room";
+      if (audience === "wrong_persona") return "change this script in your DM or an internal room using this persona";
+      const run = await scheduler.trialScript(cron, script);
+      if (run.status === "silent" && run.scriptVerdict) return undefined;
+      return scriptTrialRefusal(run.reason ?? run.status, audience === "show" ? run.reply : undefined);
+    };
+  const inInternalRoom = async (capability: CapabilityClaims) =>
+    (await app.authorizesCapabilityScope(scopeAuthorizationClaims(capability))) &&
+    (await app.roomAudience(capability)).internalRoom;
+  const roomAudience = async (capability: CapabilityClaims): Promise<ResolvedRoomAudience> => {
+    if (!(await app.authorizesCapabilityScope(scopeAuthorizationClaims(capability)))) {
+      return { internalRoom: false, inOwnPrivate: false, publicRoom: true, members: [] };
+    }
+    const { directoryByPrincipal: _dir, ...resolved } = await resolveRoomAudience(
+      app,
+      capability,
+      "control: room audience directory lookup",
+    );
+    return resolved;
+  };
+  async function authorizedCron(
+    id: string,
+    capability: ActionClaims,
+    allowOwnFire = false,
+    mayChange: typeof retiresCron = administersCron,
+  ): Promise<ControlOk<{ cron: Cron; ownFire: boolean }> | ControlErr<"not_found" | "forbidden">> {
+    if (capability.allowGuestActions) {
+      const cron = await app.getCron(id);
+      return cron && ownsGuestCron(cron, capability)
+        ? { ok: true, cron, ownFire: false }
+        : { ok: false, code: "not_found", message: `no cron ${id}` };
+    }
+    const ownFire = allowOwnFire && capability.threadRef?.startsWith(`cron:${id}:fire:`) === true;
+    const allowed = ownFire
+      ? await app.authorizesCapabilityScope(scopeAuthorizationClaims(capability))
+      : await inInternalRoom(capability);
+    if (!allowed) return { ok: false, code: "not_found", message: `no cron ${id}` };
+    const cron = await app.getCron(id);
+    if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
+    if (!(await mayChange(app, cron, capability))) return { ok: false, code: "forbidden", message: "not your cron" };
+    return { ok: true, cron, ownFire };
+  }
+  async function authorizedCronRun(id: string, capability: ActionClaims) {
+    const auth = await authorizedCron(id, capability, false, administersCronFires);
+    if (!auth.ok || parseScopeId(auth.cron.ownerScopeId).kind !== "personal") return auth;
+    if (
+      capability.audienceScopeId !== auth.cron.ownerScopeId ||
+      !selfReadAudience(capability, capability.actorId).inOwnPrivate
+    )
+      return {
+        ok: false,
+        code: "forbidden",
+        message: "Use the cron owner's private conversation for runs and run history.",
+      } as const;
+    return auth;
+  }
+  async function authorizedWebhook(
+    id: string,
+    viewer: SessionViewer,
+    operation: "history" | "update" | "enable" | "disable",
+  ): Promise<ControlOk<{ webhook: Webhook; owner: boolean }> | ControlErr<"not_found" | "forbidden">> {
+    const capability = "scopeId" in viewer ? viewer : undefined;
+    if (capability && (!carriesPersonAuthority(capability) || !(await inInternalRoom(capability))))
+      return {
+        ok: false,
+        code: "forbidden",
+        message: "webhook access needs a person's authority in an internal conversation",
+      };
+    const webhook = await app.getWebhook(id);
+    if (!webhook) return { ok: false, code: "not_found", message: `no webhook ${id}` };
+    const { inOwnPrivate, internalRoom, roomScope } = selfReadAudience(capability, viewer.actorId);
+    if (
+      !inOwnPrivate &&
+      !(internalRoom && capability?.scopeId === webhook.ownerScopeId && roomScope === webhook.ownerScopeId)
+    )
+      return {
+        ok: false,
+        code: "forbidden",
+        message: "use the webhook's own conversation or your private conversation",
+      };
+    const owner = await app.samePerson(webhook.owner, viewer.actorId);
+    if (!(await canAdministerWebhook(app, webhook, viewer, async () => owner)))
+      return { ok: false, code: "forbidden", message: "not your webhook" };
+    if (!owner && operation !== "disable")
+      return {
+        ok: false,
+        code: "forbidden",
+        message: "only the webhook's owner can edit or enable it or read its events",
+      };
+    return { ok: true, webhook, owner };
+  }
   return {
-    async createCron(req, capability, trial): Promise<CronCreateResult> {
+    inInternalRoom,
+    roomAudience,
+    async createCron(tenant, req, capability, enrollment): Promise<CronCreateResult> {
+      const tenantId = explicitTenantId(tenant);
+      if (capability.tenant !== undefined && capability.tenant !== tenantId)
+        return { ok: false, code: "forbidden", message: "cron capability tenant mismatch" };
+      if (!capability.allowGuestActions && !(await inInternalRoom(capability)))
+        return { ok: false, code: "forbidden", message: "creating a cron requires an all-internal conversation" };
       if (req.action === undefined && req.text === undefined) {
         return { ok: false, code: "bad_request", message: "task (what to do) or text (exact text to send) required" };
       }
+      if (req.action !== undefined && req.text !== undefined) return TASK_AND_TEXT;
       const script = req.script ? cronScriptFrom(req.script, req) : undefined;
       if (typeof script === "string") return { ok: false, code: "bad_request", message: script };
       const hasParticipants = Array.isArray(req.participants);
@@ -392,10 +578,13 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       let resolvedChannel: { channelId: string; name: string } | undefined;
       let resolvedGroup: { groupId: string } | undefined;
 
+      const reachTarget = req.recipient !== undefined || req.channel !== undefined || hasParticipants;
+      if (capability.allowGuestActions && (wantsPersonal || reachTarget || req.persona))
+        return { ok: false, code: "forbidden", message: "Schedule in this guest conversation." };
       if (wantsPersonal) {
         destination = principalDestination(capability.actorId, capability.actorId);
         ownerScopeId = destination.audienceScopeId ?? ownerScopeId;
-      } else if (req.recipient !== undefined || req.channel !== undefined || hasParticipants) {
+      } else if (reachTarget) {
         const r = await app.resolveReachTarget(
           {
             ...(req.recipient !== undefined ? { recipient: req.recipient } : {}),
@@ -403,31 +592,12 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
             ...(hasParticipants ? { participants: req.participants } : {}),
           },
           capability.actorId,
+          tenant,
         );
         if (!r.ok) {
-          let code:
-            | "bad_request"
-            | "recipient_not_found"
-            | "ambiguous_recipient"
-            | "channel_not_found"
-            | "ambiguous_channel"
-            | "group_not_found"
-            | "not_a_member"
-            | "identity_unverified" = "bad_request";
-          const RESOLVER_CODES = new Set(["recipient_not_found", "ambiguous_recipient", "group_not_found"]);
-          if (RESOLVER_CODES.has(r.error)) {
-            code = r.error as typeof code;
-          } else if (r.status === 404) {
-            if (req.recipient !== undefined) code = "recipient_not_found";
-            else code = wantsGroup ? "group_not_found" : "channel_not_found";
-          } else if (r.status === 409) {
-            code = req.recipient !== undefined ? "ambiguous_recipient" : "ambiguous_channel";
-          } else if (r.status === 403) {
-            code = r.error === "identity_unverified" ? "identity_unverified" : "not_a_member";
-          }
           return {
             ok: false,
-            code,
+            code: r.error === "group_too_large" || r.error === "group_open_failed" ? "bad_request" : r.error,
             message:
               r.error === "not_a_member" && req.channel !== undefined
                 ? "I can only schedule posts to a private channel you're in"
@@ -454,45 +624,58 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
         }
       } else {
         const resolved = resolveCapabilityDestination(capability, req.destinationKey);
-        if (!resolved.ok) {
-          return {
-            ok: false,
-            code: "unknown_destination",
-            message: "destinationKey is not one of the destinations available for this conversation",
-          };
-        }
+        if (!resolved.ok) return UNKNOWN_DESTINATION;
         destination = resolved.destination;
       }
 
-      if (req.unfurlLinks !== undefined && !destination) {
-        return {
-          ok: false,
-          code: "bad_request",
-          message: "unfurlLinks can only be set on a cron with a delivery destination",
-        };
-      }
+      if (req.unfurlLinks !== undefined && !destination) return UNFURL_WITHOUT_DESTINATION;
       if (destination) destination = withSlackUnfurlOption(destination, req.unfurlLinks);
-      if (script && ownerScopeId !== capability.scopeId)
-        return { ok: false, code: "bad_request", message: CRON_SCRIPT_HOME_ONLY };
+      const inDm =
+        !wantsPersonal &&
+        !resolvedRecipient &&
+        parseScopeId(destination?.audienceScopeId ?? ownerScopeId).kind === "personal";
+      const home = await personaOwner(app, capability, req.persona, inDm, "cron");
+      if (typeof home === "object") return home;
+      if (home) {
+        ownerScopeId = home;
+        destination ??= principalDestination(capability.actorId, capability.actorId);
+      }
 
       const input: CreateCronInput = {
+        ...enrollment,
+        ...(req.watchKey !== undefined
+          ? { watchKey: req.watchKey, continuesRunId: enrollment?.continuesRunId ?? capability.runId }
+          : {}),
+        ...(req.watchSubmitSha !== undefined ? { watchSubmitSha: req.watchSubmitSha } : {}),
         schedule: withDefaultTimezone(req.schedule, capability),
         ...(req.runtime !== undefined ? { runtime: req.runtime } : {}),
         ...(req.action !== undefined ? { action: req.action } : {}),
+        ...(capability.connectorSource ? { connectorSource: capability.connectorSource } : {}),
         ...(req.text !== undefined ? { message: req.text } : {}),
         owner: capability.actorId,
         createdBy: capability.actorId,
         ownerScopeId,
         ...(capability.botActor ? { botActor: true } : {}),
-        ...authoredNow(personAtKeyboard(capability)),
         ...(typeof req.title === "string" ? { title: req.title } : {}),
         ...(destination ? { destination } : {}),
         ...(script ? { script } : {}),
+        ...(capability.fullAutonomy ? { fullAutonomy: true as const } : {}),
       };
-      const sessionRef = req.session === false ? undefined : liveSessionRef(capability, ownerScopeId);
-      if (sessionRef) input.sessionRef = sessionRef;
+      const sessionRef = conversationSessionRef(capability, ownerScopeId);
+      if (sessionRef && req.session !== false) input.sessionRef = sessionRef;
       try {
-        const cron = await app.createCron(input, trial);
+        const cron = await app.createCron(input, trialIn(input, capability), {
+          tenant,
+          sessionRefs: async () => {
+            const origin = await watchOrigins(capability, sessionRef);
+            if (origin === null)
+              throw new Error(
+                "Cannot verify the originating conversation. Hand this task back to the parent for scheduling.",
+              );
+            return origin;
+          },
+          distinctFromWatchIds: req.distinctFromWatchIds,
+        });
         return {
           ok: true,
           cron,
@@ -501,34 +684,51 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
           ...(resolvedGroup ? { group: resolvedGroup } : {}),
         };
       } catch (e) {
+        if (enrollment) throw e;
         return { ok: false, code: "cron_create_failed", message: errMessage(e) };
       }
     },
 
-    async listCrons(capability) {
+    async listCrons(capability, tenant) {
+      if (capability.allowGuestActions) {
+        const crons = await app.scopedCrons(capability.scopeId);
+        return { crons: crons.filter((cron) => ownsGuestCron(cron, capability)), visible: [] };
+      }
+      if (!(await inInternalRoom(capability))) return { crons: [], visible: [] };
       const { visible } = await app.listCronsForViewer(capability.actorId);
       const all = await app.listCrons();
-      const isActor = await app.personMatcher(capability.actorId);
-      const admits = await Promise.all(all.map((c) => canAdministerCron(app, c, capability, isActor)));
-      const administered = all.filter((_, i) => admits[i]);
+      const admits = await app.cronAdministration(tenant, capability, all);
+      const administered = all.filter((_, i) => admits[i]).map(withSharing(all));
       const ids = new Set(administered.map((c) => c.id));
       return { crons: administered, visible: visible.filter((c) => !ids.has(c.id)) };
     },
 
     async getCron(id, capability) {
+      if (capability.allowGuestActions) return authorizedCron(id, capability);
+      if (!(await inInternalRoom(capability))) return { ok: false, code: "not_found", message: `no cron ${id}` };
       const cron = await app.getCron(id);
       if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
-      if (await canAdministerCron(app, cron, capability)) return { ok: true, cron };
+      if (await administersCron(app, cron, capability)) {
+        const watchHere =
+          cron.watchKey &&
+          isPullKey(cron.watchKey) &&
+          cron.sessionRef &&
+          cron.owner === capability.actorId &&
+          !!cron.botActor === !!capability.botActor &&
+          (await watchOrigins(capability, conversationSessionRef(capability, cron.ownerScopeId)))?.includes(
+            cron.sessionRef,
+          );
+        return { ok: true, cron: await app.cronSharing(cron), ...(watchHere ? { watchHere: true } : {}) };
+      }
       const { visible } = await app.listCronsForViewer(capability.actorId);
       if (visible.some((c) => c.id === id)) return { ok: true, cron };
       return { ok: false, code: "forbidden", message: "not your cron" };
     },
 
     async getCronRuns(id, req, capability) {
-      const cron = await app.getCron(id);
-      if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
-      if (!(await canAdministerCron(app, cron, capability)))
-        return { ok: false, code: "forbidden", message: "not your cron" };
+      const auth = await authorizedCronRun(id, capability);
+      if (!auth.ok) return auth;
+      const { cron } = auth;
       if (req.limit !== undefined && (!Number.isSafeInteger(req.limit) || req.limit < 1)) {
         return { ok: false, code: "bad_request", message: "limit must be a positive integer" };
       }
@@ -536,28 +736,30 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       return { ok: true, cron, runs, total };
     },
 
-    async patchCron(id, req, capability, trial) {
-      const before = await app.getCron(id);
-      if (!before) return { ok: false, code: "not_found", message: `no cron ${id}` };
-      if (!(await canAdministerCron(app, before, capability)))
-        return { ok: false, code: "forbidden", message: "not your cron" };
+    async patchCron(id, req, capability) {
+      const rewritesTask = req.action !== undefined || req.text !== undefined;
+      const changesInstructions = rewritesTask || req.script !== undefined;
+      const auth = await authorizedCron(
+        id,
+        capability,
+        false,
+        changesInstructions ? canAdministerCron : administersCron,
+      );
+      if (!auth.ok) return auth;
+      const before = auth.cron;
       const patch = patchFromCronPatchRequest(before, req, capability);
       if ("ok" in patch) return patch;
-      if (req.script !== undefined && !(await ownsCron(app, before, capability.actorId)))
+      if (req.script !== undefined && !(await ownsCron(app, before, capability)))
         return { ok: false, code: "forbidden", message: "only the cron's owner can change its script" };
       if (req.script) {
         const script = cronScriptFrom(req.script, before, req);
         if (typeof script === "string") return { ok: false, code: "bad_request", message: script };
-        if (before.ownerScopeId !== capability.scopeId)
-          return { ok: false, code: "bad_request", message: CRON_SCRIPT_HOME_ONLY };
         patch.script = script;
       } else if (before.script && (req.script === null || req.text !== undefined)) patch.script = null;
-      const rewritesTask = req.action !== undefined || req.text !== undefined;
-      if (rewritesTask || patch.script)
-        Object.assign(patch, await cronTaskRewrite(app, before, capability.actorId, personAtKeyboard(capability)));
+      if (changesInstructions) Object.assign(patch, await cronTaskRewrite(app, before, capability));
       if (!cronPatchChanges(before, patch)) return { ok: true, cron: before };
       try {
-        const cron = await app.updateCron(id, patch, capability, trial);
+        const cron = await app.updateCron(id, patch, capability, trialIn(before, capability));
         if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
         const changeSummary: string[] = [];
         if (req.runtime !== undefined) changeSummary.push("runtime");
@@ -571,8 +773,10 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
         if (patch.script !== undefined) changeSummary.push("script");
         if (req.session !== undefined)
           changeSummary.push(req.session ? "tied to a session" : "untied from its session");
-        const detail: CronEditDetail =
-          req.schedule !== undefined ? { schedule: withDefaultTimezone(req.schedule, capability) } : {};
+        const detail: CronEditDetail = {
+          before,
+          ...(req.schedule !== undefined ? { schedule: withDefaultTimezone(req.schedule, capability) } : {}),
+        };
         await notifyEdit({ ...cron, owner: before.owner }, capability, changeSummary, detail);
         return { ok: true, cron };
       } catch (e) {
@@ -581,7 +785,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     },
 
     async noteCron(id, text, capability) {
-      const flattened = flattenFireNote(text);
+      const flattened = flatText(text);
       if (!flattened)
         return { ok: false, code: "bad_request", message: "the note is empty — say what the next fire should know" };
       const length = [...flattened].length;
@@ -599,10 +803,9 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
           message: "the note can't include the cron runtime context markers — write a plain report instead",
         };
       }
-      const cron = await app.getCron(id);
-      if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
-      if (!(await canAdministerCron(app, cron, capability)))
-        return { ok: false, code: "forbidden", message: "not your cron" };
+      const auth = await authorizedCron(id, capability, true, administersCronFires);
+      if (!auth.ok) return auth;
+      const { cron, ownFire } = auth;
       if (cron.archived) {
         return {
           ok: false,
@@ -617,7 +820,6 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
           message: `cron ${id}'s fires don't read shift-change notes (it is loop-backed, one-shot, or runs a raw !run/!scratch task) — publish durable handoff state to this conversation's Files with the upload helper listed in GET /v1/apis and verify success. Keep the published file ID in the consuming workflow for GET /v1/files/:id/content; these fires cannot recover it from a note. If publication is unavailable, report it and retain needed local state on a scoped computer.`,
         };
       }
-      const ownFire = capability.threadRef?.startsWith(`cron:${id}:fire:`) === true;
       const fireEntry = ownFire ? await app.latestCronFireForThread(id, capability.threadRef!) : undefined;
       const outcome = await app.setCronFireNote(
         id,
@@ -634,32 +836,27 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     },
 
     async deleteCron(id, capability) {
-      const cron = await app.getCron(id);
-      if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
-      if (!(await canAdministerCron(app, cron, capability)))
-        return { ok: false, code: "forbidden", message: "not your cron" };
+      const auth = await authorizedCron(id, capability, false, retiresCron);
+      if (!auth.ok) return auth;
       await app.deleteCron(id, capability);
-      await notifyEdit(cron, capability, ["deleted"]);
+      await notifyEdit(auth.cron, capability, ["deleted"]);
       return { ok: true };
     },
 
     async setCronEnabled(id, enabled, capability) {
-      const cron = await app.getCron(id);
-      if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
-      if (!(await canAdministerCron(app, cron, capability)))
-        return { ok: false, code: "forbidden", message: "not your cron" };
-      if (cron.enabled === enabled) return { ok: true, cron };
+      const auth = await authorizedCron(id, capability, false, enabled ? administersCron : retiresCron);
+      if (!auth.ok) return auth;
+      if (auth.cron.enabled === enabled) return { ok: true, cron: auth.cron };
       await app.setCronEnabled(id, enabled);
-      await notifyEdit(cron, capability, [`enabled=${enabled}`]);
+      await notifyEdit(auth.cron, capability, [`enabled=${enabled}`]);
       const after = await app.getCron(id);
-      return { ok: true, cron: after ?? cron };
+      return { ok: true, cron: after ?? auth.cron };
     },
 
     async runCron(id, capability) {
-      const cron = await app.getCron(id);
-      if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
-      if (!(await canAdministerCron(app, cron, capability)))
-        return { ok: false, code: "forbidden", message: "not your cron" };
+      const auth = await authorizedCronRun(id, capability);
+      if (!auth.ok) return auth;
+      const { cron } = auth;
       if (!scheduler)
         return {
           ok: false,
@@ -681,18 +878,11 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     },
 
     async retargetCron(id, destinationKey, capability) {
-      const cron = await app.getCron(id);
-      if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
-      if (!(await canAdministerCron(app, cron, capability)))
-        return { ok: false, code: "forbidden", message: "not your cron" };
+      const auth = await authorizedCron(id, capability, false, administersCronFires);
+      if (!auth.ok) return auth;
+      const { cron } = auth;
       const resolved = resolveCapabilityDestination(capability, destinationKey);
-      if (!resolved.ok) {
-        return {
-          ok: false,
-          code: "unknown_destination",
-          message: "destinationKey is not one of the destinations available for this conversation",
-        };
-      }
+      if (!resolved.ok) return UNKNOWN_DESTINATION;
       if (isDeepStrictEqual(cron.destination, resolved.destination)) return { ok: true, cron };
       const updated = await app.setCronDestination(id, resolved.destination, capability);
       const destLabel = capability.destinations?.find((d) => d.key === destinationKey)?.label;
@@ -700,31 +890,28 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       return { ok: true, cron: updated ?? cron };
     },
 
-    async createWebhook(req, capability, publicBase): Promise<WebhookCreateResult> {
-      if (!personAtKeyboard(capability)) {
-        return {
-          ok: false,
-          code: "forbidden",
-          message: "webhook registration requires a live turn started by its owner",
-        };
-      }
+    async createWebhook(req, capability, publicBase, signOff = unsigned): Promise<WebhookCreateResult> {
+      if (!carriesPersonAuthority(capability))
+        return { ok: false, code: "forbidden", message: "registering a webhook needs its owner's own authority" };
+      if (!(await inInternalRoom(capability)))
+        return { ok: false, code: "forbidden", message: "registering a webhook requires an all-internal conversation" };
       const resolved = resolveCapabilityDestination(capability, req.destinationKey);
-      if (!resolved.ok) {
-        return {
-          ok: false,
-          code: "unknown_destination",
-          message: "destinationKey is not one of the destinations available for this conversation",
-        };
-      }
+      if (!resolved.ok) return UNKNOWN_DESTINATION;
+      const home = await personaOwner(app, capability, req.persona ?? null, false, "webhook");
+      if (typeof home === "object") return home;
       const input: CreateWebhookInput = {
+        ...(req.title !== undefined ? { title: req.title } : {}),
         action: req.action,
         verification: req.verification,
         owner: capability.actorId,
         createdBy: capability.actorId,
-        ownerScopeId: capability.scopeId,
+        ownerScopeId: home ?? capability.scopeId,
         ...(req.filters?.length ? { filters: req.filters } : {}),
         ...(resolved.destination ? { destination: resolved.destination } : {}),
       };
+      const key = `webhook:${canonicalJson([req, input])}`;
+      if (!(await signOff(webhookSignOff(input, home, key))))
+        return { ok: false, code: "approval_required", message: SIGN_OFF_PENDING };
       try {
         const webhook = await app.createWebhook(input);
         const incomingPath = `/v1/webhooks/incoming/${webhook.id}`;
@@ -741,25 +928,42 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     },
 
     async listWebhooks(capability) {
+      if ("scopeId" in capability && !(await inInternalRoom(capability))) return [];
       const all = await app.listWebhooks();
-      const isActor = await app.personMatcher(capability.actorId);
-      const allowed = await Promise.all(all.map((webhook) => canAdministerWebhook(app, webhook, capability, isActor)));
+      const allowed = await app.loopAdministration(capability, all, true);
       return all.filter((_webhook, index) => allowed[index]);
     },
 
-    async disableWebhook(id, capability) {
-      const webhook = await app.getWebhook(id);
-      if (!webhook) return { ok: false, code: "not_found", message: `no webhook ${id}` };
-      if (!(await canAdministerWebhook(app, webhook, capability)))
-        return { ok: false, code: "forbidden", message: "not your webhook" };
-      await app.setWebhookEnabled(id, false);
+    async listWebhookEvents(id, viewer) {
+      const auth = await authorizedWebhook(id, viewer, "history");
+      if (!auth.ok) return auth;
+      return { ok: true, events: await app.listWebhookEvents(auth.webhook.id, viewer.actorId) };
+    },
+
+    async setWebhookEnabled(id, enabled, viewer, signOff = unsigned) {
+      const auth = await authorizedWebhook(id, viewer, enabled ? "enable" : "disable");
+      if (!auth.ok) return auth;
+      const summary = `${enabled ? "Enable" : "Disable"} webhook ${id}`;
+      if (!(await signOff({ summary, key: summary, decision: summary })))
+        return { ok: false, code: "approval_required", message: SIGN_OFF_PENDING };
+      await app.setWebhookEnabled(
+        id,
+        enabled,
+        auth.owner ? undefined : { webhook: auth.webhook, editorId: viewer.actorId },
+      );
       return { ok: true };
     },
 
-    async updateWebhook(id, patch, capability) {
-      if (!personAtKeyboard(capability))
-        return { ok: false, code: "forbidden", message: "editing a webhook requires a live turn started by its owner" };
-      return editWebhookTask(app, id, patch.action, capability.actorId);
+    async updateWebhook(id, patch, viewer, signOff = unsigned) {
+      const invalid = validateWebhookPatch(patch);
+      if (invalid) return invalid;
+      const auth = await authorizedWebhook(id, viewer, "update");
+      if (!auth.ok) return auth;
+      const summary = `Update webhook ${id}`;
+      if (!(await signOff({ summary, key: `${summary}:${JSON.stringify(patch)}`, decision: { ...patch } })))
+        return { ok: false, code: "approval_required", message: SIGN_OFF_PENDING };
+      const webhook = await app.updateWebhook(id, patch);
+      return webhook ? { ok: true, webhook } : { ok: false, code: "not_found", message: `no webhook ${id}` };
     },
 
     readSoul(capability) {
@@ -773,7 +977,6 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     async writeSoul(content, capability, expectedVersion) {
       try {
         const version = await app.updateSoul(capability.scopeId, content, capability.actorId, {
-          allowSharedScope: capability.botActor !== true,
           botActor: capability.botActor === true,
           expectedVersion,
           sessionId: capability.sessionId,
@@ -788,11 +991,52 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       }
     },
 
-    async shareArtifact(req, capability): Promise<ShareArtifactResult> {
+    async shareAccess(type, id, capability, tenant): Promise<ShareAccessResult> {
+      const home = await app.getArtifactHome(tenant, type, id);
+      if (!home || !(await inShareAudience(app, type, home, capability)))
+        return { ok: false, code: "not_found", message: `no ${ARTIFACT_NOUN[type]} "${id}"` };
+      const cron = type === "cron" ? await app.getCron(home.id) : null;
+      if (!(await canShareArtifact(app, type, home, cron, capability)))
+        return {
+          ok: false,
+          code: "forbidden",
+          message: `only someone who manages this ${ARTIFACT_NOUN[type]} can see and change who it is shared with`,
+        };
+      const [canSetPublic, baseAccess] = await Promise.all([
+        type === "deploy"
+          ? app.canSetAppPublic(home.id, { createdBy: capability.actorId, botActor: capability.botActor })
+          : Promise.resolve(false),
+        type === "deploy" ? app.appGrantees(home.id) : app.grantees(tenant, home.ownerScopeId, home.grantRef),
+      ]);
+      return {
+        ok: true,
+        type,
+        id: home.id,
+        owner: home.ownerScopeId,
+        offers: shareOffers(type, home, canSetPublic),
+        access: [
+          ...baseAccess,
+          ...(cron ? await app.cronCopies(cron.id) : []).map((c) => ({
+            scope: scopeId("personal", c.owner),
+            permission: "read" as const,
+            status: c.status,
+          })),
+        ],
+      };
+    },
+
+    async shareArtifact(req, capability, signOff = unsigned): Promise<ShareArtifactResult> {
+      const personAuthority = carriesPersonAuthority(capability);
+      if (capability.allowGuestActions && (req.type !== "deploy" || req.move))
+        return { ok: false, code: "forbidden", message: "Only app access can be changed in a guest chat." };
+      if (req.type === "deploy" && !personAuthority && !capability.allowGuestActions)
+        return { ok: false, code: "forbidden", message: "changing who can reach an app needs its owner's authority" };
       const permission: Permission = req.permission === "write" ? "write" : "read";
+      const remove = !req.move && req.permission === "none";
       const notify = { notify: req.notify };
-      const home = await app.getArtifactHome(req.type, req.id);
-      if (!home)
+      const tenant = ambientTenant();
+      const home = await app.getArtifactHome(tenant, req.type, req.id);
+      if (!home || !(await inShareAudience(app, req.type, home, capability)))
         return {
           ok: false,
           code: "not_found",
@@ -802,7 +1046,9 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
               : `no ${req.type} "${req.id}"`,
         };
       const sourceWithheld =
-        req.type === "skill" ? capability.botActor === true : req.type === "file" && isOwnScopeBotWork(capability);
+        req.type === "skill"
+          ? capability.botActor === true
+          : (req.type === "file" || req.type === "meeting") && isOwnScopeBotWork(capability);
       if (!loadsScopeContext(capability.actorId, home.ownerScopeId, sourceWithheld))
         return {
           ok: false,
@@ -829,53 +1075,106 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
           message: "a Slack bot's work cannot share or move anything into a person's own library",
         };
       const toKind = parseScopeId(toScope).kind;
+      const reachesTarget = async () =>
+        (await app.belongsToScope(capability.actorId, toScope)) ||
+        (req.type === "deploy" &&
+          (toKind === "channel" || toKind === "group" || toKind === "team") &&
+          (await asOrgAdmin(app, capability)));
 
       const isOrg = toKind === "org";
-      const orgSkillCede = isOrg && req.type === "skill";
+      const orgSkillCede = isOrg && req.type === "skill" && !remove;
 
       const cron = req.type === "cron" ? await app.getCron(home.id) : null;
-      if (cron && permission === "write" && cron.ownerScopeId.startsWith("personal:"))
+      const copyTo =
+        cron && deliversToOwner(cron) && toKind === "personal" && permission === "read" && !req.move
+          ? parseScopeId(toScope).ref
+          : undefined;
+      if (!remove && permission === "write" && !shareOffers(req.type, home).manage)
         return {
           ok: false,
           code: "bad_request",
-          message: "a personal cron runs with your whole keychain, so it can't be shared for editing",
+          message:
+            req.type === "meeting"
+              ? "a meeting can only be shared for viewing"
+              : "a personal cron runs with your whole keychain, so it can't be shared for editing",
         };
-      if (
-        !orgSkillCede &&
-        !(
-          (await personOrOwningBot(capability, () => app.samePerson(home.createdBy, capability.actorId), cron)) &&
-          (cron
-            ? await ownsCron(app, cron, capability.actorId)
-            : await app.canManageArtifactHome(home.ownerScopeId, home.createdBy, capability.actorId))
-        )
-      ) {
+      const ceding = !orgSkillCede || (personAuthority && (await app.administersScope(capability.actorId, toScope)));
+      if (!ceding)
         return {
           ok: false,
           code: "forbidden",
-          message: cron
-            ? "only the cron's owner can share it"
-            : `only the ${req.type}'s owner (or a member of its shared home) can share or move it`,
+          message: "only an org admin, or an org owner who manages the skill, can promote it org-wide",
+        };
+      const noun = ARTIFACT_NOUN[req.type];
+      if (!(await canShareArtifact(app, req.type, home, cron, capability)))
+        return { ok: false, code: "forbidden", message: `only someone who manages this ${noun} can share it` };
+      if (cron && !remove && permission === "write" && !(await administersCronFires(app, cron, capability)))
+        return {
+          ok: false,
+          code: "forbidden",
+          message: "only the cron's owner can grant write on a cron that runs as them",
+        };
+      if (req.move && !(await managesHome(app, req.type, home, capability)))
+        return { ok: false, code: "forbidden", message: `only the ${noun}'s owner can move it; share it instead` };
+      if (
+        toScope === home.ownerScopeId &&
+        !(await app.canManageArtifactHome(home.ownerScopeId, home.createdBy, capability.actorId))
+      )
+        return { ok: false, code: "forbidden", message: `only the ${noun}'s owner can change their own access` };
+      const sharedTarget = toKind === "channel" || toKind === "group" || toKind === "team" || toKind === "persona";
+      const deployPersonTransfer = req.type === "deploy" && toKind === "personal" && personAuthority;
+      if (
+        !remove &&
+        (sharedTarget || (req.move && !deployPersonTransfer && !orgSkillCede)) &&
+        !(await reachesTarget())
+      ) {
+        if (!sharedTarget)
+          return {
+            ok: false,
+            code: "forbidden",
+            message: `you can only move a ${req.type} into a context you belong to — to give it to a teammate, share it (a grant) instead`,
+          };
+        return {
+          ok: false,
+          code: "forbidden",
+          message:
+            toKind === "persona"
+              ? `you can't ${req.move ? "move" : "share"} into ${target.label} — you need write or owner access on that persona`
+              : `you can't ${req.move ? "move" : "share"} into ${target.label} — you're not a member of that context`,
         };
       }
-      if (
-        (toKind === "channel" || toKind === "group" || toKind === "team") &&
-        !(await app.belongsToScope(capability.actorId, toScope))
-      ) {
-        return {
-          ok: false,
-          code: "forbidden",
-          message: `you can't ${req.move ? "move" : "share"} into ${target.label} — you're not a member of that context`,
-        };
+      const needsCard = (req.type === "deploy" && !remove) || orgSkillCede;
+      if (needsCard) {
+        const step = await shareSignOff(app, req, home, toScope, target.label, permission, orgSkillCede);
+        if (!(await signOff(step))) return { ok: false, code: "approval_required", message: SIGN_OFF_PENDING };
       }
 
+      const shared = { type: req.type, id: home.id, target: { scope: toScope, label: target.label }, permission };
       try {
+        if (copyTo && remove) await app.unshareCron(home.id, copyTo);
+        if (copyTo && !remove) {
+          const homeTarget = parseScopeId(cron!.destination?.audienceScopeId ?? cron!.ownerScopeId);
+          if (homeTarget.kind === "personal" && (await app.samePerson(copyTo, homeTarget.ref)))
+            return {
+              ok: false,
+              code: "bad_request",
+              message: (await app.samePerson(copyTo, capability.actorId))
+                ? "that cron is already yours"
+                : "that cron already posts to their DM",
+            };
+          const { copy, existed, note } = await app.shareCron(home.id, copyTo, capability.actorId);
+          return {
+            ok: true,
+            verb: "share",
+            type: req.type,
+            id: home.id,
+            target: { scope: toScope, label: target.label },
+            permission,
+            copy: { id: copy.id, enabled: copy.enabled, existed, ...(note ? { note } : {}) },
+          };
+        }
         if (orgSkillCede) {
-          const promoted = await app.promoteSkill(
-            home.id,
-            toScope,
-            capability.actorId,
-            capability.liveActor === true && personAtKeyboard(capability),
-          );
+          const promoted = await app.promoteSkill(home.id, toScope, capability.actorId, personAuthority);
           return {
             ok: true,
             verb: "promote",
@@ -887,45 +1186,20 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
         }
 
         if (req.move) {
-          const deployPersonTransfer =
-            req.type === "deploy" &&
-            toKind === "personal" &&
-            capability.liveActor === true &&
-            personAtKeyboard(capability);
-          if (toKind === "persona" && req.type !== "skill" && req.type !== "file") {
-            return {
-              ok: false,
-              code: "forbidden",
-              message: `a persona holds skills, files and notes; a ${req.type} can't move into one`,
-            };
-          }
-          if (!deployPersonTransfer && !(await app.belongsToScope(capability.actorId, toScope))) {
-            return {
-              ok: false,
-              code: "forbidden",
-              message: `you can only move a ${req.type} into a context you belong to — to give it to a teammate, share it (a grant) instead`,
-            };
-          }
           if (
             req.type === "skill" &&
-            !personAtKeyboard(capability) &&
+            !personAuthority &&
             (isMultiMemberSkillScope(home.ownerScopeId) || isMultiMemberSkillScope(toScope))
           ) {
-            return { ok: false, code: "forbidden", message: SHARED_SKILL_TRIGGER_REFUSAL };
+            return { ok: false, code: "forbidden", message: SHARED_SKILL_REFUSAL };
           }
-          await app.moveArtifactHome(req.type, home.id, toScope, capability.actorId);
-          return {
-            ok: true,
-            verb: "move",
-            type: req.type,
-            id: home.id,
-            target: { scope: toScope, label: target.label },
-            permission,
-          };
+          await app.moveArtifactHome(tenant, req.type, home.id, toScope, capability.actorId);
+          return { ok: true, verb: "move", ...shared };
         }
 
+        const verb = remove ? "unshare" : "share";
         const invite =
-          req.type === "deploy" && req.email !== undefined && permission === "read"
+          req.type === "deploy" && req.email !== undefined && permission === "read" && !remove
             ? await app.inviteToApp(
                 home.id,
                 req.email,
@@ -933,9 +1207,11 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
                 notify,
               )
             : undefined;
-        if (!invite)
+        if (invite) return { ok: true, verb, ...shared, invitation: invite.invitation };
+        if (remove) await app.revokeGrant(tenant, home.ownerScopeId, home.grantRef, toScope, capability.actorId);
+        else
           await app.grant(
-            ambientTenant(),
+            tenant,
             {
               ownerScopeId: home.ownerScopeId,
               ref: home.grantRef,
@@ -945,19 +1221,12 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
             },
             notify,
           );
-        return {
-          ok: true,
-          verb: "share",
-          ...(invite ? { invitation: invite.invitation } : {}),
-          type: req.type,
-          id: home.id,
-          target: { scope: toScope, label: target.label },
-          permission,
-        };
+        return { ok: true, verb, ...shared };
       } catch (e) {
-        if (e instanceof AdminError) {
+        if (e instanceof AdminError || (e instanceof DeployAccessError && e.code === "forbidden")) {
           return { ok: false, code: "forbidden", message: errMessage(e) };
         }
+        if (e instanceof DeployAccessError) return { ok: false, code: e.code, message: errMessage(e) };
         return { ok: false, code: "share_failed", message: errMessage(e) };
       }
     },

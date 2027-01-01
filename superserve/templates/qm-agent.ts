@@ -13,7 +13,7 @@ import {
   templateNameForRelease,
 } from "./common.ts";
 
-const CLAUDE_CODE_VERSION = "2.1.210";
+const CLAUDE_CODE_INSTALL_VERSION = "2.1.210";
 const CODEX_VERSION = "0.144.4";
 const GH_VERSION = "2.93.0";
 const GH_SHA256_AMD64 = "02d1290eba130e0b896f3709ffff22e1c75a51475ddb70476a85abc6b5807af0";
@@ -55,7 +55,7 @@ function sh(lines: string[]): string {
 }
 
 function buildSteps(): BuildStep[] {
-  const xApi = readFileSync(join(REPO_ROOT, "fly", "tools", "x-api"), "utf8");
+  const xApi = readFileSync(join(REPO_ROOT, "fly/tools/x-api"), "utf8");
   if (xApi.includes("\nQM_X_API_EOF\n")) throw new Error("x-api contains the heredoc delimiter");
   return [
     { env: { key: "DEBIAN_FRONTEND", value: "noninteractive" } },
@@ -80,7 +80,7 @@ function buildSteps(): BuildStep[] {
     {
       run: sh([
         "npm install -g --allow-scripts=@anthropic-ai/claude-code" +
-          ` @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} @openai/codex@${CODEX_VERSION}`,
+          ` @anthropic-ai/claude-code@${CLAUDE_CODE_INSTALL_VERSION} @openai/codex@${CODEX_VERSION}`,
         "npm cache clean --force",
         "claude --version",
         "codex --version",

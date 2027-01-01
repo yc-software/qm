@@ -1,14 +1,20 @@
 import { trimTrailingSlashes } from "../util/text.ts";
+import { isDnsLabel } from "../../plugins/chassis/src/dns-label.ts";
 import { randomUUID } from "node:crypto";
-import type { ScopeId } from "../types.ts";
+import { parseScopeId, scopeId, type ScopeId } from "../types.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import type { ClaimedRow } from "../tenants/claim.ts";
-import { APP_TABLES, NAME_INDEX } from "./page-views.ts";
+import { NAME_INDEX } from "./page-views.ts";
 import { tenantAppHandle } from "../tenants/settings.ts";
-import { appHostLabel } from "../tenants/app-handle.ts";
+import { APP_HOSTS_KEY, appAddressTakenError, appHostLabel } from "../tenants/app-handle.ts";
+import { samePerson } from "../directory/person.ts";
+import type { Icon } from "../util/icon.ts";
 import {
   createDeployGitStore,
+  deployCommitRef,
+  deployCurrentGitRef,
+  type DeployGitBlobRef,
   type DeployGitInputFile,
   type DeployGitStoreOptions,
   type DeployGitTreeFile,
@@ -42,9 +48,9 @@ export function appSubdomainUrlOf(
   appsDomain: string | undefined,
 ): string | undefined {
   const handle = tenantAppHandle();
-  return appsDomain && handle
-    ? `https://${appHostLabel(handle, d.name ?? d.id)}.${appsDomain.toLowerCase()}/`
-    : undefined;
+  if (!appsDomain || !handle) return undefined;
+  const label = appHostLabel(handle, d.name ?? d.id);
+  return isDnsLabel(label) ? `https://${label}.${appsDomain.toLowerCase()}/` : undefined;
 }
 
 export function appUrlOf(
@@ -87,17 +93,61 @@ export interface PublishedApp {
   defaultAudience?: DefaultAudienceSnapshot;
   name?: string;
   displayName?: string;
+  icon?: Icon;
   currentVersion: number;
   status: AppStatus;
   endpoint: DeployEndpoint | null;
 
   alwaysOn?: boolean;
   embedAncestors?: string[];
+  thumbnailAt?: number;
   connectors?: string[];
+  seed?: string;
+  seedHash?: string;
   public?: true;
   lastAccessAt?: number;
   appliedVersion?: number;
   versions: AppVersion[];
+}
+
+export function ownsAppInScope(
+  app: Pick<PublishedApp, "createdInScope" | "ownerScopeId">,
+  actorId: string,
+  scope: ScopeId,
+) {
+  return app.createdInScope === scope && app.ownerScopeId === scopeId("personal", actorId);
+}
+
+export function appSummary({
+  id,
+  name,
+  currentVersion,
+  status,
+}: Pick<PublishedApp, "id" | "name" | "currentVersion" | "status">) {
+  return { id, name, currentVersion, status };
+}
+
+export function isPersonalOwnerScope(ownerScopeId: ScopeId): boolean {
+  const { kind, ref } = parseScopeId(ownerScopeId);
+  return kind === "personal" && ref.length > 0;
+}
+
+export function isPublicApp(d: Pick<PublishedApp, "ownerScopeId" | "public"> | null | undefined): boolean {
+  return d?.public === true && isPersonalOwnerScope(d.ownerScopeId);
+}
+
+export function inPublisherLibrary(d: Pick<PublishedApp, "ownerScopeId" | "createdBy">): boolean {
+  return d.ownerScopeId === scopeId("personal", d.createdBy);
+}
+
+export function lentConnectors(
+  d: Pick<PublishedApp, "ownerScopeId" | "createdBy" | "connectors" | "public">,
+): string[] {
+  return !d.public && inPublisherLibrary(d) ? (d.connectors ?? []) : [];
+}
+
+export interface AppThumbnail {
+  html: string;
 }
 
 export interface AppDraft {
@@ -133,13 +183,18 @@ export interface DeployStore {
       name?: string;
       createdInScope?: ScopeId;
       alwaysOn?: boolean;
+      seed?: string;
+      seedHash?: string;
     } & VersionInput,
   ): Promise<PublishedApp>;
+  findSeeded(createdBy: string, seed: string): Promise<PublishedApp | null>;
+  setSeedHash(id: string, seedHash: string): Promise<void>;
   addVersion(id: string, input: VersionInput): Promise<AppVersion>;
   addVersionFromCommit(id: string, commit: string): Promise<AppVersion | null>;
   get(id: string): Promise<PublishedApp | null>;
   getByName(name: string): Promise<PublishedApp | null>;
   list(): Promise<PublishedApp[]>;
+  listOwnedAppsInScope(actorId: string, scope: ScopeId): Promise<ReturnType<typeof appSummary>[]>;
   claimTenants(): Promise<ClaimedRow[]>;
   setCurrentVersion(id: string, version: number): Promise<void>;
   setVersionImage(id: string, version: number, image: string): Promise<void>;
@@ -148,8 +203,11 @@ export interface DeployStore {
   setName(id: string, name: string): Promise<void>;
   setOwnerScope(id: string, ownerScopeId: ScopeId): Promise<void>;
   setDisplayName(id: string, displayName: string | undefined): Promise<void>;
+  setIcon(id: string, icon: Icon | undefined): Promise<void>;
   setAlwaysOn(id: string, alwaysOn: boolean): Promise<void>;
   setEmbedAncestors(id: string, embedAncestors: string[]): Promise<void>;
+  setThumbnail(id: string, html: string, at: number): Promise<void>;
+  thumbnailOf(id: string): Promise<string | null>;
   setConnectors(id: string, connectors: string[] | undefined): Promise<void>;
   setPublic(id: string, isPublic: boolean): Promise<void>;
   setDefaultAudience(id: string, snapshot: DefaultAudienceSnapshot): Promise<void>;
@@ -159,7 +217,7 @@ export interface DeployStore {
   treeOf(id: string, version: number): Promise<DeployGitTreeFile[] | null>;
   commitTreeOf(id: string, commit: string): Promise<DeployGitTreeFile[]>;
   filesOf(id: string, commit: string, paths?: string[]): Promise<DeployGitInputFile[]>;
-  filesIn(id: string, entries: readonly Pick<DeployGitTreeFile, "path" | "sha">[]): Promise<DeployGitInputFile[]>;
+  filesIn(id: string, entries: readonly DeployGitBlobRef[]): Promise<DeployGitInputFile[]>;
   bundleOf(id: string, commit: string): Promise<Uint8Array>;
   commitDraft(id: string, files: DeployGitInputFile[], parent: string, deletedPaths?: string[]): Promise<string>;
   keepCommit(id: string, commit: string): Promise<void>;
@@ -175,12 +233,12 @@ export interface DeployStore {
 export interface DeployStoreBackings {
   deployments: DurableMap<PublishedApp>;
   drafts: DurableMap<AppDraft>;
+  thumbnails: DurableMap<AppThumbnail>;
   git?: DeployGitStoreOptions;
   pg: PgPool;
   touchDebounceMs?: number;
 }
 
-const CURRENT_REF = "refs/heads/current";
 const versionRef = (version: number): string => `refs/versions/${version}`;
 const TOUCH_DEBOUNCE_MS = 60_000;
 
@@ -192,32 +250,16 @@ interface DeployAccess {
 }
 
 function createPgDeployAccess(pg: PgPool): DeployAccess {
-  for (const migration of APP_TABLES) pg.registerMigration(migration);
-  let readyP: Promise<void> | null = null;
-  function ready(): Promise<void> {
-    if (!readyP) {
-      readyP = (async () => {
-        for (const migration of APP_TABLES) await pg.migrate(migration);
-      })().catch((e) => {
-        readyP = null;
-        throw e;
-      });
-    }
-    return readyP;
-  }
   return {
     async readOne(id) {
-      await ready();
       const rows = await pg.q("SELECT last_access_at FROM deployment_access WHERE id = $1", [id]);
       return rows.length ? Number(rows[0]!.last_access_at) : null;
     },
     async readAll() {
-      await ready();
       const rows = await pg.q("SELECT id, last_access_at FROM deployment_access");
       return new Map(rows.map((row) => [row.id as string, Number(row.last_access_at)]));
     },
     async write(id, at) {
-      await ready();
       const res = await pg.query(
         `INSERT INTO deployment_access (id, last_access_at)
          SELECT d.id, $2::bigint FROM deployments d WHERE d.id = $1
@@ -227,7 +269,6 @@ function createPgDeployAccess(pg: PgPool): DeployAccess {
       return res.rowCount > 0;
     },
     async findByName(name) {
-      await ready();
       const rows = await pg.q("SELECT json FROM deployments WHERE json->>'name' = $1 ORDER BY id LIMIT 1", [name]);
       return rows.length ? (rows[0]!.json as PublishedApp) : null;
     },
@@ -239,9 +280,9 @@ export function deployTouchDebounceMs(reapTtlMs?: number): number {
   return Math.min(TOUCH_DEBOUNCE_MS, Math.floor(reapTtlMs / 4));
 }
 
-function isNameConflict(e: unknown): boolean {
+function conflictOn(e: unknown): string | undefined {
   const err = e as { code?: string; constraint?: string } | null;
-  return err?.code === "23505" && err?.constraint === NAME_INDEX;
+  return err?.code === "23505" ? err.constraint : undefined;
 }
 
 export function createDeployStore(backing: DeployStoreBackings): DeployStore {
@@ -259,7 +300,10 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
     try {
       await write();
     } catch (e) {
-      if (isNameConflict(e)) throw new Error(`app name taken: ${name}`, { cause: e });
+      const constraint = conflictOn(e);
+      if (constraint === NAME_INDEX) throw new Error(`app name taken: ${name}`, { cause: e });
+      if (constraint === APP_HOSTS_KEY)
+        throw new Error(appAddressTakenError(appHostLabel(tenantAppHandle() ?? "", name ?? "")), { cause: e });
       throw e;
     }
   }
@@ -294,12 +338,12 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
   async function updateVersionRef(appId: string, version: AppVersion): Promise<void> {
     if (!version.commit) return;
     await git.setRef(appId, versionRef(version.version), version.commit);
-    await git.setRef(appId, `refs/deploy-commits/${version.commit}`, version.commit);
+    await git.setRef(appId, deployCommitRef(version.commit), version.commit);
   }
 
   async function updateAppliedRef(appId: string, commit: string | undefined): Promise<void> {
-    if (commit) await git.setRef(appId, CURRENT_REF, commit);
-    else await git.deleteRef(appId, CURRENT_REF);
+    if (commit) await git.setRef(appId, deployCurrentGitRef, commit);
+    else await git.deleteRef(appId, deployCurrentGitRef);
   }
 
   return {
@@ -313,12 +357,14 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
         ...(input.name ? { name: input.name } : {}),
         ...(input.createdInScope ? { createdInScope: input.createdInScope } : {}),
         ...(input.alwaysOn ? { alwaysOn: true } : {}),
+        ...(input.seed ? { seed: input.seed } : {}),
+        ...(input.seedHash ? { seedHash: input.seedHash } : {}),
         currentVersion: 1,
         status: "stopped",
         endpoint: null,
         versions: [v],
       };
-      await writeNamed(d.name, () => backingMap.put(d.id, d));
+      await writeNamed(d.name ?? d.id, () => backingMap.put(d.id, d));
       await updateVersionRef(d.id, v);
       return d;
     },
@@ -372,8 +418,24 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
         : ((await backingMap.all()).find((x) => x.name === name) ?? null);
       return d ? withAccess(d, await access.readOne(d.id)) : null;
     },
+    async findSeeded(createdBy, seed) {
+      const mine = await backingMap.select({ where: { field: "createdBy", anyOfFold: [createdBy] } });
+      const d = mine.find((x) => x.seed === seed && samePerson(x.createdBy, createdBy));
+      return d ? withAccess(d, await access.readOne(d.id)) : null;
+    },
     claimTenants() {
       return backingMap.claimTenants();
+    },
+    async listOwnedAppsInScope(actorId, scope) {
+      const apps = await backingMap.select({
+        where: {
+          field: "createdInScope",
+          anyOfFold: [scope],
+          and: { field: "ownerScopeId", anyOfFold: [scopeId("personal", actorId)] },
+        },
+        omit: ["versions"],
+      });
+      return apps.filter((app) => ownsAppInScope(app, actorId, scope)).map(appSummary);
     },
     async list() {
       const [ds, accessAt] = await Promise.all([backingMap.all(), access.readAll()]);
@@ -404,16 +466,33 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
       await writeNamed(name, () => backingMap.merge(id, { name }));
     },
     async setOwnerScope(id, ownerScopeId) {
-      await backingMap.merge(id, { ownerScopeId });
+      await backingMap.update(id, (d) => {
+        const next: PublishedApp = { ...d, ownerScopeId };
+        if (!isPublicApp(d) || !isPersonalOwnerScope(ownerScopeId)) delete next.public;
+        return next;
+      });
     },
     async setDisplayName(id, displayName) {
       await backingMap.merge(id, { displayName: displayName || undefined });
+    },
+    async setIcon(id, icon) {
+      await backingMap.merge(id, { icon });
     },
     async setAlwaysOn(id, alwaysOn) {
       await backingMap.merge(id, { alwaysOn } as Partial<PublishedApp>);
     },
     async setEmbedAncestors(id, embedAncestors) {
       await backingMap.merge(id, { embedAncestors } as Partial<PublishedApp>);
+    },
+    async setThumbnail(id, html, at) {
+      await backing.thumbnails.put(id, { html });
+      await backingMap.merge(id, { thumbnailAt: at });
+    },
+    async thumbnailOf(id) {
+      return (await backing.thumbnails.get(id))?.html ?? null;
+    },
+    async setSeedHash(id, seedHash) {
+      await backingMap.merge(id, { seedHash });
     },
     async setConnectors(id, connectors) {
       await backingMap.merge(id, { connectors });
@@ -451,7 +530,7 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
     filesOf: (id, commit, paths) => git.filesOf(id, commit, paths),
     filesIn: (id, entries) => git.filesIn(id, entries),
     bundleOf: (id, commit) => git.bundle(id, commit),
-    keepCommit: (id, commit) => git.setRef(id, `refs/deploy-commits/${commit}`, commit),
+    keepCommit: (id, commit) => git.setRef(id, deployCommitRef(commit), commit),
     commitDraft: (id, files, parent, deletedPaths) =>
       git.commit({
         deploymentId: id,
@@ -460,7 +539,7 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
         ...(deletedPaths ? { deletedPaths } : {}),
         parent,
         message: "live edit",
-        ref: CURRENT_REF,
+        ref: deployCurrentGitRef,
       }),
     draftOf: (id) => backing.drafts.get(id),
     putDraft: (draft) => backing.drafts.put(draft.deploymentId, draft),
@@ -471,5 +550,3 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
     repoUrl: (id) => git.repoUrl(id),
   };
 }
-
-export const deployCurrentGitRef = CURRENT_REF;

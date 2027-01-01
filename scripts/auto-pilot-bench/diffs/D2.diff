@@ -1,0 +1,13 @@
+diff --git a/src/admin/users.js b/src/admin/users.js
+index 96997ef..89d160e 100644
+--- a/src/admin/users.js
++++ b/src/admin/users.js
+@@ -21,3 +21,8 @@ adminUsers.post("/admin/users", requireAction("users:manage"), async (req, res)
+   await sendMail(email, "Welcome", render("welcome.txt"));
+   res.redirect("/admin/users");
+ });
++
++adminUsers.post("/admin/users/:id/role", async (req, res) => {
++  await query("UPDATE users SET role = $1 WHERE id = $2", [req.body.role, req.params.id]);
++  res.redirect("/admin/users");
++});

@@ -5,12 +5,8 @@ import { createMicrovmApi } from "../src/sandbox/aws-microvm-api.ts";
 import { scopeId } from "../src/types.ts";
 import { scopeStorageKey } from "../cli/src/scope-storage-key.ts";
 import { createNoopAdvisoryLock } from "../src/persistence/advisory-lock.ts";
-import { createPostgresMapFactory } from "../src/persistence/durable-map.ts";
-
-const databaseUrl = process.env.DATABASE_URL;
-if (!databaseUrl) throw new Error("DATABASE_URL is required");
-const maps = createPostgresMapFactory(databaseUrl);
-const smokeMap = <T>(name: string) => maps.map<T>(`smoke_${name}_${Date.now()}`);
+import { errMessage } from "../src/util/errors.ts";
+import { smokeMap } from "./smoke-map.ts";
 
 const region = process.env.AWS_SANDBOX_REGION ?? "us-west-2";
 const profile = process.env.AWS_SANDBOX_PROFILE ?? "dev";
@@ -69,7 +65,9 @@ async function main(): Promise<void> {
 
     log("simulating the body dying (8h cap / external terminate)...");
     await api.terminate(bodyId);
-    await api.waitForState(bodyId, "TERMINATED", { timeoutMs: 60_000 }).catch(() => {});
+    await api
+      .waitForState(bodyId, "TERMINATED", { timeoutMs: 60_000 })
+      .catch((e) => log("wait for TERMINATED failed:", errMessage(e)));
 
     log("provision #3 (fresh body, rehydrate $HOME from S3)...");
     const h3 = await sandbox.provision(scope);
@@ -82,11 +80,13 @@ async function main(): Promise<void> {
     log("\n=== ALL LIVE ASSERTIONS PASSED ===");
   } finally {
     log("cleanup: terminate body + delete S3 snapshot...");
-    if (bodyId) await api.terminate(bodyId).catch(() => {});
+    if (bodyId) await api.terminate(bodyId).catch((e) => log("terminate failed:", errMessage(e)));
     const { S3Client, DeleteObjectCommand } = await import("@aws-sdk/client-s3");
     const s3 = new S3Client({ region, profile });
     const key = `sandbox-smoke/${scopeStorageKey(scope)}.tar`;
-    await s3.send(new DeleteObjectCommand({ Bucket: s3Bucket, Key: key })).catch(() => {});
+    await s3
+      .send(new DeleteObjectCommand({ Bucket: s3Bucket, Key: key }))
+      .catch((e) => log("snapshot delete failed:", errMessage(e)));
     log("done");
   }
 }

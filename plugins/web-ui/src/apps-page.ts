@@ -1,25 +1,24 @@
-import { openAppPermissions } from "./app-permissions";
+import { shareButton } from "./share-dialog";
 import { html, nothing, render, type TemplateResult } from "lit";
+import { keyed } from "lit/directives/keyed.js";
 import { live } from "lit/directives/live.js";
-import { Archive, Check, Copy, ExternalLink, Plus, RotateCcw, Trash2, X } from "lucide";
-import { api } from "./core-bridge";
+import { repeat } from "lit/directives/repeat.js";
+import { AppWindow, Archive, Check, Copy, ExternalLink, Plus, RotateCcw, Trash2, X } from "lucide";
+import { isPinned, onPinsChange, pinButton, pinsState, refreshPins, startAppDrag } from "./app-pins";
+import { api, withBase } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { copyText, relTime } from "./ui";
 import { icon } from "./icons";
-import { listBackLink, listPageTpl } from "./list-page";
+import { listBackLink, listDivider, listPageTpl } from "./list-page";
 import { contextsState, ensureContexts, scopeChip } from "./contexts";
-import { scopedSession, scopedViewTopbar } from "./session-scope";
 import { appState } from "./shell";
 import { focusDialogCancel, restoreDialogFocus, trapDialogFocus } from "./dialog-focus";
-import { withAppDetailNotice, withAppListNotice, withoutAppDetailNotice, type AppNotices } from "./app-notices";
 import {
   appAfterRestore,
   appActionView,
-  appArchiveUndoAvailable,
   appCanManage as canManage,
   appContextScope,
   appInScope,
-  appListRefreshCanRedraw,
   appListAfterRestoreRefresh,
   appLatestAt,
   appSlug,
@@ -27,12 +26,13 @@ import {
   appTabEmptyMessage,
   appTitle,
   filterApps,
-  friendlyPrincipal,
   type AppTab,
   type AppView,
 } from "./app-view";
 import { tip } from "./tooltip";
+import { listLayoutToggle, readListLayout, saveListLayout, type ListLayout } from "./list-layout";
 import { deepLinkPath, UI_BASE } from "./deep-link";
+import { friendlyPrincipal, scopePersonLabel } from "./scope-labels";
 
 const APP_TABS: Array<{ value: AppTab; label: string }> = [
   { value: "yours", label: "Yours" },
@@ -49,7 +49,7 @@ const APP_EDIT_FIELDS: Record<AppEditField, { endpoint: string; savedValue: (d: 
 };
 
 let appList: AppView[] = [];
-let appNotices: AppNotices = { list: "", detail: null };
+const appNotices: { list: string; detail: { id: string; text: string } | null } = { list: "", detail: null };
 let appLoading = false;
 let appScope: string | null = null;
 let appQuery = "";
@@ -65,30 +65,27 @@ let archiveCandidate: AppView | null = null;
 let restoreArchiveFocus = false;
 let appToast: { app: AppView; text: string; undo?: boolean } | null = null;
 let appRefreshSeq = 0;
+const APPS_LAYOUT_KEY = "qm.apps.layout";
+let appsLayout: ListLayout = readListLayout(APPS_LAYOUT_KEY);
 
-function statusLabel(d: AppView): string {
-  if (
-    d.status === "running" &&
-    d.appliedVersion !== undefined &&
-    d.currentVersion !== undefined &&
-    d.appliedVersion !== d.currentVersion
-  )
-    return "Deploying";
-  const status = d.status || "unknown";
-  return status.charAt(0).toLocaleUpperCase() + status.slice(1);
+function setAppsLayout(layout: ListLayout): void {
+  if (appsLayout === layout) return;
+  appsLayout = layout;
+  saveListLayout(APPS_LAYOUT_KEY, layout);
+  drawAppsPage();
 }
 
-function statusClass(d: AppView): string {
-  if (
+function appStatus(d: AppView): TemplateResult {
+  const deploying =
     d.status === "running" &&
     d.appliedVersion !== undefined &&
     d.currentVersion !== undefined &&
-    d.appliedVersion !== d.currentVersion
-  )
-    return "deploying";
-  if (d.status === "running") return "running";
-  if (d.status === "archived") return "archived";
-  return "stopped";
+    d.appliedVersion !== d.currentVersion;
+  const status = deploying ? "deploying" : d.status || "unknown";
+  const tone = deploying || status === "running" || status === "archived" ? status : "stopped";
+  return html`<span class="app-status ${tone}"
+    ><span></span>${status.charAt(0).toLocaleUpperCase() + status.slice(1)}</span
+  >`;
 }
 
 function permissionBadge(d: AppView): TemplateResult {
@@ -102,17 +99,15 @@ function permissionBadge(d: AppView): TemplateResult {
 }
 
 function ownerLabel(d: AppView): string {
-  const me = appState.me?.user;
-  if (d.ownerScopeId === `personal:${me}`) return "Owned by you";
-  if (d.ownerScopeId?.startsWith("personal:"))
-    return `Owned by ${d.ownerName ?? friendlyPrincipal(d.ownerScopeId.slice("personal:".length))}`;
+  if (d.ownerScopeId === appState.me?.personalScope) return "Owned by you";
+  if (d.ownerScopeId?.startsWith("personal:")) return `Owned by ${d.ownerName ?? scopePersonLabel(d.ownerScopeId)}`;
   if (d.ownerScopeId?.startsWith("org:")) return "Organization";
   return "Shared context";
 }
 
 function appTabs(): TemplateResult {
   const inContext = appList.filter((d) => appInScope(d, appScope));
-  const viewer = appState.me?.user;
+  const viewer = appState.me;
   const counts = Object.fromEntries(
     APP_TABS.map((tab) => [tab.value, inContext.filter((d) => appTab(d, viewer) === tab.value).length]),
   ) as Record<AppTab, number>;
@@ -139,6 +134,86 @@ function appTabs(): TemplateResult {
   `;
 }
 
+let thumbFrames: IntersectionObserver | undefined;
+
+function showThumbFrames(entries: IntersectionObserverEntry[]): void {
+  for (const { isIntersecting, target } of entries) {
+    if (!isIntersecting) continue;
+    thumbFrames?.unobserve(target);
+    const src = target.getAttribute("src")!;
+    render(html`<iframe sandbox="" scrolling="no" tabindex="-1" src=${src}></iframe>`, target as HTMLElement);
+  }
+}
+
+class AppThumb extends HTMLElement {
+  connectedCallback(): void {
+    if (!this.firstElementChild) thumbFrames?.observe(this);
+  }
+
+  disconnectedCallback(): void {
+    thumbFrames?.unobserve(this);
+  }
+}
+
+if (!customElements.get("qm-app-thumb")) customElements.define("qm-app-thumb", AppThumb);
+
+function appThumb(d: AppView): TemplateResult {
+  const src = d.thumbnailAt && withBase(`/api/apps/${encodeURIComponent(d.id)}/thumbnail?at=${d.thumbnailAt}`);
+  return src
+    ? html`${keyed(src, html`<qm-app-thumb class="app-card-screen" aria-hidden="true" src=${src}></qm-app-thumb>`)}`
+    : html`<span class="app-card-screen" aria-hidden="true">
+        <span class="app-card-fallback">${icon(AppWindow, 20)}</span>
+      </span>`;
+}
+
+function appCard(d: AppView, shown: boolean): TemplateResult {
+  const opens = d.status === "running" && d.webUrl;
+  return html`
+    <div
+      class="file-card app-card ${d.status === "archived" ? "unavailable" : ""}"
+      ?hidden=${!shown}
+      draggable=${pinnable(d) ? "true" : "false"}
+      @dragstart=${(event: DragEvent) => startAppDrag(event, { id: d.id, title: appTitle(d) })}
+    >
+      <a
+        class="app-card-link"
+        href=${opens ? d.webUrl : nothing}
+        target="_blank"
+        rel="noreferrer"
+        aria-label=${opens ? `Open ${appTitle(d)}` : nothing}
+        ><span class="app-card-thumb">${appThumb(d)}</span></a
+      >
+      ${cardPin(d)}
+      <div class="app-card-body">
+        <span class="list-row-title" dir="auto" title=${appTitle(d)}>${appTitle(d)}</span>
+        <div class="app-card-meta">
+          ${appStatus(d)}
+          <button
+            class="btn app-manage"
+            type="button"
+            aria-label=${`Manage ${appTitle(d)}`}
+            @click=${() => void openApp(d)}
+          >
+            Manage
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function pinnable(d: AppView): boolean {
+  return d.status !== "archived";
+}
+
+function cardPin(d: AppView): TemplateResult | typeof nothing {
+  return pinnable(d) || isPinned(d.id) ? pinButton(d.id, appTitle(d)) : nothing;
+}
+
+onPinsChange(() => {
+  if (!activeApp) drawAppsPage();
+});
+
 function appRow(d: AppView): TemplateResult {
   const running = d.status === "running";
   const title = html`
@@ -147,7 +222,11 @@ function appRow(d: AppView): TemplateResult {
     </span>
   `;
   return html`
-    <div class="list-row app-row ${d.status === "archived" ? "app-row-archived" : ""}">
+    <div
+      class="list-row app-row ${d.status === "archived" ? "app-row-archived" : ""}"
+      draggable=${pinnable(d) ? "true" : "false"}
+      @dragstart=${(event: DragEvent) => startAppDrag(event, { id: d.id, title: appTitle(d) })}
+    >
       ${
         running && d.webUrl
           ? html`<a
@@ -161,7 +240,7 @@ function appRow(d: AppView): TemplateResult {
           : html`<span class="app-row-main">${title}</span>`
       }
       <div class="app-row-actions" aria-label="App status and actions">
-        <span class="app-status ${statusClass(d)}"><span></span>${statusLabel(d)}</span>
+        ${cardPin(d)} ${appStatus(d)}
         <button
           class="btn app-manage"
           type="button"
@@ -175,6 +254,21 @@ function appRow(d: AppView): TemplateResult {
   `;
 }
 
+function appRows(inTab: AppView[], rows: AppView[], none: TemplateResult): TemplateResult[] {
+  if (appsLayout !== "grid" || !inTab.length) return rows.length ? rows.map(appRow) : [none];
+  const matches = new Set(rows);
+  return [
+    html`<div class="file-grid app-grid" ?hidden=${!rows.length}>
+        ${repeat(
+          inTab,
+          (d) => d.id,
+          (d) => appCard(d, matches.has(d)),
+        )}
+      </div>
+      ${rows.length ? nothing : none}`,
+  ];
+}
+
 function drawAppsPage(): void {
   if (appState.currentView !== "apps" || !appState.mainEl) return;
   activeApp = null;
@@ -182,37 +276,49 @@ function drawAppsPage(): void {
     appsPageHost = document.createElement("div");
     appsPageHost.className = "pane apps-page";
     appState.mainEl.replaceChildren(appsPageHost);
+    thumbFrames?.disconnect();
+    thumbFrames = new IntersectionObserver(showThumbFrames, { root: appsPageHost, rootMargin: "100% 0px" });
   }
-  const viewer = appState.me?.user;
+  const viewer = appState.me;
+  const pinned = pinsState.pins.flatMap((pin) => (pin.appId ? [pin.appId] : []));
   const rows = filterApps(appList, {
     tab: selectedAppTab,
     scope: appScope,
     query: appQuery,
     viewer,
     sort: "newest",
+    pinned,
   });
-  const allForTab = appList.filter((d) => appTab(d, viewer) === selectedAppTab && appInScope(d, appScope));
+  const inTab = filterApps(appList, {
+    tab: selectedAppTab,
+    scope: appScope,
+    query: "",
+    viewer,
+    sort: "newest",
+    pinned,
+  });
   let empty = appTabEmptyMessage(selectedAppTab);
   if (!appList.length && appNotices.list) empty = appNotices.list;
   else if (appLoading && appList.length === 0) empty = "Loading apps…";
-  else if (appQuery && allForTab.length) empty = "No apps match your search.";
+  else if (appQuery && inTab.length) empty = "No apps match your search.";
   else if (appScope) empty = "No apps in this context.";
+  const none = html`<div class="empty compact cron-filter-empty">${empty}</div>`;
   const content = appList.length
     ? [
-        appTabs(),
-        ...(appNotices.list
-          ? [html`<div class="status app-list-notice" role="status" aria-live="polite">${appNotices.list}</div>`]
-          : []),
-        ...(rows.length ? rows.map(appRow) : [html`<div class="empty compact cron-filter-empty">${empty}</div>`]),
+        html`${appTabs()}${
+          appNotices.list
+            ? html`${listDivider}
+                <div class="status app-list-notice" role="status" aria-live="polite">${appNotices.list}</div>`
+            : nothing
+        }`,
+        ...appRows(inTab, rows, none),
       ]
     : [];
-  const scoped = Boolean(scopedSession.active);
-  appsPageHost.classList.toggle("scoped-view", scoped);
   render(
     html`
-      ${scopedViewTopbar("apps", drawAppsPage)}
       ${listPageTpl({
         title: "Apps",
+        controls: appList.length ? listLayoutToggle(appsLayout, setAppsLayout) : undefined,
         search: {
           value: appQuery,
           placeholder: "Search apps",
@@ -240,7 +346,7 @@ async function openApp(d: AppView): Promise<void> {
   visibleVersionCount = 10;
   editingApp = null;
   appDraft = "";
-  appNotices = withoutAppDetailNotice(appNotices);
+  appNotices.detail = null;
   activeApp = d;
   history.replaceState(null, "", deepLinkPath(UI_BASE, "apps", null, null, d.id));
   drawAppDetail(d, true);
@@ -251,7 +357,7 @@ async function openApp(d: AppView): Promise<void> {
     drawAppDetail(activeApp);
   } catch (error) {
     if (activeApp?.id !== d.id) return;
-    appNotices = withAppDetailNotice(appNotices, d.id, errMessage(error, "Could not load app details."));
+    appNotices.detail = { id: d.id, text: errMessage(error, "Could not load app details.") };
     drawAppDetail(d);
   }
 }
@@ -274,9 +380,9 @@ function drawAppDetail(d: AppView, loading = false): void {
           <div>
             <div class="app-heading-title">
               <h2 dir="auto">${appTitle(d)}</h2>
-              <span class="app-status ${statusClass(d)}"><span></span>${statusLabel(d)}</span>
+              ${appStatus(d)}
             </div>
-            <div class="app-detail-url">${d.webUrl ?? appSlug(d)}</div>
+            <div class="app-detail-url" title=${d.webUrl ?? appSlug(d)}>${d.webUrl ?? appSlug(d)}</div>
           </div>
           <div class="actions">
             ${running && d.webUrl ? html`<a class="btn primary" href=${d.webUrl} target="_blank" rel="noreferrer">Open app ${icon(ExternalLink, 14)}</a>` : nothing}
@@ -295,9 +401,9 @@ function drawAppDetail(d: AppView, loading = false): void {
           <div>
             <span>${ownerLabel(d)}</span>
             ${contextScope && contextScope !== d.ownerScopeId ? html`<span class="app-secondary-context">Created in ${scopeChip(contextScope)}</span>` : nothing}
-            ${d.createdBy && d.ownerScopeId !== `personal:${d.createdBy}` ? html`<span class="app-secondary-context">Created by ${d.createdByName ?? friendlyPrincipal(d.createdBy)}</span>` : nothing}
+            ${d.createdBy && !d.ownedByCreator ? html`<span class="app-secondary-context">Created by ${d.createdByName ?? friendlyPrincipal(d.createdBy)}</span>` : nothing}
           </div>
-          ${d.ownerScopeId === `personal:${appState.me?.user}` ? html`<button class="btn" type="button" @click=${() => void openAppPermissions(d.id, appTitle(d), d.ownerScopeId!)}>Permissions</button>` : permissionBadge(d)}
+          ${d.canShare ? shareButton({ type: "deploy", id: d.id, title: appTitle(d), owner: d.ownerScopeId! }) : permissionBadge(d)}
         </div>
 
         ${
@@ -310,7 +416,7 @@ function drawAppDetail(d: AppView, loading = false): void {
                 </div>
                 <div class="app-setting-row">
                   <div><strong>App URL</strong><span>Changes the app URL. Existing links do not redirect.</span></div>
-                  ${editingSlug ? appEditForm(d, "name") : html`<div class="app-setting-value"><code>${d.webUrl ?? appSlug(d)}</code><button class="btn" type="button" @click=${() => startEditApp(d, "name")}>Change</button></div>`}
+                  ${editingSlug ? appEditForm(d, "name") : html`<div class="app-setting-value"><code title=${d.webUrl ?? appSlug(d)}>${d.webUrl ?? appSlug(d)}</code><button class="btn" type="button" @click=${() => startEditApp(d, "name")}>Change</button></div>`}
                 </div>
                 <div class="app-setting-row">
                   <div>
@@ -398,7 +504,7 @@ function drawAppDetail(d: AppView, loading = false): void {
 function returnToAppsList(): void {
   editingApp = null;
   appDraft = "";
-  appNotices = withoutAppDetailNotice(appNotices);
+  appNotices.detail = null;
   activeApp = null;
   history.replaceState(null, "", deepLinkPath(UI_BASE, "apps", null));
   drawAppsPage();
@@ -416,7 +522,9 @@ function cleanEmbedDraft(rows: readonly string[]): string[] {
 function embedAncestorsSummary(d: AppView): TemplateResult {
   const origins = d.embedAncestors ?? [];
   if (!origins.length) return html`<span class="app-embed-empty">Not embeddable</span>`;
-  return html`<span class="app-embed-origins">${origins.map((origin) => html`<code>${origin}</code>`)}</span>`;
+  return html`<span class="app-embed-origins"
+    >${origins.map((origin) => html`<code title=${origin}>${origin}</code>`)}</span
+  >`;
 }
 
 function appEditForm(d: AppView, field: AppEditField): TemplateResult {
@@ -549,7 +657,7 @@ function startEditApp(d: AppView, field: AppEditField): void {
   editingApp = { id: d.id, field };
   if (field === "embedAncestors") embedDraft = [...(d.embedAncestors ?? []), ""];
   else appDraft = APP_EDIT_FIELDS[field].savedValue(d);
-  appNotices = withoutAppDetailNotice(appNotices);
+  appNotices.detail = null;
   drawAppDetail(d);
   requestAnimationFrame(() => {
     const input = document.querySelector<HTMLInputElement>(".app-edit-input");
@@ -566,6 +674,15 @@ function cancelEditApp(): void {
   else drawAppsPage();
 }
 
+export async function saveAppSetting(id: string, setting: string, body: object): Promise<AppView> {
+  const saved = await api<{ app: AppView }>(`/api/apps/${encodeURIComponent(id)}/${setting}`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+  if (isPinned(id)) void refreshPins();
+  return saved.app;
+}
+
 async function commitEditApp(d: AppView): Promise<void> {
   if (!editingApp || appSaving) return;
   const field = editingApp.field;
@@ -575,23 +692,14 @@ async function commitEditApp(d: AppView): Promise<void> {
   const next = field === "embedAncestors" ? embedAncestors.join("\n") : value;
   if (next === current) return cancelEditApp();
   if (field === "name" && !value) {
-    appNotices = withAppDetailNotice(appNotices, d.id, "A URL slug is required.");
+    appNotices.detail = { id: d.id, text: "A URL slug is required." };
     return drawAppDetail(d);
   }
   appSaving = true;
   drawAppDetail(d);
   try {
-    const { endpoint } = APP_EDIT_FIELDS[field];
-    const payloads: Record<AppEditField, object> = {
-      displayName: { displayName: value },
-      name: { name: value },
-      embedAncestors: { embedAncestors },
-    };
-    const payload = payloads[field];
-    await api(`/api/apps/${encodeURIComponent(d.id)}/${endpoint}`, {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
+    const payload = field === "embedAncestors" ? { embedAncestors } : { [field]: value };
+    await saveAppSetting(d.id, APP_EDIT_FIELDS[field].endpoint, payload);
     editingApp = null;
     appDraft = "";
     embedDraft = [];
@@ -606,15 +714,18 @@ async function commitEditApp(d: AppView): Promise<void> {
     }
   } catch (error) {
     appSaving = false;
-    const message = errMessage(error, "Could not save app settings.");
-    if (currentAppActionView(d.id) === "target") {
-      appNotices = withAppDetailNotice(appNotices, d.id, message);
-      drawAppDetail(activeApp!);
-    } else {
-      appNotices = withAppListNotice(appNotices, "");
-      appToast = { app: d, text: message };
-      drawCurrentAppView();
-    }
+    showAppError(d, errMessage(error, "Could not save app settings."));
+  }
+}
+
+function showAppError(d: AppView, message: string): void {
+  if (currentAppActionView(d.id) === "target") {
+    appNotices.detail = { id: d.id, text: message };
+    drawAppDetail(activeApp!);
+  } else {
+    appNotices.list = "";
+    appToast = { app: d, text: message };
+    drawCurrentAppView();
   }
 }
 
@@ -648,7 +759,7 @@ function setAppBackgroundInert(inert: boolean): void {
   if (appState.currentView === "apps" && appState.mainEl) roots.add(appState.mainEl);
   roots.forEach((root) =>
     root
-      .querySelectorAll<HTMLElement>(".list-page-head, .list-search, .list-rows, .app-detail, .app-toast")
+      .querySelectorAll<HTMLElement>(".list-page-head, .list-search, .list-rows, .app-detail, .action-toast")
       .forEach((element) => {
         element.inert = inert;
       }),
@@ -706,8 +817,8 @@ function archiveDialog(d: AppView): TemplateResult {
 async function archiveApp(d: AppView): Promise<void> {
   if (appSaving) return;
   appSaving = true;
-  if (activeApp?.id === d.id) appNotices = withAppDetailNotice(appNotices, d.id, "Archiving app…");
-  else appNotices = withAppListNotice(appNotices, "Archiving app…");
+  if (activeApp?.id === d.id) appNotices.detail = { id: d.id, text: "Archiving app…" };
+  else appNotices.list = "Archiving app…";
   setAppBackgroundInert(false);
   archiveCandidate = null;
   drawCurrentAppView();
@@ -730,15 +841,7 @@ async function archiveApp(d: AppView): Promise<void> {
     }
   } catch (error) {
     appSaving = false;
-    const message = errMessage(error, "Could not archive app.");
-    if (currentAppActionView(d.id) === "target") {
-      appNotices = withAppDetailNotice(appNotices, d.id, message);
-      drawAppDetail(activeApp!);
-    } else {
-      appNotices = withAppListNotice(appNotices, "");
-      appToast = { app: d, text: message };
-      drawCurrentAppView();
-    }
+    showAppError(d, errMessage(error, "Could not archive app."));
   }
 }
 
@@ -746,8 +849,8 @@ async function restoreApp(d: AppView): Promise<void> {
   if (appSaving) return;
   const restoringActive = activeApp?.id === d.id;
   appSaving = true;
-  if (restoringActive) appNotices = withAppDetailNotice(appNotices, d.id, "Restoring app…");
-  else if (!activeApp) appNotices = withAppListNotice(appNotices, "Restoring app…");
+  if (restoringActive) appNotices.detail = { id: d.id, text: "Restoring app…" };
+  else if (!activeApp) appNotices.list = "Restoring app…";
   if (restoringActive || !activeApp) drawCurrentAppView();
   try {
     const response = await api<{ app?: AppView }>(`/api/apps/${encodeURIComponent(d.id)}/restore`, {
@@ -762,11 +865,11 @@ async function restoreApp(d: AppView): Promise<void> {
     appList = appListAfterRestoreRefresh(appList, restored, refreshResult);
     const destination = currentAppActionView(d.id);
     if (destination === "target") {
-      selectedAppTab = appTab(restored, appState.me?.user);
+      selectedAppTab = appTab(restored, appState.me);
       activeApp = restored;
       await openApp(restored);
     } else if (destination === "list") {
-      selectedAppTab = appTab(restored, appState.me?.user);
+      selectedAppTab = appTab(restored, appState.me);
       activeApp = null;
       drawAppsPage();
     } else {
@@ -774,21 +877,13 @@ async function restoreApp(d: AppView): Promise<void> {
     }
   } catch (error) {
     appSaving = false;
-    const message = errMessage(error, "Could not restore app.");
-    if (currentAppActionView(d.id) === "target") {
-      appNotices = withAppDetailNotice(appNotices, d.id, message);
-      drawAppDetail(activeApp!);
-    } else {
-      appNotices = withAppListNotice(appNotices, "");
-      appToast = { app: d, text: message };
-      drawCurrentAppView();
-    }
+    showAppError(d, errMessage(error, "Could not restore app."));
   }
 }
 
 function undoToast(toast: { app: AppView; text: string; undo?: boolean }): TemplateResult {
-  const archived = toast.undo && appArchiveUndoAvailable(toast.app);
-  return html`<div class="app-toast" role="status">
+  const archived = toast.undo && toast.app.status === "archived";
+  return html`<div class="action-toast" role="status">
     <span>${toast.text}</span
     >${archived ? html`<button type="button" ?disabled=${appSaving} @click=${() => void restoreApp(toast.app)}>Undo</button>` : nothing}<button
       class="icon-btn"
@@ -811,11 +906,11 @@ async function refreshApps(): Promise<"updated" | "failed" | "superseded"> {
     const response = await api<{ apps?: AppView[] }>("/api/apps");
     if (seq !== appRefreshSeq) return "superseded";
     appList = response.apps ?? [];
-    appNotices = withAppListNotice(appNotices, "");
+    appNotices.list = "";
     return "updated";
   } catch (error) {
     if (seq !== appRefreshSeq) return "superseded";
-    appNotices = withAppListNotice(appNotices, errMessage(error, "Failed to load apps."));
+    appNotices.list = errMessage(error, "Failed to load apps.");
     return "failed";
   } finally {
     if (seq === appRefreshSeq) appLoading = false;
@@ -829,10 +924,7 @@ export async function renderApps(): Promise<void> {
   archiveCandidate = null;
   restoreArchiveFocus = false;
   setAppBackgroundInert(false);
-  if (scopedSession.active) {
-    appScope = scopedSession.active.scopeId;
-    contextsState.selected = null;
-  } else if (contextsState.selected) {
+  if (contextsState.selected) {
     appScope = contextsState.selected;
     contextsState.selected = null;
   } else {
@@ -841,11 +933,11 @@ export async function renderApps(): Promise<void> {
   const seq = appState.viewRenderSeq;
   await ensureContexts();
   appLoading = appList.length === 0;
-  appNotices = withAppListNotice(appNotices, "");
+  appNotices.list = "";
   drawAppsPage();
   await refreshApps();
   if (seq !== appState.viewRenderSeq || appState.currentView !== "apps") return;
   if (requestedId) {
     await openApp(appList.find((d) => d.id === requestedId) ?? { id: requestedId });
-  } else if (appListRefreshCanRedraw(activeApp?.id)) drawAppsPage();
+  } else if (!activeApp?.id) drawAppsPage();
 }

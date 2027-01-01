@@ -6,11 +6,13 @@ description: Fork a persona — copy its instructions, icon and skills into a ne
 # Forking a persona
 
 A fork is a snapshot the asker owns. It copies what the source _is_ (instructions, icon,
-description, skills) and never what it is _allowed to do_ (credentials, sharing). Anyone
-with any role on the source can fork it.
+description, skills) and never what it is _allowed to do_ (credentials, sharing) or the
+other things it holds (files, apps, computers, crons, webhooks, loops). A persona never
+owns a credential; it only holds grants from the people or org that do, and a grant is
+not something a fork can inherit. Anyone with any role on the source can fork it.
 
 All calls use `$AGENT_API_URL` with `-H "x-agent-capability: $AGENT_API_TOKEN"`; the
-routes are listed in `GET /v1/apis` when personas are enabled for the asker.
+routes are listed in `GET /v1/apis`.
 
 1. **Find the source.** `GET /v1/personas` and match the name the person used; if two
    match, ask which. `GET /v1/personas/<id>` gives its instructions, access list and the
@@ -26,7 +28,7 @@ routes are listed in `GET /v1/apis` when personas are enabled for the asker.
    so; otherwise copy all. Skills are copies: later edits to the source don't flow through.
 5. **Credentials.** Tell them which services the source had attached (from step 1), that
    those were not copied, and offer to attach their own. Attaching needs a credential the
-   asker owns and a turn they sent: `POST /v1/personas/<new id>/credentials
+   asker owns and raises an approval card to them: `POST /v1/personas/<new id>/credentials
 {credentialId}`. Find their credential ids with `GET /v1/keychain/credentials`.
    Never attach someone else's credential and never re-use the source's grants.
 6. **Sharing.** The fork starts private. If they want others to use it, set roles with

@@ -9,6 +9,8 @@ Each corpus line: {"id", "date", "to", "cc", "subject", "audience", "body"} wher
 audience is "internal" (all recipients share the sender's work domain) or "external".
 """
 
+from __future__ import annotations
+
 import argparse
 import base64
 import html
@@ -55,10 +57,10 @@ def call(method: str, path: str, query: dict | None = None):
         capture_output=True, text=True,
     )
     if res.returncode != 0:
-        raise RuntimeError(f"gmail api unreachable on {method} {path}: {res.stderr.strip()[:500]}")
+        raise RuntimeError(f"gmail api unreachable on {method} {path}: {res.stderr.strip()}")
     text, _, status = res.stdout.rpartition("\n")
     if not status.startswith("2"):
-        raise RuntimeError(f"gmail api {status} on {method} {path}: {text[:500]}")
+        raise RuntimeError(f"gmail api {status} on {method} {path}: {text}")
     return json.loads(text)
 
 

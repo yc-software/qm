@@ -5,12 +5,16 @@ import { avatarTpl } from "./ui";
 
 type GroupAvatarMember = NonNullable<CoreContext["groupMembers"]>[number];
 
+export function facesShown<T>(members: readonly T[]): readonly T[] {
+  return members.length > 3 ? members.slice(0, 2) : members;
+}
+
 export function groupAvatarStackTpl(
   members: readonly GroupAvatarMember[],
   className = "",
 ): TemplateResult | typeof nothing {
   if (!members.length) return nothing;
-  const shown = members.length > 3 ? members.slice(0, 2) : members;
+  const shown = facesShown(members);
   const rest = members.slice(shown.length);
   const everyone = members.map((member) => member.displayName).join(", ");
   return html`<span class=${`group-avatar-stack ${className}`.trim()} role="img" aria-label=${`With ${everyone}`}>

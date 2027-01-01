@@ -1,0 +1,11 @@
+diff --git a/src/config/session.js b/src/config/session.js
+index 4c7307a..b5272b7 100644
+--- a/src/config/session.js
++++ b/src/config/session.js
+@@ -1,5 +1,5 @@
+ export const sessionConfig = {
+   cookieName: "sid",
+-  maxAgeDays: 7,
++  maxAgeDays: 30,
+   sameSite: "lax",
+ };

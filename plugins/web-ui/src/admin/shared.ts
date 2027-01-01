@@ -1,14 +1,57 @@
-import { html, nothing } from "lit";
+import { html, nothing, render } from "lit";
 import { ifDefined } from "lit/directives/if-defined.js";
 import { repeat } from "lit/directives/repeat.js";
 import { ArrowLeft, Search } from "lucide";
 import { icon } from "../icons.ts";
+import { VIEW_TITLE, type AdminPage, type AdminResponse } from "./sections.ts";
 
 export function badge(text: unknown, kind = "", title = "") {
   return html`<span class=${"badge" + (kind ? " " + kind : "")} title=${ifDefined(title || undefined)}>${text}</span>`;
 }
 
 export const empty = (text: unknown) => html`<p class="empty">${text}</p>`;
+
+const SPREAD = [1, 0.7, 0.86, 0.6, 0.94, 0.76, 0.66, 0.9];
+
+const bone = (width: number) =>
+  html`<span class="bone" aria-hidden="true" style=${`width: ${Math.max(2, Math.round(width))}ch`}></span>`;
+
+const boneOf = (width: number, i: number) => bone(width * SPREAD[i % SPREAD.length]!);
+
+const range = (n: number) => Array.from({ length: n }, (_, i) => i);
+
+export const skeleton = (label: string, body: unknown) =>
+  html`<span class="sr-only" role="status">${label}</span>
+    <div class="skeleton" aria-hidden="true">${body}</div>`;
+
+export const skeletonCard = () =>
+  card(
+    bone(14),
+    bone(48),
+    range(3).map((i) => html`<p>${boneOf(64, i)}</p>`),
+  );
+
+export const skeletonCards = (label: string, count = 2) => skeleton(label, range(count).map(skeletonCard));
+
+export const skeletonTable = (headers: unknown[], rows = 10, options: { wrapClass?: string } = {}) =>
+  table(
+    headers,
+    range(rows).map((r) => headers.map((_, c) => ({ node: boneOf(12, r + c * 3) }))),
+    "",
+    undefined,
+    options,
+  );
+
+export const skeletonList = (rows = 10) =>
+  html`<div class="dense-list">
+    ${range(rows).map(
+      (i) =>
+        html`<div class="dense-row">
+          <span class="dense-name">${boneOf(18, i)}</span><span class="dense-preview">${boneOf(44, i + 3)}</span
+          ><span class="dense-time">${boneOf(7, i + 5)}</span>
+        </div>`,
+    )}
+  </div>`;
 
 export const stacked = (primary: unknown, secondary: unknown) =>
   html`<div>
@@ -21,20 +64,22 @@ export const subline = (text: unknown) => html`<span class="subline">${text}</sp
 export const matches = (needle: string, ...parts: unknown[]) =>
   parts.join(" ").toLowerCase().includes(needle.trim().toLowerCase());
 
+function actionButton(a: any) {
+  return html`<button
+    type="button"
+    class=${"btn compact rowbtn" + (a.danger ? " danger" : "")}
+    ?disabled=${!!a.disabled}
+    title=${ifDefined(a.title || undefined)}
+    @click=${a.run}
+  >
+    ${a.label}
+  </button>`;
+}
+
 function cell(value: any): unknown {
   if (value?.node) return value.node;
-  if (value?.action) {
-    const a = value.action;
-    return html`<button
-      type="button"
-      class=${"btn compact rowbtn" + (a.danger ? " danger" : "")}
-      ?disabled=${!!a.disabled}
-      title=${ifDefined(a.title || undefined)}
-      @click=${a.run}
-    >
-      ${a.label}
-    </button>`;
-  }
+  if (value?.actions) return html`<div class="credential-actions">${value.actions.map(actionButton)}</div>`;
+  if (value?.action) return actionButton(value.action);
   if (value && typeof value === "object") return value.text;
   return value == null ? "" : String(value);
 }
@@ -200,3 +245,20 @@ export const pageHeader = (h: Header) => {
     </div>
     ${h.back ? tabs : nothing}`;
 };
+
+export async function load(
+  page: AdminPage,
+  request: Promise<AdminResponse>,
+  header: Header,
+  placeholder: unknown = skeletonCard(),
+) {
+  const paint = (body: unknown) => render(html`${pageHeader(header)}${body}`, page.host);
+  paint(skeleton(`Loading ${(VIEW_TITLE[page.view] || page.view).toLowerCase()}…`, placeholder));
+  const r = await request;
+  if (!page.current()) return null;
+  if (r.ok) return r.data ?? {};
+  paint(
+    empty(r.status === 403 ? "You don't administer this scope." : r.data?.message || `Failed to load (${r.status}).`),
+  );
+  return null;
+}

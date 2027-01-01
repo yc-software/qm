@@ -1,7 +1,3 @@
-import { uploadAttachments } from "./attachments.ts";
-import { cleanAgentReplyForSlack } from "./messaging.ts";
-import { toSlackMrkdwn } from "./mrkdwn.ts";
-import { userFacingFailureClause } from "../core/failure-copy.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
 import type { ExternalSlackAccess } from "./external-access.ts";
 import { companySlackActor, externalSlackNamespace } from "./external-access.ts";
@@ -20,13 +16,13 @@ export async function continueInPrivate(
         client: any;
         teamId: string;
         policy?: ExternalSlackAccess;
-        inFlightRuns?: { add(id: string): void; delete(id: string): void };
+        personaId?: string;
       }
     | undefined,
 ): Promise<void> {
   const source = await core.privateContinuationSource?.(runId);
   const origin = source?.surfaceOrigin;
-  if (!source || origin?.audience !== "external" || !source.deliveryTarget)
+  if (!source || origin?.audience !== "external" || !origin.author.id || !source.deliveryTarget)
     throw new Error("Private continuation requires a verified employee request");
   const sourceTs = (source.origin?.kind === "human" ? source.origin.messageTs : undefined) ?? "0";
   const current = account(origin.author.account);
@@ -44,13 +40,19 @@ export async function continueInPrivate(
   const key = `private-continuation:${runId}`;
   await postWithVerify(
     client,
-    { ...slackReplyArgs(channel, PRIVATE_CONTINUATION_ACK, threadTs, { threadOnly: true }) },
+    {
+      ...slackReplyArgs(channel, PRIVATE_CONTINUATION_ACK, threadTs, {
+        threadOnly: true,
+        appPersonaId: current.personaId,
+      }),
+    },
     `${key}:ack`,
     { verifyFirst: true, verifyOldest: sourceTs },
   );
   const result = await core.submitTurn({
     actor,
     surfaceOrigin: slackSurfaceOrigin({
+      outboxOnly: true,
       accountId: origin.author.account,
       teamId: origin.workspace,
       userId: origin.author.id,
@@ -82,39 +84,4 @@ export async function continueInPrivate(
   });
   if (result.status !== "queued" && result.status !== "silent" && result.status !== "ok")
     throw new Error("Private continuation could not be queued");
-  await core.ackRunDelivery(runId);
-  if (result.status !== "queued" || !result.runId) return;
-  const dmRunId = result.runId;
-  current.inFlightRuns?.add(dmRunId);
-  try {
-    const outcome = await core.waitRun(dmRunId);
-    if (!outcome) throw new Error("Private continuation is still running; its durable delivery will recover");
-    if (outcome.status === "ok") {
-      const text = toSlackMrkdwn(cleanAgentReplyForSlack(outcome.reply ?? "").text);
-      if (outcome.attachments?.length) await uploadAttachments(client, dm, undefined, outcome.attachments, core);
-      if (text)
-        await postWithVerify(
-          client,
-          { ...slackReplyArgs(dm, text, undefined, { unfurlLinks: false }) },
-          `run:${dmRunId}`,
-          { verifyFirst: true, verifyOldest: sourceTs },
-        );
-    } else if (outcome.status === "failed" || outcome.status === "refused") {
-      await postWithVerify(
-        client,
-        {
-          ...slackReplyArgs(
-            dm,
-            `I couldn't finish the private continuation: ${userFacingFailureClause(outcome)}`,
-            undefined,
-          ),
-        },
-        `run:${dmRunId}`,
-        { verifyFirst: true, verifyOldest: sourceTs },
-      );
-    }
-    await core.ackRunDelivery(dmRunId);
-  } finally {
-    current.inFlightRuns?.delete(dmRunId);
-  }
 }

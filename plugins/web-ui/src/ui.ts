@@ -4,15 +4,17 @@ import { keyed } from "lit/directives/keyed.js";
 import { live } from "lit/directives/live.js";
 import { tip } from "./tooltip.ts";
 import { Check, ChevronDown, Download, type IconNode } from "lucide";
-import { icon, iconElement } from "./icons.ts";
+import { icon } from "./icons.ts";
+import { reportHandledError } from "./browser-errors.ts";
+import { snippet } from "../../chassis/src/text.ts";
 
 export function brandName(): string {
   if (typeof document === "undefined") return "QM";
   return document.querySelector<HTMLMetaElement>('meta[name="brand-self-label"]')?.content || "QM";
 }
 
-export function brandMark(): TemplateResult {
-  return html`<span class="brand-mark" aria-hidden="true"></span>`;
+export function brandMark(iconUrl?: string): TemplateResult {
+  return html`<span class="brand-mark" aria-hidden="true">${photoTpl(iconUrl)}</span>`;
 }
 
 const SWELL_PATH =
@@ -96,10 +98,42 @@ export function fieldSelect(props: {
   </span>`;
 }
 
+const FORM_MENU_TRIGGER = ".menu-button, [aria-haspopup]";
+
+export function formMenuKeys(e: KeyboardEvent, beforeOpen?: () => void): void {
+  const control = e.currentTarget as HTMLElement;
+  const open = control.classList.contains("open");
+  if (e.key === "Escape" || e.key === "Tab") {
+    if (!open) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      control.querySelector<HTMLButtonElement>(FORM_MENU_TRIGGER)?.focus();
+    }
+    closeFormMenus();
+    return;
+  }
+  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+  e.preventDefault();
+  const options = [...control.querySelectorAll<HTMLButtonElement>(".menu-option:not(:disabled)")];
+  if (!options.length) return;
+  if (!open) {
+    beforeOpen?.();
+    toggleFormMenu(e);
+  }
+  const index = options.indexOf(document.activeElement as HTMLButtonElement);
+  let next = (index + (e.key === "ArrowUp" ? -1 : 1) + options.length) % options.length;
+  if (index < 0) next = e.key === "ArrowUp" ? options.length - 1 : 0;
+  if (e.key === "Home") next = 0;
+  if (e.key === "End") next = options.length - 1;
+  options[next]?.focus();
+}
+
 export interface MenuSelectOption {
   value: string | null;
   label: string;
   glyph?: IconNode;
+  description?: string;
   disabledHint?: string;
 }
 
@@ -141,7 +175,9 @@ export function menuSelect(props: {
         }}
       >
         <span class="menu-option-label menu-select-option"
-          >${o.glyph ? icon(o.glyph, 14) : nothing}<span>${o.label}</span></span
+          >${o.glyph ? icon(o.glyph, 14) : nothing}<span
+            >${o.label}${o.description ? html`<small class="menu-option-desc">${o.description}</small>` : nothing}</span
+          ></span
         >
         ${active ? icon(Check, 15) : nothing}
       </button>
@@ -152,31 +188,7 @@ export function menuSelect(props: {
       class=${`menu-control form-menu-control field-menu${props.className ? ` ${props.className}` : ""}`}
       data-drop="down"
       @keydown=${(e: KeyboardEvent) => {
-        if (!props.keyboardNavigation || props.disabled) return;
-        const control = e.currentTarget as HTMLElement;
-        const trigger = control.querySelector<HTMLButtonElement>(".menu-button")!;
-        const open = control.classList.contains("open");
-        if (e.key === "Escape" || e.key === "Tab") {
-          if (!open) return;
-          if (e.key === "Escape") {
-            e.preventDefault();
-            e.stopPropagation();
-            trigger.focus();
-          }
-          closeFormMenus();
-          return;
-        }
-        if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
-        e.preventDefault();
-        const options = [...control.querySelectorAll<HTMLButtonElement>(".menu-option:not(:disabled)")];
-        if (!options.length) return;
-        if (!open) toggleFormMenu(e);
-        const index = options.indexOf(document.activeElement as HTMLButtonElement);
-        let next = (index + (e.key === "ArrowUp" ? -1 : 1) + options.length) % options.length;
-        if (index < 0) next = e.key === "ArrowUp" ? options.length - 1 : 0;
-        if (e.key === "Home") next = 0;
-        if (e.key === "End") next = options.length - 1;
-        options[next]?.focus();
+        if (props.keyboardNavigation && !props.disabled) formMenuKeys(e);
       }}
     >
       <button
@@ -207,8 +219,14 @@ export function menuSelect(props: {
 export function initials(s: string): string {
   const base = (s.split("@")[0] || s).trim();
   const parts = base.split(/[.\-_ ]+/).filter(Boolean);
-  const two = parts.length >= 2 ? (parts[0]?.[0] ?? "") + (parts[1]?.[0] ?? "") : base.slice(0, 2);
+  const two = (parts.length >= 2 ? parts.slice(0, 2).map((part) => [...part][0]) : [...base].slice(0, 2)).join("");
   return (two || "?").toUpperCase();
+}
+
+export function hashOf(key: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < key.length; i++) hash = Math.imul(hash ^ key.charCodeAt(i), 16777619);
+  return hash >>> 0;
 }
 
 function avatarHue(key: string): number {
@@ -218,32 +236,33 @@ function avatarHue(key: string): number {
 }
 
 export function avatarTpl(person: { key: string; name: string; avatarUrl?: string }): TemplateResult {
-  const photo = person.avatarUrl?.startsWith("https://") ? person.avatarUrl : undefined;
   return html`<span
     class="inbox-avatar"
     style=${`--avatar-hue:${avatarHue(person.key)}`}
     ${tip(person.name)}
     aria-hidden="true"
   >
-    ${initials(person.name)}
-    ${
-      photo
-        ? keyed(
-            photo,
-            html`<img
-              src=${photo}
-              alt=""
-              loading="lazy"
-              decoding="async"
-              referrerpolicy="no-referrer"
-              @error=${(event: Event) => {
-                (event.currentTarget as HTMLImageElement).hidden = true;
-              }}
-            />`,
-          )
-        : nothing
-    }
+    ${initials(person.name)} ${photoTpl(person.avatarUrl)}
   </span>`;
+}
+
+function photoTpl(url: string | undefined): ReturnType<typeof keyed> | typeof nothing {
+  const photo = url?.startsWith("https://") ? url : undefined;
+  return photo
+    ? keyed(
+        photo,
+        html`<img
+          src=${photo}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          referrerpolicy="no-referrer"
+          @error=${(event: Event) => {
+            (event.currentTarget as HTMLImageElement).hidden = true;
+          }}
+        />`,
+      )
+    : nothing;
 }
 
 export function relTime(ms: number): string {
@@ -260,21 +279,6 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-const RENDERABLE_IMAGE_TYPES = new Set([
-  "image/png",
-  "image/jpeg",
-  "image/jpg",
-  "image/pjpeg",
-  "image/gif",
-  "image/webp",
-  "image/avif",
-  "image/bmp",
-  "image/apng",
-  "image/x-icon",
-  "image/vnd.microsoft.icon",
-  "image/x-ms-bmp",
-]);
-
 export function attachmentGallery<T>(
   attachments: readonly T[],
   isImage: (attachment: T) => boolean,
@@ -289,17 +293,13 @@ export function attachmentGallery<T>(
   </div>`;
 }
 
-export function browserRenderableImage(mimeType?: string): boolean {
-  return RENDERABLE_IMAGE_TYPES.has((mimeType ?? "").split(";")[0]!.trim().toLowerCase());
-}
-
 const copyFeedback = new WeakMap<HTMLButtonElement, ReturnType<typeof setTimeout>>();
 
 export async function copyText(text: string, btn?: HTMLButtonElement): Promise<void> {
   try {
     await navigator.clipboard.writeText(text);
-  } catch {
-    return;
+  } catch (error) {
+    return reportHandledError("web:copy_text", error);
   }
   if (!btn) return;
   clearTimeout(copyFeedback.get(btn));
@@ -311,15 +311,14 @@ export async function copyText(text: string, btn?: HTMLButtonElement): Promise<v
 }
 
 export function actionSnippet(action: string): string {
-  const s = action.trim().replace(/\s+/g, " ");
-  return s.length > 48 ? `${s.slice(0, 47)}…` : s || "(no action)";
+  return snippet(action, 48) || "(no action)";
 }
 
 export function closeFormMenus(): boolean {
   let closed = false;
   document.querySelectorAll<HTMLElement>(".form-menu-control.open").forEach((control) => {
     control.classList.remove("open");
-    control.querySelector<HTMLButtonElement>(".menu-button")?.setAttribute("aria-expanded", "false");
+    control.querySelector<HTMLButtonElement>(FORM_MENU_TRIGGER)?.setAttribute("aria-expanded", "false");
     const menu = control.querySelector<HTMLElement>(".menu-popover");
     if (menu) {
       menu.hidden = true;
@@ -358,29 +357,16 @@ export function toggleFormMenu(e: Event): void {
   closeFormMenus();
   control.classList.toggle("open", !wasOpen);
   const open = !wasOpen;
-  control.querySelector<HTMLButtonElement>(".menu-button")?.setAttribute("aria-expanded", open ? "true" : "false");
+  control.querySelector<HTMLButtonElement>(FORM_MENU_TRIGGER)?.setAttribute("aria-expanded", open ? "true" : "false");
   const menu = control.querySelector<HTMLElement>(".menu-popover");
   if (!menu) return;
   menu.hidden = !open;
   if (open) placeMenuPopover(menu);
 }
 
-export function setFormMenuValue(control: HTMLElement | null, value: string, labelText: string): void {
-  if (!control) return;
-  const input = control.querySelector<HTMLInputElement>('input[type="hidden"]');
-  if (input) input.value = value;
-  const label = control.querySelector<HTMLElement>(".menu-label");
-  if (label) label.textContent = labelText;
-  control.querySelectorAll<HTMLButtonElement>(".menu-option").forEach((option) => {
-    const active = option.dataset.value === value;
-    option.classList.toggle("active", active);
-    option.setAttribute("aria-checked", active ? "true" : "false");
-    option.querySelector("svg")?.remove();
-  });
-  const activeOption = Array.from(control.querySelectorAll<HTMLButtonElement>(".menu-option")).find((option) =>
-    option.classList.contains("active"),
-  );
-  if (activeOption) activeOption.append(iconElement(Check, 15));
+export function fileLabel(name: string, size?: number): TemplateResult {
+  return html`<span dir="auto">${name}</span
+    >${typeof size === "number" ? html`<small>${formatBytes(size)}</small>` : nothing}`;
 }
 
 export function chipBadge(
@@ -391,8 +377,7 @@ export function chipBadge(
   download = false,
   mimetype?: string,
 ): TemplateResult {
-  const inner = html`${icon(glyph, 14)}<span dir="auto">${name}</span
-    >${typeof size === "number" ? html`<small>${formatBytes(size)}</small>` : nothing}`;
+  const inner = html`${icon(glyph, 14)}${fileLabel(name, size)}`;
   if (!href) return html`<span class="file-chip">${inner}</span>`;
   if (download) return html`<a class="file-chip" href=${href} download=${name}>${inner}</a>`;
   return html`<span class="file-chip-group"

@@ -22,16 +22,13 @@ fn parameter(e: &El, name: &str, argument: &El) -> Option<CFType> {
 }
 
 fn bounded(range: El, mut query: impl FnMut(&str, &El) -> Option<CFType>) -> Option<Read> {
-    if range.type_of() != unsafe { AXTextMarkerRangeGetTypeID() } || cancellation::cancelled() {
+    if range.type_of() != unsafe { AXTextMarkerRangeGetTypeID() } {
         return None;
     }
     let length = query("AXLengthForTextMarkerRange", &range)?.downcast::<CFNumber>()?.to_i64()?;
     let length = usize::try_from(length).ok().filter(|length| *length > 0)?;
     if length > tree::MAX_TEXT {
         return Some(Read::Omitted(length));
-    }
-    if cancellation::cancelled() {
-        return None;
     }
     let attributed = query("AXAttributedStringForTextMarkerRange", &range)?.downcast::<CFAttributedString>()?;
     if usize::try_from(attributed.char_len()).ok()? != length {
@@ -42,12 +39,9 @@ fn bounded(range: El, mut query: impl FnMut(&str, &El) -> Option<CFType>) -> Opt
 }
 
 fn read_element(e: &El, mut query: impl FnMut(&str, &El) -> Option<CFType>) -> Option<Read> {
-    if cancellation::cancelled() {
-        return None;
-    }
     let range = query("AXTextMarkerRangeForUIElement", e)?;
     let result = bounded(range.clone(), &mut query)?;
-    if cancellation::cancelled() || query("AXTextMarkerRangeForUIElement", e).as_ref() != Some(&range) {
+    if query("AXTextMarkerRangeForUIElement", e).as_ref() != Some(&range) {
         return None;
     }
     Some(result)

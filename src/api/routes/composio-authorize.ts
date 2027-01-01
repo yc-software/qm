@@ -6,11 +6,12 @@ import { createExactSecretValueMasker } from "../../security/secret-masking.ts";
 import { scopeId } from "../../types.ts";
 import { errMessage, reportFailure } from "../../util/errors.ts";
 import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
-import { personAtKeyboard } from "../artifact-share.ts";
-import { refuseWithoutPerson, sendJson } from "../http.ts";
+import { sendJson } from "../http.ts";
 import { appReturnPath } from "./connectors.ts";
-import { ACCOUNT_ID, composioUserId, credential, request } from "./composio.ts";
-import { audit, isObj } from "./shared.ts";
+import { ACCOUNT_ID, composioUnavailable, composioUserId, credential, externalApps, request } from "./composio.ts";
+import { returnPathSession } from "../../connectors/connection-wake.ts";
+import { isToolkitId } from "../../mcp/connector-apps.ts";
+import { audit, isObj, requirePersonAuthority } from "./shared.ts";
 import type { ApiCtx, Route } from "./route.ts";
 
 export function composioCallbackUrl(publicUrl: string | undefined, returnTo: unknown, state: unknown): string | null {
@@ -26,6 +27,7 @@ export function composioCallbackUrl(publicUrl: string | undefined, returnTo: unk
     !(
       target.pathname === `${prefix}/` ||
       target.pathname === `${prefix}/settings` ||
+      target.pathname === `${prefix}/settings/connections` ||
       new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/s/[a-zA-Z0-9_-]+$`).test(target.pathname)
     )
   )
@@ -37,14 +39,23 @@ export function composioCallbackUrl(publicUrl: string | undefined, returnTo: unk
 }
 
 async function authorize(ctx: ApiCtx, linkSlack: boolean, callbackUrl: unknown): Promise<void> {
-  if (ctx.capability && !personAtKeyboard(ctx.capability)) return refuseWithoutPerson(ctx.res);
-  const access = await credential(ctx);
+  if (!requirePersonAuthority(ctx)) return;
+  const access = await credential(ctx, true);
   if (!access) return;
-  const toolkit = linkSlack ? "slack" : (ctx.body as { toolkit?: unknown } | null)?.toolkit;
-  if (linkSlack && (!ctx.deps.signingSecret || !ctx.deps.principalLinks || ctx.actor?.imp))
+  const body = (ctx.body ?? {}) as { toolkit?: unknown; replaces?: unknown };
+  const toolkit = linkSlack ? "slack" : body.toolkit;
+  if (linkSlack && (!ctx.deps.signingSecret || ctx.actor?.imp))
     return sendJson(ctx.res, 403, { error: "link_unavailable", message: "Sign in as yourself to connect Slack." });
-  if (typeof toolkit !== "string" || !/^[a-z0-9_-]{1,100}$/.test(toolkit))
-    return sendJson(ctx.res, 400, { error: "invalid_toolkit" });
+  if (!isToolkitId(toolkit)) return sendJson(ctx.res, 400, { error: "invalid_toolkit" });
+  const external = (await externalApps(ctx)).find((app) => app.toolkit === toolkit);
+  if (external)
+    return sendJson(ctx.res, 409, {
+      error: "connect_elsewhere",
+      connectUrl: external.connectUrl,
+      connector: external.connector,
+      message: `${external.name} connects at ${external.connectUrl}, not through this API. Give the person that link; once it is connected, use the ${external.connector} connector's tools for ${external.name}.`,
+    });
+  if (!access.key) return composioUnavailable(ctx, 403);
   if (callbackUrl !== undefined) {
     try {
       if (typeof callbackUrl !== "string" || callbackUrl.length > 4096) throw new Error("Invalid callback");
@@ -73,16 +84,27 @@ async function authorize(ctx: ApiCtx, linkSlack: boolean, callbackUrl: unknown):
     });
     if (typeof session.session_id !== "string" || !/^trs_[a-zA-Z0-9_-]+$/.test(session.session_id))
       throw new Error("Invalid session");
+    const wakeSession =
+      ctx.capability?.sessionId ?? returnPathSession(typeof callbackUrl === "string" ? callbackUrl : null);
     const link = await request(ctx, access.key, `/tool_router/session/${encodeURIComponent(session.session_id)}/link`, {
       toolkit,
       ...(callbackUrl ? { callback_url: callbackUrl } : {}),
     });
     if (typeof link.connected_account_id !== "string" || !ACCOUNT_ID.test(link.connected_account_id))
       throw new Error("Invalid account");
-    await ctx.deps.composioReturns?.put(`${userId}:${link.connected_account_id}`, {
+    await ctx.deps.composioReturns.put(`${userId}:${link.connected_account_id}`, {
       url: typeof callbackUrl === "string" ? callbackUrl : null,
       toolkit,
       expiresAt: Date.now() + 20 * 60_000,
+      ...(!linkSlack && typeof body.replaces !== "string"
+        ? {
+            wake: {
+              principal: access.principal,
+              accountId: link.connected_account_id,
+              sessionId: wakeSession,
+            },
+          }
+        : {}),
     });
     const url = new URL(String(link.redirect_url));
     if (
@@ -107,6 +129,7 @@ async function authorize(ctx: ApiCtx, linkSlack: boolean, callbackUrl: unknown):
             principal: access.principal,
             org: orgId(),
             accountId: link.connected_account_id,
+            sessionId: wakeSession,
             exp: Date.now() + 20 * 60_000,
           },
           ctx.deps.signingSecret!,

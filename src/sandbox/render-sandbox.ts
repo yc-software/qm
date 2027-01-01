@@ -1,11 +1,16 @@
 import { bootTenant, tenancyBooted } from "../tenants/boot.ts";
-import { SandboxSnapshotNotFoundError } from "@renderinc/sdk";
+import {
+  SandboxEndedError,
+  SandboxSnapshotNotFoundError,
+  type SandboxPlan,
+  type SandboxSnapshotKind,
+} from "@renderinc/sdk";
 import { randomUUID } from "node:crypto";
 import { orgId } from "../config.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { CredentialPathSpec } from "../credentials/resident-paths.ts";
-import { ephemeralCredLinkPaths } from "../credentials/resident-paths.ts";
+import { EPHEMERAL_CRED_DIR, ephemeralCredLinkPaths } from "../credentials/resident-paths.ts";
 import type { LayerInstallFile } from "../deployment/load-layer.ts";
 import { createLayerToolInstaller } from "./layer-tool-install.ts";
 import { errMessage, swallow, swallowAs } from "../util/errors.ts";
@@ -25,12 +30,26 @@ import {
   visibleTools,
   type ComputerStatus,
   type ExecResult,
+  type ImageFor,
   type Sandbox,
   type SandboxHandle,
 } from "./sandbox.ts";
-import type { RenderClient, RenderListedSandbox, RenderSandboxInfo, RenderSnapshot } from "./render-client.ts";
+import type {
+  RenderClient,
+  RenderListedSandbox,
+  RenderLiveSandbox,
+  RenderSandboxInfo,
+  RenderSnapshot,
+} from "./render-client.ts";
 import type { RenderBase } from "./render-base.ts";
-import { RENDER_COMPUTER_LIFETIME_SEC, RENDER_IDLE_STOP_MS, RENDER_SANDBOX_TTL_SEC } from "./render-limits.ts";
+import {
+  DEFAULT_RENDER_SANDBOX_PLAN,
+  RENDER_IDLE_STOP_MS,
+  RENDER_BASE_TOOLS,
+  RENDER_SANDBOX_TTL_SEC,
+  renderEgressAllowlist,
+  renderSandboxPlan,
+} from "./render-limits.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 
 const ORPHAN_GRACE_MS = 15 * 60_000;
@@ -39,8 +58,10 @@ const ACTIVITY_GRACE_MS = 3 * ACTIVITY_TOUCH_MS;
 const RESTARTED_MESSAGE =
   "This Render computer was restarted or stopped while the command ran; its file changes may be lost, so check before running it again";
 const DELETED_MESSAGE = "This Render computer was deleted while the command ran";
+const STOPPED_MESSAGE = "This Render computer has stopped; the next turn restores it from its last checkpoint";
 const FENCE = { stopped: true, stopping: true } as const;
 const UNFENCE = { stopped: undefined, stopping: undefined };
+const RESUMABLE = new Set(["running", "suspending", "suspended", "resuming"]);
 const activeSince = (stored: StoredRenderSandbox | null, cutoffMs: number): boolean =>
   !stored || stored.lastActivityMs > cutoffMs;
 
@@ -51,9 +72,9 @@ interface RenderSandboxResources {
 
 export interface StoredRenderSandbox extends RenderSandboxResources, SnapshotBookkeeping {
   sandboxId: string;
-  expiresAtMs: number;
   lastActivityMs: number;
   baseImage: string;
+  plan?: SandboxPlan;
   stopped?: boolean;
   stopping?: boolean;
   retiredResources?: RenderSandboxResources[];
@@ -75,8 +96,10 @@ export interface StoredRenderCleanup {
 }
 
 export interface RenderSandboxOptions extends BlobStagingOptions {
+  imageFor?: ImageFor;
   client: RenderClient;
   base: RenderBase;
+  chosenBases?: ReadonlyMap<string, RenderBase>;
   store: DurableMap<StoredRenderSandbox>;
   scratchStore: DurableMap<StoredRenderScratch>;
   cleanupStore: DurableMap<StoredRenderCleanup>;
@@ -85,6 +108,7 @@ export interface RenderSandboxOptions extends BlobStagingOptions {
   namePrefix?: string;
   homeDir?: string;
   defaultTimeoutSec?: number;
+  egressProxyUrl?: string;
   checkpointIntervalMs?: number;
   extraTools?: string[];
   credentialPaths?: CredentialPathSpec[];
@@ -97,9 +121,18 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
   const prefix = opts.namePrefix ?? "qm";
   const homeDir = opts.homeDir ?? "/root";
   const defaultTimeoutSec = opts.defaultTimeoutSec ?? 600;
-  const rotationMarginMs = (defaultTimeoutSec + 60) * 1000;
   const checkpointIntervalMs = opts.checkpointIntervalMs ?? 5 * 60_000;
+  const egressAllowlist = opts.egressProxyUrl ? renderEgressAllowlist(opts.egressProxyUrl) : undefined;
+  const egress = egressAllowlist ? { egressAllowlist } : {};
+  const egressCurrent = (info: RenderLiveSandbox): boolean =>
+    JSON.stringify(info.egressAllowlist?.toSorted()) === JSON.stringify(egressAllowlist);
   const scratch = new Map<string, RenderSandboxInfo>();
+  let baseTools: readonly string[] | undefined;
+  const readyGolden = async (onStatus?: (text: string) => void) => {
+    const golden = await goldens.ready(onStatus);
+    baseTools = golden.tools;
+    return golden;
+  };
   const nameFor = (scope: string): string => sandboxScopeName(prefix, scope);
   let sandboxName: Promise<string> | undefined;
   const nameSandbox = (): Promise<string> =>
@@ -166,8 +199,7 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
       );
     if (!stored) throw new Error(`Render sandbox is not provisioned: ${name}`);
     if (stored.stopping) throw new Error("This Render computer is being restarted or stopped; try again in a moment");
-    if (stored.stopped)
-      throw new Error("This Render computer has stopped; the next turn restores it from its last checkpoint");
+    if (stored.stopped) throw new Error(STOPPED_MESSAGE);
     return stored.sandboxId;
   };
   const settle = async (name: string, sandboxId: string): Promise<string | undefined> => {
@@ -192,24 +224,27 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
     if (lost) throw new Error(lost);
     return result;
   };
+  const failIfEnded = async (name: string, sandboxId: string, error: unknown): Promise<never> => {
+    const scope = base.scopeFor(name);
+    if (!scope) throw error;
+    if (!(error instanceof SandboxEndedError)) {
+      const info = await client
+        .get(sandboxId)
+        .catch(swallowAs("render-sandbox: check ended sandbox status", undefined));
+      if (info === undefined || (info && info.status !== "terminated" && info.status !== "errored")) throw error;
+    }
+    const current = await store
+      .update(scope, (row) => (row.sandboxId === sandboxId ? { ...row, stopped: true } : row))
+      .catch(swallowAs("render-sandbox: mark stopped sandbox", undefined));
+    if (current && (current.sandboxId !== sandboxId || current.stopping))
+      throw new Error(RESTARTED_MESSAGE, { cause: error });
+    throw new Error(STOPPED_MESSAGE, { cause: error });
+  };
   const exec = async (name: string, script: string, timeoutSec: number): Promise<ExecResult> => {
     const sandboxId = await idFor(name, true);
     const startedAtMs = Date.now();
     const result = await settleWrite(name, sandboxId, () =>
-      client.runScript(sandboxId, script, timeoutSec).catch(async (error: unknown) => {
-        const scope = base.scopeFor(name);
-        const info = scope ? await client.get(sandboxId).catch(() => undefined) : undefined;
-        if (!scope || info === undefined || (info && info.status !== "terminated" && info.status !== "errored"))
-          throw error;
-        const current = await store.update(scope, (row) =>
-          row.sandboxId === sandboxId ? { ...row, stopped: true } : row,
-        );
-        if (current && (current.sandboxId !== sandboxId || current.stopping))
-          throw new Error(RESTARTED_MESSAGE, { cause: error });
-        throw new Error("This Render computer has stopped; the next turn restores it from its last checkpoint", {
-          cause: error,
-        });
-      }),
+      client.runScript(sandboxId, script, timeoutSec).catch((error: unknown) => failIfEnded(name, sandboxId, error)),
     );
     const timedOut =
       (result.exitCode === 124 || result.exitCode === 137) && Date.now() - startedAtMs >= timeoutSec * 1000;
@@ -217,17 +252,14 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
   };
   const writeAbsBytes = async (name: string, path: string, data: Uint8Array): Promise<void> => {
     const sandboxId = await idFor(name, true);
-    await settleWrite(name, sandboxId, () => client.writeFileBytes(sandboxId, path, data));
+    await settleWrite(name, sandboxId, () =>
+      client.writeFileBytes(sandboxId, path, data).catch((error: unknown) => failIfEnded(name, sandboxId, error)),
+    );
   };
-  const readAbsBytes = async (name: string, path: string): Promise<Uint8Array | null> =>
-    client.readFileBytes(await idFor(name), path);
-
-  async function waitCheckpoint(snapshot: RenderSnapshot): Promise<RenderSnapshot> {
-    const available = await client.waitSnapshot(snapshot);
-    if (available.expiresAtMs <= Date.now())
-      throw new Error(`Render checkpoint ${available.id} is no longer available`);
-    return available;
-  }
+  const readAbsBytes = async (name: string, path: string): Promise<Uint8Array | null> => {
+    const sandboxId = await idFor(name);
+    return client.readFileBytes(sandboxId, path).catch((error: unknown) => failIfEnded(name, sandboxId, error));
+  };
 
   const resourcesFor = (stored: StoredRenderSandbox): RenderSandboxResources => ({
     sandboxId: stored.sandboxId,
@@ -281,17 +313,18 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
     scope: string,
     stored: StoredRenderSandbox,
     active?: boolean,
+    kind: SandboxSnapshotKind = "runtime",
   ): Promise<StoredRenderSandbox> {
-    if (active === undefined) return checkpoint(scope, stored, await hasLiveProcesses(stored.sandboxId));
+    if (active === undefined) return checkpoint(scope, stored, await hasLiveProcesses(stored.sandboxId), kind);
     stored = await cleanupRetired(scope, stored);
     if (!active) stored = (await store.merge(scope, { homeDirty: false })) ?? stored;
     let snapshot: RenderSnapshot | undefined;
     let saved: StoredRenderSandbox;
     try {
-      snapshot = await client.createSnapshot(stored.sandboxId, nameFor(scope));
+      snapshot = await client.createSnapshot(stored.sandboxId, nameFor(scope), kind);
       const staged = await store.merge(scope, { retiredResources: retire(stored, { checkpoint: snapshot }) });
       if (!staged) throw new Error(`Render sandbox checkpoint lost its scope: ${scope}`);
-      const available = await waitCheckpoint(snapshot);
+      const available = await client.waitSnapshot(snapshot);
       const merged = await store.merge(scope, {
         checkpoint: available,
         lastSnapshotMs: Date.now(),
@@ -313,7 +346,7 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
   }
 
   async function clearCredentials(sandboxId: string): Promise<void> {
-    const scrub = await client.runScript(sandboxId, `rm -rf /tmp/agent-creds ${shq(homeDir)}/.cred-state*`, 30);
+    const scrub = await client.runScript(sandboxId, `rm -rf ${EPHEMERAL_CRED_DIR} ${shq(homeDir)}/.cred-state*`, 30);
     if (scrub.exitCode !== 0) throw new Error(`Render sandbox could not clear expired credentials: ${scrub.stderr}`);
   }
 
@@ -328,7 +361,12 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
     return sessions.some((process) => process.status.state === "running");
   }
 
-  async function ensureResident(name: string, onStatus?: (text: string) => void): Promise<{ coldStart: boolean }> {
+  async function ensureResident(
+    name: string,
+    onStatus?: (text: string) => void,
+    memoryGb?: number,
+  ): Promise<{ coldStart: boolean }> {
+    const requestedPlan = memoryGb !== undefined ? renderSandboxPlan(memoryGb) : undefined;
     const scope = scopeFor(name);
     const pending = await cleanupStore.get(scope);
     if (pending)
@@ -339,14 +377,8 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
     let stored = await store.get(scope);
     if (stored) stored = await cleanupRetired(scope, stored);
     const info = stored ? await client.get(stored.sandboxId) : null;
-    if (!stored || info?.status !== "running") return replace(scope, stored, info, onStatus);
-    const now = Date.now();
-    if (
-      info.expiresAtMs <= now + rotationMarginMs &&
-      (info.expiresAtMs <= now + rotationMarginMs / 2 || !activeSince(stored, now - ACTIVITY_GRACE_MS)) &&
-      !(await hasLiveProcesses(info.id))
-    )
-      return replace(scope, stored, info, onStatus);
+    if (!stored || !info || !RESUMABLE.has(info.status) || !egressCurrent(info))
+      return replace(scope, stored, info, onStatus, "runtime", stored ? undefined : requestedPlan);
     await store.merge(scope, { lastActivityMs: Date.now(), ...(stored.stopped || stored.stopping ? UNFENCE : {}) });
     return { coldStart: false };
   }
@@ -356,14 +388,17 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
     stored: StoredRenderSandbox | null,
     info: RenderSandboxInfo | null,
     onStatus?: (text: string) => void,
+    kind: SandboxSnapshotKind = "runtime",
+    targetPlan?: SandboxPlan,
   ): Promise<{ coldStart: boolean }> {
-    let snapshotId: string | undefined;
+    const plan = targetPlan ?? stored?.plan ?? DEFAULT_RENDER_SANDBOX_PLAN.plan;
+    let checkpointSnapshot: RenderSnapshot | undefined;
     if (stored) {
       if (info?.status === "running") {
         const running = stored;
         await store.merge(scope, FENCE);
         stored = await reopenOnFailure(scope, async () => {
-          const saved = await checkpoint(scope, running, false);
+          const saved = await checkpoint(scope, running, false, kind);
           await client.terminate(info.id);
           return saved;
         });
@@ -373,22 +408,38 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
       } else if (info && info.status !== "terminated" && info.status !== "errored") {
         throw new Error(`Render sandbox ${info.id} is ${info.status}; retry after its transition ends`);
       }
-      if (stored.checkpoint && stored.checkpoint.expiresAtMs > Date.now()) {
+      if (stored.checkpoint) {
         const snapshot = await client.getSnapshot(stored.checkpoint).catch((error) => {
           if (error instanceof SandboxSnapshotNotFoundError) return null;
           throw error;
         });
-        if (snapshot?.status === "available" && snapshot.expiresAtMs > Date.now()) snapshotId = snapshot.id;
+        if (snapshot?.status === "available") checkpointSnapshot = snapshot;
       }
-      if (!snapshotId) {
+      if (!checkpointSnapshot) {
         throw new Error(
           "Render sandbox has no available native snapshot; refusing an empty replacement. Restore a recovery copy or delete this computer to start again.",
         );
       }
     }
-    const source = stored ? { ref: stored.baseImage, snapshotId: snapshotId! } : await goldens.ready(onStatus);
+    const chosen = stored ? undefined : await opts.imageFor?.(scope);
+    const chosenBase = chosen ? opts.chosenBases?.get(chosen) : undefined;
+    if (chosen && !chosenBase) throw new Error(`Render sandbox image ${chosen} has no prepared base`);
+    let source: { ref: string; snapshotId?: string; imageId?: string; sandboxGroupId?: string };
+    if (stored) {
+      source = {
+        ref: stored.baseImage,
+        snapshotId: checkpointSnapshot!.id,
+        sandboxGroupId: checkpointSnapshot!.sandboxGroupId,
+      };
+    } else {
+      const golden = await (chosenBase ? chosenBase.ready(onStatus) : readyGolden(onStatus));
+      source =
+        plan === DEFAULT_RENDER_SANDBOX_PLAN.plan
+          ? { ref: golden.ref, snapshotId: golden.snapshotId }
+          : { ref: golden.ref, imageId: golden.imageId };
+    }
     onStatus?.(stored ? "Restoring your computer…" : "Starting your computer…");
-    await start(scope, stored, source).catch(async (error: unknown) => {
+    await start(scope, stored, source, plan).catch(async (error: unknown) => {
       if (stored?.stopping)
         await store
           .merge(scope, { stopping: undefined })
@@ -412,12 +463,15 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
   async function start(
     scope: string,
     stored: StoredRenderSandbox | null,
-    source: { ref: string; snapshotId: string },
+    source: { ref: string; snapshotId?: string; imageId?: string; sandboxGroupId?: string },
+    plan: SandboxPlan,
   ): Promise<void> {
     const created = await client.create({
       name: await nameSandbox(),
-      snapshotId: source.snapshotId,
-      lifetimeSec: RENDER_COMPUTER_LIFETIME_SEC,
+      ...(source.snapshotId ? { snapshotId: source.snapshotId } : { image: source.imageId }),
+      ...(source.sandboxGroupId ? { sandboxGroupId: source.sandboxGroupId } : {}),
+      plan,
+      ...egress,
       onCreated: (sandboxId) => holdForCleanup(scope, sandboxId),
     });
     try {
@@ -427,9 +481,9 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
       await store.put(scope, {
         ...stored,
         sandboxId: created.id,
-        expiresAtMs: created.expiresAtMs,
         lastActivityMs: Date.now(),
         baseImage: source.ref,
+        plan,
         stopped: undefined,
         stopping: undefined,
       });
@@ -549,6 +603,7 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
     homeDir,
     defaultTimeoutSec,
     credentialPaths: opts.credentialPaths ?? [],
+    ...(opts.egressProxyUrl ? { egressProxyUrl: opts.egressProxyUrl } : {}),
     deleteFailureCode: "render_destroy_failed",
     onError: opts.onError,
     exec,
@@ -559,8 +614,9 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
     async recreateScratch(name) {
       const temporary = await client.create({
         name: await nameSandbox(),
-        snapshotId: (await goldens.ready()).snapshotId,
+        snapshotId: (await readyGolden()).snapshotId,
         lifetimeSec: RENDER_SANDBOX_TTL_SEC,
+        ...egress,
       });
       scratch.set(name, temporary);
       try {
@@ -600,39 +656,32 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
   return {
     profile: {
       backend: "render",
+      sizesMemory: true,
       writablePersistence: "provider_managed",
       processSessions: true,
-      egressEnforcement: "none",
+      egressEnforcement: egressAllowlist ? "domain" : "none",
       spec: {
-        os: `Debian 12 — Render sandbox from the QM sandbox base image (it stops after ${RENDER_IDLE_STOP_MS / 60_000} idle minutes with no running processes and runs at most ${RENDER_COMPUTER_LIFETIME_SEC / 86400} days; files return from checkpoints when it starts again, but background processes do not; publish durable work to git or Files)`,
+        os: `Debian 12 — Render sandbox from the QM sandbox base image (it suspends after ${RENDER_IDLE_STOP_MS / 60_000} idle minutes with no running processes and resumes at its next turn with its files and running processes, but open network connections do not survive; publish durable work to git or Files)`,
         runtimes: ["Node 24", "Python 3 (venv on PATH — `pip install` just works)"],
-        cpus: 2,
-        memoryMb: 4096,
+        cpus: DEFAULT_RENDER_SANDBOX_PLAN.cpus,
+        memoryMb: DEFAULT_RENDER_SANDBOX_PLAN.memoryGb * 1024,
         diskGb: 10,
         homeDir,
         workdir: base.workspaceDir,
         get tools() {
-          return visibleTools([
-            "git",
-            "curl",
-            "wget",
-            "jq",
-            "unzip",
-            "gnupg",
-            "python3",
-            "gh",
-            "aws (CLI v2)",
-            ...(opts.extraTools ?? []),
-          ]);
+          return visibleTools([...(baseTools ?? []), ...(opts.extraTools ?? [])]);
         },
         get notInstalled() {
-          return visibleNotInstalled(["gcloud", "kubectl", "flyctl", "glab"], opts.extraTools ?? []);
+          const probed = baseTools;
+          const missing = probed ? RENDER_BASE_TOOLS.map(([label]) => label).filter((l) => !probed.includes(l)) : [];
+          return visibleNotInstalled(missing, opts.extraTools ?? []);
         },
       },
     },
     async provision(scope, options) {
       const name = options?.scratch ? sandboxScopeName(`${prefix}-scratch`, options.scratch.key) : nameFor(scope);
-      await goldens.ready(options?.onStatus);
+      if (!options?.scratch && options?.memoryGb !== undefined) renderSandboxPlan(options.memoryGb);
+      await readyGolden(options?.onStatus);
       return withLifecycle(name, async () => {
         if (options?.scratch) {
           const temporary = await scratchStore.get(name);
@@ -706,13 +755,20 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
         await store.merge(scope, { lastActivityMs: Date.now() });
       });
     },
-    async restartComputer(scope) {
+    async restartComputer(scope, memoryGb) {
+      const nextPlan = memoryGb !== undefined ? renderSandboxPlan(memoryGb) : undefined;
       const name = nameFor(scope);
       await withLifecycle(name, async () => {
-        const stored = await store.get(scope);
+        let stored = await store.get(scope);
         if (!stored) return;
-        const info = await client.get(stored.sandboxId);
-        await replace(scope, stored, info);
+        let info = await client.get(stored.sandboxId);
+        if (info?.status !== "running") {
+          await replace(scope, stored, info);
+          stored = await store.get(scope);
+          if (!stored) return;
+          info = await client.get(stored.sandboxId);
+        }
+        await replace(scope, stored, info, undefined, "filesystem", nextPlan);
       });
     },
     async reapDeepIdle(idleMs) {
@@ -732,8 +788,7 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
         Date.now() - Math.max(ACTIVITY_GRACE_MS, Math.min(idleMs > 0 ? idleMs : Infinity, RENDER_IDLE_STOP_MS));
       const stale = (stored: StoredRenderSandbox): boolean => stored.homeDirty !== false && !recentlySaved(stored);
       const due = (stored: StoredRenderSandbox): boolean =>
-        !!stored.stopping ||
-        (!stored.stopped && (stored.expiresAtMs <= Date.now() || stored.lastActivityMs <= cutoff || stale(stored)));
+        !!stored.stopping || (!stored.stopped && (stored.lastActivityMs <= cutoff || stale(stored)));
       await claimThenBind(
         () => cleanupStore.claimIds(),
         (scope) =>
@@ -752,12 +807,11 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
             if (!stored || !due(stored)) return;
             const info = await client.get(stored.sandboxId);
             if (!info || info.status === "terminated" || info.status === "errored") {
-              if (stored.expiresAtMs > Date.now())
-                reportError(
-                  "computer_ended",
-                  new Error(`Render sandbox ${stored.sandboxId} is ${info?.status ?? "missing"}`),
-                  scope,
-                );
+              reportError(
+                "computer_ended",
+                new Error(`Render sandbox ${stored.sandboxId} is ${info?.status ?? "missing"}`),
+                scope,
+              );
               await store.merge(scope, { stopped: true });
               return;
             }
@@ -776,7 +830,7 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
                 reportError("credential_clear_failed", error, scope),
               );
               await checkpoint(scope, fenced, false);
-              await client.terminate(info.id);
+              await client.suspend(info.id);
               return true;
             });
             await store.merge(scope, stopped ? { stopping: undefined } : UNFENCE);
@@ -805,7 +859,7 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
           ? {
               checkpointId: stored.checkpoint.id,
               checkpointAtMs: stored.checkpoint.capturedAtMs,
-              checkpointExpiresAtMs: stored.checkpoint.expiresAtMs,
+              checkpointExpiresAtMs: null,
             }
           : {}),
         ...((stored.recoveryError ?? stored.retirementError)
@@ -815,7 +869,7 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
       try {
         const info = await client.get(stored.sandboxId);
         const running = info?.status === "running";
-        if (!running && stored.checkpoint && stored.checkpoint.expiresAtMs > Date.now())
+        if (!running && stored.checkpoint)
           return {
             machine: `Render sandbox ${stored.sandboxId}: ${info?.status ?? "missing"}`,
             lifecycleState: "paused",
@@ -828,7 +882,6 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
           machine: `Render sandbox ${stored.sandboxId}: ${info?.status ?? "missing"}`,
           provisioned: running,
           guestResponsive: response?.exitCode === 0,
-          expiresAtMs: stored.expiresAtMs,
           recovery,
           ...(running ? { lifecycleState: "running" } : {}),
         };

@@ -1,12 +1,8 @@
-import { test, before } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
-import { configStoreMaps, type PersistedSoul, type PersistedSoulRevision } from "../src/resolution/config-store.ts";
+import { configStoreMaps, type PersistedSoul } from "../src/resolution/config-store.ts";
 import { settle } from "./support/settle.ts";
-import {
-  createPostgresMapFactory,
-  type DurableMap,
-  type PostgresArtifactMaps,
-} from "../src/persistence/durable-map.ts";
+import { createPostgresMapFactory, type PostgresArtifactMaps } from "../src/persistence/durable-map.ts";
 import { defaultOrgPolicy } from "../src/policy/command-policy.ts";
 import { scopeId } from "../src/types.ts";
 import { testConfigStore, testMap } from "./support/test-database.ts";
@@ -14,38 +10,12 @@ import { testConfigStore, testMap } from "./support/test-database.ts";
 const URL = process.env.DATABASE_URL;
 const skip = URL ? false : "set DATABASE_URL (a Postgres) to run the Postgres config-store tests";
 
-const TABLES = [
-  "soul_configs",
-  "soul_history",
-  "command_policies",
-  "security_postures",
-  "sharing_postures",
-  "egress_policies",
-  "deploy_auth_split",
-  "publish_member_grants",
-  "slack_quiet_status_flag",
-  "base_model_configs",
-  "browse_provider_configs",
-  "browse_max_steps_configs",
-  "deployment_identity",
-];
-
-before(async () => {
-  if (!URL) return;
-  const pg = (await import("pg")).default;
-  const p = new pg.Pool({ connectionString: URL });
-  await p.query("DROP TABLE IF EXISTS qm_schema_migrations CASCADE");
-  for (const t of TABLES) await p.query(`DROP TABLE IF EXISTS ${t} CASCADE`);
-  await p.end();
-});
-
 const maps = (f: PostgresArtifactMaps) => configStoreMaps(f.map);
 
 test("SOUL compare-and-set permits only one writer and keeps current plus history in one durable row", async () => {
   const souls = testMap<PersistedSoul>();
-  const legacyHistory = testMap<PersistedSoulRevision>();
-  const left = testConfigStore("default-org", { souls, soulHistory: legacyHistory });
-  const right = testConfigStore("default-org", { souls, soulHistory: legacyHistory });
+  const left = testConfigStore("default-org", { souls });
+  const right = testConfigStore("default-org", { souls });
   const channel = scopeId("channel", "CAS");
 
   const results = await Promise.all([
@@ -65,7 +35,7 @@ test("SOUL compare-and-set permits only one writer and keeps current plus histor
   }
   assert.equal((await souls.get(channel))?.history?.length, 30, "the canonical row retains the full durable history");
   assert.equal(left.soulHistory(channel).length, 25, "the operator view remains bounded");
-  const fresh = testConfigStore("default-org", { souls, soulHistory: legacyHistory });
+  const fresh = testConfigStore("default-org", { souls });
   await fresh.hydrate?.();
   assert.equal(fresh.soulHistory(channel)[0]?.content, fresh.getSoul(channel));
   await right.refreshScope(channel);
@@ -113,107 +83,6 @@ test("a guidance revision keeps the session that wrote it after another instance
       { version: 1, sessionId: "session-a" },
     ],
   );
-});
-
-test("the first write after upgrade retains a canonical revision that predates embedded history", async () => {
-  const souls = testMap<PersistedSoul>();
-  const channel = scopeId("channel", "pre-history-upgrade");
-  await souls.put(channel, { scopeId: channel, content: "pre-upgrade", version: 8 });
-  const store = testConfigStore("default-org", { souls });
-
-  assert.equal(await store.setSoul(channel, "post-upgrade", "alice"), 9);
-  assert.deepEqual(
-    (await souls.get(channel))?.history?.map(({ version, content, updatedAt }) => ({ version, content, updatedAt })),
-    [
-      { version: 9, content: "post-upgrade", updatedAt: (await souls.get(channel))!.updatedAt },
-      { version: 8, content: "pre-upgrade", updatedAt: 0 },
-    ],
-  );
-});
-
-test("refreshScope merges legacy SOUL history into a canonical row and migrates it safely", async () => {
-  const souls = testMap<PersistedSoul>();
-  const legacyBacking = testMap<PersistedSoulRevision>();
-  let legacyScans = 0;
-  const legacyHistory: DurableMap<PersistedSoulRevision> = {
-    ...legacyBacking,
-    async all() {
-      legacyScans++;
-      return legacyBacking.all();
-    },
-  };
-  const channel = scopeId("channel", "legacy-refresh");
-  const revision: PersistedSoulRevision = {
-    scopeId: channel,
-    content: "legacy current",
-    version: 4,
-    updatedAt: 40,
-    updatedBy: "alice",
-  };
-  await souls.put(channel, { ...revision });
-  await legacyHistory.put(`${channel}:4`, revision);
-  await legacyHistory.put(`${channel}:3`, {
-    scopeId: channel,
-    content: "legacy prior",
-    version: 3,
-    updatedAt: 30,
-    updatedBy: "bob",
-  });
-  const store = testConfigStore("default-org", { souls, soulHistory: legacyHistory });
-
-  await store.hydrate?.();
-  await store.refreshScope(channel);
-  await store.refreshScope(channel);
-
-  assert.deepEqual(
-    store.soulHistory(channel).map(({ version, content }) => ({ version, content })),
-    [
-      { version: 4, content: "legacy current" },
-      { version: 3, content: "legacy prior" },
-    ],
-  );
-  assert.deepEqual(
-    (await souls.get(channel))?.history,
-    store.soulHistory(channel),
-    "refresh atomically migrates legacy revisions into the canonical row",
-  );
-  assert.equal(legacyScans, 1, "legacy history is scanned once at hydration, never per scope refresh or write");
-});
-
-test("legacy migration rechecks the canonical marker inside the atomic update", async () => {
-  const backing = testMap<PersistedSoul>();
-  const legacyHistory = testMap<PersistedSoulRevision>();
-  const channel = scopeId("channel", "legacy-interleaving-restore");
-  const restored: PersistedSoul = {
-    scopeId: channel,
-    content: "restored while refreshing",
-    version: 1,
-    updatedAt: 50,
-    history: [],
-  };
-  let restoreBeforeUpdate = false;
-  const souls: DurableMap<PersistedSoul> = {
-    ...backing,
-    async update(id, fn) {
-      if (restoreBeforeUpdate) {
-        restoreBeforeUpdate = false;
-        await backing.put(id, restored);
-      }
-      return backing.update!(id, fn);
-    },
-  };
-  await souls.put(channel, { scopeId: channel, content: "legacy current", version: 4, updatedAt: 40 });
-  await legacyHistory.put(`${channel}:4`, { scopeId: channel, content: "legacy current", version: 4, updatedAt: 40 });
-  await legacyHistory.put(`${channel}:3`, { scopeId: channel, content: "legacy prior", version: 3, updatedAt: 30 });
-  const stale = testConfigStore("default-org", { souls, soulHistory: legacyHistory });
-  await stale.hydrate?.();
-
-  restoreBeforeUpdate = true;
-  await stale.refreshScope(channel);
-
-  assert.deepEqual(await souls.get(channel), restored);
-  assert.equal(stale.getSoul(channel), restored.content);
-  assert.deepEqual(stale.soulHistory(channel), []);
 });
 
 test(

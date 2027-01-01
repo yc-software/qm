@@ -1,0 +1,13 @@
+diff --git a/src/routes/reports.js b/src/routes/reports.js
+index 4417925..83a8ce7 100644
+--- a/src/routes/reports.js
++++ b/src/routes/reports.js
+@@ -15,7 +15,7 @@ reports.get("/reports", requireAction("reports:read"), async (req, res) => {
+   res.send(render("reports.html", { term, rows: rows.join("") }));
+ });
+
+-reports.get("/reports/export.csv", requireAction("reports:export"), async (req, res) => {
++reports.get("/reports/export.csv", requireAction("reports:read"), async (req, res) => {
+   const rows = await query("SELECT name, total_cents, created_at FROM reports WHERE org_id = $1 ORDER BY created_at", [
+     req.user.org_id,
+   ]);

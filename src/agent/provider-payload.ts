@@ -1,12 +1,14 @@
 import type { LlmTransportMeta } from "../sessions/session-store.ts";
+import type { ModelBilling } from "../model/model-route.ts";
 import { MAX_LLM_REQUEST_BYTES } from "../core/attachments.ts";
-import { countTokens } from "../util/tokens.ts";
+import { CHARS_PER_TOKEN, countTokens } from "../util/tokens.ts";
+import { errMessage, swallow } from "../util/errors.ts";
 import { ELIDED_IMAGE_TEXT } from "./replay-images.ts";
 
 const MAX_CAPTURED_PAYLOAD_CHARS = 2_000_000;
 const LLM_REQUEST_TRIM_SLACK_BYTES = 3_000_000;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
@@ -161,10 +163,15 @@ export function promptEnvelopeWithoutHistory(payload: unknown): unknown {
   return envelope;
 }
 
-export function transportFromModel(model: unknown): LlmTransportMeta | undefined {
+export function billedTransport(model: unknown, billing: ModelBilling): LlmTransportMeta {
+  const provider = isRecord(model) ? (model.upstreamProvider ?? model.provider) : undefined;
+  return { billing, ...(typeof provider === "string" ? { provider } : {}) };
+}
+
+export function transportFromModel(model: unknown, billing?: ModelBilling): LlmTransportMeta | undefined {
   if (!model || typeof model !== "object") return undefined;
   const m = model as { id?: unknown; headers?: unknown };
-  const out: LlmTransportMeta = {};
+  const out: LlmTransportMeta = billing ? billedTransport(model, billing) : {};
   if (typeof m.id === "string") out.modelId = m.id;
   if (m.headers && typeof m.headers === "object") {
     const headers: Record<string, string> = {};
@@ -173,26 +180,27 @@ export function transportFromModel(model: unknown): LlmTransportMeta | undefined
     }
     if (Object.keys(headers).length) out.headers = headers;
   }
-  return out.modelId || out.headers ? out : undefined;
+  return out.modelId || out.headers || out.billing ? out : undefined;
 }
 
 export function sanitizeLlmPayload(
   payload: unknown,
   model?: unknown,
+  billing?: ModelBilling,
 ): { envelope: unknown; truncated: boolean; transport?: LlmTransportMeta } {
-  const transport = transportFromModel(model);
+  const transport = transportFromModel(model, billing);
   const withTransport = (r: { envelope: unknown; truncated: boolean }) => (transport ? { ...r, transport } : r);
   let redacted: unknown;
   try {
     redacted = redactBinary(promptEnvelopeWithoutHistory(payload));
-  } catch {
-    return withTransport({ envelope: { note: "payload not capturable" }, truncated: true });
+  } catch (e) {
+    return withTransport({ envelope: { note: `payload not capturable: ${errMessage(e)}` }, truncated: true });
   }
   let json: string;
   try {
     json = JSON.stringify(redacted);
-  } catch {
-    return withTransport({ envelope: { note: "payload not serializable" }, truncated: true });
+  } catch (e) {
+    return withTransport({ envelope: { note: `payload not serializable: ${errMessage(e)}` }, truncated: true });
   }
   if (json.length > MAX_CAPTURED_PAYLOAD_CHARS) {
     return withTransport({
@@ -205,7 +213,6 @@ export function sanitizeLlmPayload(
 
 export const OUTPUT_BUDGET_FLOOR_TOKENS = 1_024;
 export const OUTPUT_GUARD_SAFETY_TOKENS = 4_096;
-const OUTPUT_GUARD_CHARS_PER_TOKEN = 4;
 const IMAGE_STAND_IN = "i".repeat(4_800);
 
 export type OutputBudgetGuardResult =
@@ -218,8 +225,9 @@ function estimatePayloadTokens(payload: Record<string, unknown>): number | undef
       return isRecord(this) && binaryLeaf(this, key) !== undefined ? IMAGE_STAND_IN : value;
     });
     if (typeof json !== "string") return undefined;
-    return Math.ceil(json.length / OUTPUT_GUARD_CHARS_PER_TOKEN);
-  } catch {
+    return Math.ceil(json.length / CHARS_PER_TOKEN);
+  } catch (e) {
+    swallow("pi: output-budget estimate", e);
     return undefined;
   }
 }

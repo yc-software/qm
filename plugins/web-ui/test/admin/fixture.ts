@@ -47,7 +47,7 @@ export interface AdminRequest {
 export async function mountPage(
   url: string,
   routes: Record<string, Reply | Route> = {},
-  options: { org?: string; confirm?: (message: string) => boolean } = {},
+  options: { org?: string; fullAdmin?: boolean; developer?: boolean; confirm?: (message: string) => boolean } = {},
 ) {
   sectionsBundle ??= bundle("../../src/admin/sections.ts", "adminSections");
   const code = await sectionsBundle;
@@ -94,17 +94,11 @@ export async function mountPage(
     const path = target.pathname.replace(/^\/api\/admin/, "");
     const request = { method, path, url: target, body };
     requests.push(request);
-    const decoded = decodeURIComponent(path);
-    const handler = routes[`${method} ${path}`] ?? routes[path] ?? routes[`${method} ${decoded}`] ?? routes[decoded];
-    let reply: any = typeof handler === "function" ? await (handler as Route)(request) : handler;
+    const key = decodeURIComponent(path);
+    const handler = routes[`${method} ${key}`] ?? routes[key];
+    const reply = typeof handler === "function" ? await (handler as Route)(request) : handler;
     if (reply instanceof Response) return reply;
-    if (reply === undefined) reply = { status: 404, body: { message: "not found" } };
-    const framed =
-      reply && typeof reply === "object" && ("status" in reply || "body" in reply) ? reply : { body: reply };
-    return new Response(framed.body === undefined ? "" : JSON.stringify(framed.body), {
-      status: framed.status ?? 200,
-      headers: { "content-type": "application/json", ...framed.headers },
-    });
+    return reply === undefined ? Response.json({ message: "not found" }, { status: 404 }) : Response.json(reply);
   };
   window.eval(code + ";window.adminSections = adminSections;");
   const document = window.document as Document;
@@ -115,6 +109,8 @@ export async function mountPage(
     base: "/settings",
     apiBase: "/api/admin",
     org: () => options.org ?? "acme",
+    fullAdmin: () => options.fullAdmin ?? true,
+    developer: () => options.developer ?? false,
     go: (next: string, replace = false) => {
       window.history[replace ? "replaceState" : "pushState"](null, "", next);
       void mount();

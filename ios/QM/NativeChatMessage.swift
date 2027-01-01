@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct NativeChatMessageView: View {
+  static let agentName = "QM"
   let message: ChatMessage
   let client: APIClient
   let showSpeaker: Bool
@@ -10,6 +11,7 @@ struct NativeChatMessageView: View {
   var onAskAbout: ((ChatMessage) -> Void)? = nil
   var forking = false
   var streaming = false
+  var slack: NativeSlackRowStyle? = nil
 
   @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -34,6 +36,10 @@ struct NativeChatMessageView: View {
   var body: some View {
     if let notice = message.notice {
       noticeView(notice)
+    } else if let slack {
+      NativeSlackRow(message: message, client: client, style: slack) { content }
+        .tint(.brown)
+        .contextMenu { if !streaming { messageActions } }
     } else {
       messageBody
     }
@@ -50,32 +56,10 @@ struct NativeChatMessageView: View {
           Label("Task failed", systemImage: "exclamationmark.circle")
             .font(.subheadline.weight(.medium)).foregroundStyle(.red)
         } else if showSpeaker {
-          Text(isUser ? message.speaker ?? "Input" : "QM")
+          Text(isUser ? message.speaker ?? "Input" : Self.agentName)
             .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
         }
-        if !message.text.isEmpty {
-          MessageMarkdown(text: message.text, client: client, files: message.referencedFiles)
-            .lineSpacing(3)
-        }
-        if message.deleted || message.edited {
-          Label(
-            message.deleted ? "Deleted in Slack" : "Edited in Slack",
-            systemImage: message.deleted ? "trash" : "pencil"
-          )
-          .font(.caption).foregroundStyle(.secondary)
-        }
-        ForEach(message.playgrounds) { artifact in
-          NativePlaygroundCard(artifact: artifact, client: client)
-        }
-        ForEach(Array(message.files.enumerated()), id: \.offset) { _, file in
-          FileAttachmentView(file: file, client: client)
-        }
-        if forking {
-          NativeActionLabel(
-            title: "Fork from here", busyTitle: "Forking conversation…", busy: true
-          )
-          .font(.footnote).foregroundStyle(.secondary)
-        }
+        content
       }
       .padding(.horizontal, isUser ? 14 : 0)
       .padding(.vertical, isUser ? 10 : 0)
@@ -88,12 +72,38 @@ struct NativeChatMessageView: View {
     .contextMenu { if !streaming { messageActions } }
   }
 
+  @ViewBuilder private var content: some View {
+    if !message.text.isEmpty {
+      MessageMarkdown(text: message.text, client: client, files: message.referencedFiles)
+        .lineSpacing(3)
+    }
+    if message.deleted || message.edited {
+      Label(
+        message.deleted ? "Deleted in Slack" : "Edited in Slack",
+        systemImage: message.deleted ? "trash" : "pencil"
+      )
+      .font(.caption).foregroundStyle(.secondary)
+    }
+    ForEach(message.playgrounds) { artifact in
+      NativePlaygroundCard(artifact: artifact, client: client)
+    }
+    ForEach(Array(message.files.enumerated()), id: \.offset) { _, file in
+      FileAttachmentView(file: file, client: client)
+    }
+    if forking {
+      NativeActionLabel(
+        title: "Fork from here", busyTitle: "Forking conversation…", busy: true
+      )
+      .font(.footnote).foregroundStyle(.secondary)
+    }
+  }
+
   @ViewBuilder private func noticeView(_ notice: ChatNotice) -> some View {
     switch notice {
     case .approval(let approved, let command, let scope):
       VStack(alignment: .leading, spacing: 6) {
         Label(
-          approvalLabel(approved: approved, scope: scope),
+          Approval.verdict(approved: approved, scope: scope),
           systemImage: approved ? "checkmark.shield" : "xmark.shield"
         )
         .font(.caption.weight(.medium))
@@ -125,35 +135,25 @@ struct NativeChatMessageView: View {
       Label("Stopped", systemImage: "stop.circle")
         .font(.caption).foregroundStyle(.secondary)
         .padding(.vertical, 4)
+    case .status(let text):
+      Text(text).font(.caption).foregroundStyle(.secondary)
     }
   }
 
   private func subagentLabel(_ mail: SubagentMail) -> some View {
-    HStack(spacing: 10) {
-      NativeAgentAvatar(
-        sessionID: mail.sessionID, returned: ["final_answer", "no_reply"].contains(mail.kind)
-      )
-      .frame(width: 32, height: 32)
-      .accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: 3) {
-        Text(mail.title).font(.subheadline.weight(.medium))
-        Text(mail.status).font(.caption).foregroundStyle(.secondary)
+    HStack(spacing: 8) {
+      HStack(spacing: 4) {
+        Text(mail.title).lineLimit(1)
+        Image(systemName: "chevron.right")
+          .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
       }
-      Spacer()
-      Image(systemName: "chevron.right").font(.caption)
+      .padding(.horizontal, 10).padding(.vertical, 4)
+      .overlay { Capsule().strokeBorder(QMTheme.border, lineWidth: 1) }
+      Text(mail.status).foregroundStyle(.secondary).fixedSize()
     }
+    .font(.footnote)
     .frame(minHeight: 44)
-    .tint(.brown)
-  }
-
-  private func approvalLabel(approved: Bool, scope: String?) -> String {
-    guard approved else { return "Approval denied" }
-    switch scope ?? "once" {
-    case "once": return "Approved once"
-    case "session": return "Approved for this session"
-    case "always": return "Approved always"
-    default: return "Approved"
-    }
+    .contentShape(Rectangle())
   }
 
   @ViewBuilder private var messageActions: some View {

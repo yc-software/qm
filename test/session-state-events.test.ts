@@ -299,8 +299,8 @@ test("a parent stays working while a subagent runs after its own turn ends — p
   });
   const leasedParent = await claimForTest(built, parentRun.id);
   await built.runs.complete(parentRun.id, leasedParent!.leaseToken!, { status: "ok", reply: "delegated" });
-  await new Promise((r) => setTimeout(r, 150));
-  assert.deepEqual(statesFor(got, parentThread), ["working", "working"], "the subagent keeps its parent working");
+  const parentStates = await settledStates(got, parentThread, 2);
+  assert.deepEqual(parentStates, ["working", "working"], "the subagent keeps its parent working");
   const working = (await built.app.listSessions({ actorId: "U1" })).find((s) => s.id === parent.sessionId);
   assert.equal(working?.working, true, "the sidebar snapshot shows the parent working too");
 
@@ -333,8 +333,7 @@ test("a parent parked on a blocking approval keeps awaiting while its subagent r
   const leased = await claimForTest(built, run.id);
   await built.runs.complete(run.id, leased!.leaseToken!, { status: "ok", reply: "done" });
   assert.ok(await waitFor(() => statesFor(got, childThread).includes("idle")));
-  await new Promise((r) => setTimeout(r, 100));
-  assert.deepEqual(statesFor(got, parentThread), ["working", "awaiting_approval", "awaiting_approval"]);
+  assert.deepEqual(await settledStates(got, parentThread, 3), ["working", "awaiting_approval", "awaiting_approval"]);
 });
 
 test("a parent whose own turn parks on an approval while its subagent runs settles awaiting at once", async () => {
@@ -385,6 +384,7 @@ test("a subagent idle between its own runs is not working while its own subagent
     request: resolvedDm("work", leafThread),
     maxAttempts: 3,
   });
+  assert.ok(await waitFor(() => statesFor(got, rootThread).length >= 2), "both descendant runs reach the root");
   assert.deepEqual(statesFor(got, midThread), ["working"], "a descendant's run does not mark the subagent working");
   const leasedMid = await built.runs.claimById(midRun.id, "w1", 30_000);
   await built.runs.complete(midRun.id, leasedMid!.leaseToken!, { status: "ok", reply: "delegated" });
@@ -422,4 +422,17 @@ test("a background subscriber hears each event inside the event's tenant", async
     heard.find((h) => h.at === 9),
     { at: 9, tenant },
   );
+});
+
+test("a failed working update still returns the run its insert committed", async () => {
+  const built = freshApp();
+  const thread = "web:U1:announce-fails";
+  const getByThread = built.sessions.getByThread;
+  built.sessions.getByThread = async () => {
+    built.sessions.getByThread = getByThread;
+    throw new Error("session lookup failed");
+  };
+  const { run, deduped } = await built.runs.enqueue({ sessionId: thread, request: resolvedDm("hi", thread) });
+  assert.equal(deduped, false);
+  assert.deepEqual((await built.runs.get(run.id))?.status, "pending");
 });

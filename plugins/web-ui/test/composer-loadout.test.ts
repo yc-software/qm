@@ -3,6 +3,8 @@ import test from "node:test";
 import { JSDOM } from "jsdom";
 import {
   effortLevelsForModel,
+  offeredEffort,
+  groupModelsByProvider,
   loadoutActions,
   loadLoadout,
   ultrafastChoice,
@@ -14,25 +16,15 @@ import {
 } from "../src/composer-loadout.ts";
 import type { ModelOption } from "../src/model-options.ts";
 
-test("saved loadouts migrate harness prefixes once and keep every model across default and account preferences", () => {
+test("saved loadouts keep every model across default and account preferences", () => {
   const dom = new JSDOM("", { url: "http://localhost/" });
   const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: dom.window.localStorage });
   try {
     for (const key of ["web-ui:loadout", "web-ui:loadout:account:a", "web-ui:loadout:account:b"]) {
       const others = ["provider:model", "c", "d", "e", "f", "g", "h"].map((id) => entry(id, "medium"));
-      localStorage.setItem(
-        key,
-        JSON.stringify([
-          entry("pi:alpha", "high", true),
-          entry("claude:alpha", "low"),
-          entry("pi:gpt-6.1-sol-ultrafast", "xhigh"),
-          ...others,
-        ]),
-      );
       const expected = [entry("alpha", "high", true), entry("gpt-6.1-sol-ultrafast", "xhigh"), ...others];
-      assert.deepEqual(loadLoadout(key), expected);
-      assert.deepEqual(JSON.parse(localStorage.getItem(key)!), expected);
+      localStorage.setItem(key, JSON.stringify([...expected, entry("alpha", "low")]));
       assert.deepEqual(loadLoadout(key), expected);
     }
   } finally {
@@ -166,37 +158,81 @@ test("native reasoning choices require model metadata and always offer Default",
   assert.ok(
     effortLevelsForModel(option("one").model).every(({ value }) => value !== "adaptive" && value !== "default"),
   );
+  assert.deepEqual(
+    (["max", "medium", "default"] as const).map((effort) => offeredEffort(model, effort)),
+    ["high", "high", "default"],
+  );
   const withoutEfforts = { ...model, effortLevels: [] };
+  const highOnly = { ...model, effortLevels: ["auto", "high"] };
+  assert.equal(offeredEffort(highOnly, "adaptive", "high"), "high");
   assert.deepEqual(effortLevelsForModel(withoutEfforts), [{ value: "auto", label: "Default" }]);
   const saved = [entry("one", "adaptive"), entry("two", "default"), entry("three", "auto")];
   assert.deepEqual(parseLoadout(JSON.stringify(saved)), saved);
 });
 
-for (const modelId of ["gpt-6-astra", "gpt-6.1-sol"]) {
-  test(`${modelId} speed variants share a preset and preserve a saved tier`, () => {
-    const base = option(modelId);
-    const ultra = option(`${modelId}-ultrafast`);
-    const saved = entry(ultra.value, "high");
-    assert.deepEqual(modelLoadoutOptions([ultra, base], []), [base]);
-    assert.deepEqual(modelLoadoutOptions([base, ultra], [saved]), [ultra]);
-    assert.deepEqual(modelLoadoutOptions([ultra], []), [ultra]);
-    assert.deepEqual(upsertLoadout([entry(base.value)], saved), [saved]);
-    assert.deepEqual(parseLoadout(JSON.stringify([saved, entry(base.value)])), [saved]);
-    assert.equal(ultrafastChoice([base, ultra], base), ultra);
-    assert.equal(ultrafastChoice([base, ultra], ultra), base);
-    assert.equal(ultrafastChoice([base], base), undefined);
-    let current = saved;
-    const actions = loadoutActions(
-      () => [base, ultra],
-      () => current,
-      (_, next) => {
-        current = next;
-      },
-      (id) => id === modelId,
-    );
-    actions.toggleFastMode();
-    assert.deepEqual(current, entry(base.value, "high", true));
-    actions.toggleFastMode();
-    assert.deepEqual(current, entry(base.value, "high", false));
-  });
-}
+test("speed variants share a preset and preserve a saved tier", () => {
+  const base = option("gpt-6.2-sol");
+  const ultra = option("gpt-6.2-sol-ultrafast");
+  const saved = entry(ultra.value, "high");
+  assert.deepEqual(modelLoadoutOptions([ultra, base], []), [base]);
+  assert.deepEqual(modelLoadoutOptions([base, ultra], [saved]), [ultra]);
+  assert.deepEqual(modelLoadoutOptions([ultra], []), [ultra]);
+  assert.deepEqual(upsertLoadout([entry(base.value)], saved), [saved]);
+  assert.deepEqual(parseLoadout(JSON.stringify([saved, entry(base.value)])), [saved]);
+  assert.equal(ultrafastChoice([base, ultra], base), ultra);
+  assert.equal(ultrafastChoice([base, ultra], ultra), base);
+  assert.equal(ultrafastChoice([base], base), undefined);
+  let current = saved;
+  const actions = loadoutActions(
+    () => [base, ultra],
+    () => current,
+    (_, next) => {
+      current = next;
+    },
+    (id) => id === base.value,
+  );
+  actions.toggleFastMode();
+  assert.deepEqual(current, entry(base.value, "high", true));
+  actions.toggleFastMode();
+  assert.deepEqual(current, entry(base.value, "high", false));
+});
+
+test("picker models group by provider label, branded providers first and the rest A-Z, each family's newest version first inside groups", () => {
+  const as = (id: string, groupLabel: string, provider: string, displayProvider?: string): ModelOption => {
+    const base = option(id);
+    return { ...base, groupLabel, model: { ...base.model, provider }, ...(displayProvider ? { displayProvider } : {}) };
+  };
+  const groups = groupModelsByProvider([
+    as("custom", "Abliteration", "abliteration"),
+    as("gateway/router/grok", "Gateway", "qm:gateway"),
+    as("gateway/router/gemini-flash", "Google", "qm:gateway", "google"),
+    as("sonnet", "Anthropic", "anthropic"),
+    as("gpt-5.6-sol", "OpenAI", "openai"),
+    as("gpt-6.2-sol", "OpenAI", "openai"),
+    as("gpt-6.3-astra", "OpenAI", "openai"),
+    as("gpt-6.2-astra", "OpenAI", "openai"),
+    as("gpt-6-luna", "OpenAI", "openai"),
+    as("gateway/claude-opus", "Anthropic", "qm:gateway", "anthropic"),
+    as("gateway/bedrock/glm", "Gateway", "qm:gateway"),
+    as("gateway/wafer/glm-5.3", "Gateway", "qm:gateway"),
+  ]);
+  assert.deepEqual(
+    groups.map(({ label, options, latest }) => [label, options.map(({ value }) => value), latest]),
+    [
+      ["Anthropic", ["sonnet", "gateway/claude-opus"], 2],
+      ["OpenAI", ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna", "gpt-6.2-astra", "gpt-5.6-sol"], 3],
+      ["Google", ["gateway/router/gemini-flash"], 1],
+      ["Abliteration", ["custom"], 1],
+      ["Gateway", ["gateway/wafer/glm-5.3", "gateway/router/grok", "gateway/bedrock/glm"], 2],
+    ],
+  );
+  const sourced = [
+    { ...as("a", "OpenAI", "openai"), source: "Shared gateway" },
+    { ...as("b", "OpenAI", "openai"), source: "Company OpenAI key" },
+    { ...as("c", "Anthropic", "anthropic"), source: "Shared gateway" },
+  ];
+  assert.deepEqual(
+    groupModelsByProvider(sourced).map(({ label }) => label),
+    ["Company OpenAI key", "Shared gateway · Anthropic", "Shared gateway · OpenAI"],
+  );
+});

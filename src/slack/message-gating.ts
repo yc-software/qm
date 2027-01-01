@@ -1,22 +1,52 @@
 import { isObj } from "../util/objects.ts";
 import { LRUCache } from "lru-cache";
+import { decodeSlackEntities } from "./mrkdwn.ts";
+import type { ConversationKind } from "../types.ts";
 
 export const SLACK_STATUS_TASK_PREFIX = "qm_status:";
 
-export function isOwnStatusCard(
-  message: { user?: string; bot_id?: string; blocks?: unknown[] },
+export function isOwnSlackMessage(
+  message: { user?: string; bot_id?: string },
   botUserId: string,
   ownBotId = "",
 ): boolean {
-  const own = (botUserId && message.user === botUserId) || (ownBotId && message.bot_id === ownBotId);
+  return Boolean((botUserId && message.user === botUserId) || (ownBotId && message.bot_id === ownBotId));
+}
+
+interface StatusBearing {
+  user?: string;
+  bot_id?: string;
+  blocks?: unknown[];
+  text?: string;
+}
+
+const isStatusBlock = (block: unknown): boolean =>
+  isObj(block) && typeof block.task_id === "string" && block.task_id.startsWith(SLACK_STATUS_TASK_PREFIX);
+
+const carriesStatus = (message: StatusBearing): boolean =>
+  Array.isArray(message.blocks) && message.blocks.some(isStatusBlock);
+
+export function isOwnStatusCard(message: StatusBearing, botUserId: string, ownBotId = ""): boolean {
+  return (
+    isOwnSlackMessage(message, botUserId, ownBotId) &&
+    carriesStatus(message) &&
+    (message.blocks ?? []).every(isStatusBlock)
+  );
+}
+
+export function isOwnStatusEvent(
+  event: StatusBearing & { message?: StatusBearing; previous_message?: StatusBearing },
+  botUserId: string,
+  ownBotId = "",
+): boolean {
+  const { message: now, previous_message: was } = event;
+  if (isOwnStatusCard(now ?? was ?? event, botUserId, ownBotId)) return true;
   return Boolean(
-    own &&
-    Array.isArray(message.blocks) &&
-    message.blocks.some((block) =>
-      (isObj(block) && block.type === "plan" && Array.isArray(block.tasks) ? block.tasks : [block]).some(
-        (task) => isObj(task) && typeof task.task_id === "string" && task.task_id.startsWith(SLACK_STATUS_TASK_PREFIX),
-      ),
-    ),
+    now &&
+    was &&
+    isOwnSlackMessage(now, botUserId, ownBotId) &&
+    now.text === was.text &&
+    (carriesStatus(now) || carriesStatus(was)),
   );
 }
 
@@ -24,23 +54,26 @@ export function mentionsBot(text: string, botUserId: string): boolean {
   return botUserId ? text.includes(`<@${botUserId}>`) : false;
 }
 
+type Bot = { botUserId: string; ownBotId: string };
+
+export function writtenByAny(bots: readonly Bot[], m: { user?: string; bot_id?: string }): boolean {
+  return bots.some((b) => isOwnSlackMessage(m, b.botUserId, b.ownBotId));
+}
+
+export function mentionsAny(bots: readonly Bot[], text: string): boolean {
+  return bots.some((b) => mentionsBot(text, b.botUserId));
+}
+
 export function threadHasBotStake(
-  messages: readonly { user?: string; bot_id?: string; text?: string; mentionsSelf?: boolean }[],
+  messages: readonly { user?: string; bot_id?: string; text?: string }[],
   botUserId: string,
   ownBotId = "",
 ): boolean {
   if (!botUserId && !ownBotId) return false;
-  return messages.some((m) => {
-    const user = m.user ? String(m.user) : "";
-    const bot = m.bot_id ? String(m.bot_id) : "";
-    const text = m.text ? String(m.text) : "";
-    return Boolean(
-      m.mentionsSelf ||
-      (botUserId && user === botUserId) ||
-      (ownBotId && bot === ownBotId) ||
-      (botUserId && mentionsBot(text, botUserId)),
-    );
-  });
+  return messages.some(
+    (m) =>
+      isOwnSlackMessage(m, botUserId, ownBotId) || mentionsBot(decodeSlackEntities(String(m.text ?? "")), botUserId),
+  );
 }
 
 export function isBotAuthored(m: { bot_id?: string; bot_profile?: unknown; subtype?: string }): boolean {
@@ -52,8 +85,7 @@ export function shouldProcessMessage(
   botUserId: string,
   ownBotId = "",
 ): boolean {
-  if (botUserId && m.user === botUserId) return false;
-  if (ownBotId && m.bot_id === ownBotId) return false;
+  if (isOwnSlackMessage(m, botUserId, ownBotId)) return false;
   if (m.subtype && m.subtype !== "file_share" && m.subtype !== "thread_broadcast" && m.subtype !== "bot_message")
     return false;
   return true;
@@ -135,13 +167,11 @@ export function createThreadTracker(opts: { negativeTtlMs?: number } = {}): Thre
   };
 }
 
-export type SlackConversationKind = "dm" | "channel" | "group";
-
 export function dmThreadRef(channel: string, threadTs?: string): string {
   return threadTs ? `dm:${channel}:${threadTs}` : `dm:${channel}`;
 }
 
-export function channelThreadRef(conversationKind: SlackConversationKind, channel: string, root: string): string {
+export function channelThreadRef(conversationKind: ConversationKind, channel: string, root: string): string {
   return `${conversationKind === "group" ? "grp" : "ch"}:${channel}:${root}`;
 }
 

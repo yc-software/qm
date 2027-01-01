@@ -1,6 +1,6 @@
 import { reportBackendError } from "../../chassis/src/error-reporting.ts";
 import { createHmac } from "node:crypto";
-import { coreRememberedSessions, type RememberedSessions, type RememberedSession } from "./sessions.ts";
+import type { RememberedSessions, RememberedSession } from "./sessions.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { readBody, PayloadTooLargeError, sendBuffered, serveFavicon } from "../../chassis/src/http.ts";
 import { errMessage } from "../../chassis/src/errors.ts";
@@ -8,8 +8,8 @@ import type { AuthConfig } from "./config.ts";
 import { passwordConfigured, validEmail } from "./config.ts";
 import { verifyPassword } from "./password.ts";
 import { claimOnce, withinRateLimit, ClaimStoreUnavailableError, type ClaimStore } from "../../chassis/src/claims.ts";
-import { coreEmailAllowed } from "../../chassis/src/external-members.ts";
-import { mintIdToken, pkceMatches, safeEqual, subjectFor, TokenSigner, type AuthRequest } from "./tokens.ts";
+import { safeEqual } from "../../chassis/src/sealed.ts";
+import { mintIdToken, pkceMatches, subjectFor, TokenSigner, type AuthRequest } from "./tokens.ts";
 import { ID_TOKEN_ALG, type SigningKey } from "./keys.ts";
 import type { Mailer } from "../../chassis/src/resend.ts";
 import { renderSignInEmail } from "./email.ts";
@@ -24,11 +24,11 @@ export interface AuthDeps {
   signingKey: SigningKey;
   signer: TokenSigner;
   claims: ClaimStore;
-  sessions?: RememberedSessions;
+  sessions: RememberedSessions;
   mailer: Mailer | null;
   brandName?: () => string;
   trustedSignInLabel?: string;
-  emailAllowed?: (email: string) => Promise<boolean>;
+  emailAllowed: (email: string) => Promise<boolean>;
   now?: () => number;
   onBackgroundTask?: (task: Promise<void>) => void;
 }
@@ -113,17 +113,13 @@ function readAuthorizeRequest(
 }
 
 export function createAuthHandler(deps: AuthDeps): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
-  const { cfg, signer, claims, signingKey } = deps;
+  const { cfg, signer, claims, signingKey, sessions } = deps;
   const mailer = cfg.emailSignIn ? deps.mailer : null;
-  const sessions = deps.sessions ?? coreRememberedSessions(cfg.coreApiUrl, cfg.coreSigningSecret);
   const brandName = deps.brandName ?? ((): string => cfg.brandName);
-  const invited =
-    deps.emailAllowed ??
-    ((email: string): Promise<boolean> => coreEmailAllowed(cfg.coreApiUrl, cfg.coreSigningSecret, email, "auth"));
   const emailAllowed = async (email: string): Promise<boolean> =>
     cfg.allowedEmails.includes(email) ||
     (Boolean(cfg.allowedEmailDomain) && email.endsWith(`@${cfg.allowedEmailDomain}`)) ||
-    invited(email);
+    deps.emailAllowed(email);
   const now = deps.now ?? Date.now;
   const notify = deps.onBackgroundTask ?? ((task: Promise<void>) => void task.catch(() => undefined));
   const formAction = `${cfg.publicPath}/authorize`;
@@ -187,7 +183,7 @@ export function createAuthHandler(deps: AuthDeps): (req: IncomingMessage, res: S
 
   const signInUrl = ((): string | undefined => {
     try {
-      return new URL("/auth/login", cfg.redirectUri).toString();
+      return new URL("/auth/login?provider=primary", cfg.redirectUri).toString();
     } catch {
       return undefined;
     }
@@ -292,7 +288,11 @@ export function createAuthHandler(deps: AuthDeps): (req: IncomingMessage, res: S
       res.writeHead(302, noStore({ location: destination.toString() }));
       return void res.end();
     }
-    if (!mailer && !passwords && !deps.trustedSignInLabel) return emailUnavailable(res);
+    if (!mailer && !passwords) {
+      if (!deps.trustedSignInLabel) return emailUnavailable(res);
+      res.writeHead(302, noStore({ location: "/auth/trusted/login" }));
+      return void res.end();
+    }
     const sealed = await signer.sealRequest(parsed.request, cfg.requestTtlS, now());
     return sendHtml(res, 200, signInForm(sealed.token));
   }

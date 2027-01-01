@@ -39,32 +39,16 @@ test("run events push deltas without snapshot polling and recover a separate wor
     async getRunToolItems() {
       return [];
     },
-  } as Pick<App, "getRun" | "getRunToolItems" | "subscribeRun" | "syncRunStream">;
-  const server = createServer((req, res) => {
-    void runEventRoutes[0]!.handle({ app, req, res, params: { id: "run" } } as unknown as ApiCtx);
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const controller = new AbortController();
+  } as RunApp;
+  const stream = await openStream(app);
   try {
-    const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, {
-      signal: controller.signal,
-    });
-    const reader = response.body!.getReader();
-    let wire = "";
-    const consume = (async () => {
-      while (true) {
-        const next = await reader.read();
-        if (next.done) return;
-        wire += new TextDecoder().decode(next.value);
-      }
-    })();
     await sleep(120);
     assert.equal(reads, 2, "only initial authorization and race-free hydration read snapshots");
     workerText += " more";
     bus.emit({ runId: "run", kind: "delta", startOffset: 0, offset: 9, text: " more" });
     await sleep(120);
     assert.equal(reads, 2, "text publications must not poll the run");
-    assert.match(wire, /more/);
+    assert.match(stream.wire(), /more/);
     workerText += " lost then found";
     const beforeSync = syncCalls;
     holdSync = true;
@@ -76,17 +60,15 @@ test("run events push deltas without snapshot polling and recover a separate wor
     holdSync = false;
     app.syncRunStream("run", 14, {});
     await sleep(50);
-    assert.match(wire, /lost then found/);
+    assert.match(stream.wire(), /lost then found/);
     status = "done";
     bus.emit({ runId: "run", kind: "refresh" });
-    await consume;
-    assert.match(wire, /RUN_FINISHED/);
+    await stream.consume;
+    assert.match(stream.wire(), /RUN_FINISHED/);
     assert.equal(reads, 3);
     assert.equal(bus.size(), 0, "completion releases subscriptions");
   } finally {
-    controller.abort();
-    server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await stream.close();
   }
 });
 
@@ -122,25 +104,9 @@ test("run events deliver a pending activity snapshot before subsequent text and 
     async getRunToolItems() {
       return [];
     },
-  } as Pick<App, "getRun" | "getRunToolItems" | "subscribeRun" | "syncRunStream">;
-  const server = createServer((req, res) => {
-    void runEventRoutes[0]!.handle({ app, req, res, params: { id: "run" } } as unknown as ApiCtx);
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const controller = new AbortController();
+  } as RunApp;
+  const stream = await openStream(app);
   try {
-    const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, {
-      signal: controller.signal,
-    });
-    const reader = response.body!.getReader();
-    let wire = "";
-    const consume = (async () => {
-      while (true) {
-        const next = await reader.read();
-        if (next.done) return;
-        wire += new TextDecoder().decode(next.value);
-      }
-    })();
     await sleep(50);
     assert.equal(reads, 2);
     bus.emit({ runId: "run", kind: "refresh" });
@@ -148,21 +114,19 @@ test("run events deliver a pending activity snapshot before subsequent text and 
     workerText = "after-boundary";
     bus.emit({ runId: "run", kind: "delta", startOffset: 0, offset: 0, text: workerText });
     await sleep(30);
-    assert.doesNotMatch(wire, /after-boundary/);
+    assert.doesNotMatch(stream.wire(), /after-boundary/);
     release.resolve();
     await sleep(50);
-    assert.ok(wire.indexOf("working") >= 0);
-    assert.ok(wire.indexOf("after-boundary") > wire.indexOf("working"));
-    assert.equal(wire.match(/after-boundary/g)?.length, 1);
+    assert.ok(stream.wire().indexOf("working") >= 0);
+    assert.ok(stream.wire().indexOf("after-boundary") > stream.wire().indexOf("working"));
+    assert.equal(stream.wire().match(/after-boundary/g)?.length, 1);
     status = "done";
     bus.emit({ runId: "run", kind: "refresh" });
-    await consume;
+    await stream.consume;
     assert.equal(bus.size(), 0);
   } finally {
     release.resolve();
-    controller.abort();
-    server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await stream.close();
   }
 });
 
@@ -210,15 +174,15 @@ async function streamToolRun(items: Item[], state: { status: "running" | "done" 
       reads.push({ afterSeq, rows: rows.length });
       return rows;
     },
-  } as Pick<App, "getRun" | "getRunToolItems" | "subscribeRun" | "syncRunStream">;
+  } as RunApp;
+  return { bus, viewers, reads, ...(await openStream(app)) };
+}
+
+type RunApp = Pick<App, "getRun" | "getRunToolItems" | "subscribeRun" | "syncRunStream">;
+
+async function openStream(app: RunApp) {
   const server = createServer((req, res) => {
-    void runEventRoutes[0]!.handle({
-      app,
-      req,
-      res,
-      params: { id: "run" },
-      actor: { p: "U1" },
-    } as unknown as ApiCtx);
+    void runEventRoutes[0]!.handle({ app, req, res, params: { id: "run" }, actor: { p: "U1" } } as unknown as ApiCtx);
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const controller = new AbortController();
@@ -235,9 +199,6 @@ async function streamToolRun(items: Item[], state: { status: "running" | "done" 
     }
   })();
   return {
-    bus,
-    viewers,
-    reads,
     consume,
     wire: () => wire,
     async close() {
@@ -427,36 +388,16 @@ test("run events forward reasoning per block, dedupe overlap, and catch up gaps 
     async getRunToolItems() {
       return [];
     },
-  } as Pick<App, "getRun" | "getRunToolItems" | "subscribeRun" | "syncRunStream">;
-  const server = createServer((req, res) => {
-    void runEventRoutes[0]!.handle({ app, req, res, params: { id: "run" } } as unknown as ApiCtx);
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const controller = new AbortController();
+  } as RunApp;
+  const stream = await openStream(app);
   try {
-    const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, {
-      signal: controller.signal,
-    });
-    const reader = response.body!.getReader();
-    let wire = "";
-    void (async () => {
-      while (true) {
-        const next = await reader.read();
-        if (next.done) return;
-        wire += new TextDecoder().decode(next.value);
-      }
-    })().catch(() => {});
     await sleep(100);
-    const frames = () =>
-      wire
-        .split("\n\n")
-        .map((chunk) => chunk.split("\n").find((line) => line.startsWith("data: ")))
-        .filter((line): line is string => !!line)
-        .map((line) => JSON.parse(line.slice(6)) as { name?: string; value?: Record<string, unknown> })
-        .filter((frame) => frame.name === "reasoning")
-        .map((frame) => frame.value!);
+    const reasoning = () =>
+      frames(stream.wire())
+        .filter((frame) => frame.data.name === "reasoning")
+        .map((frame) => frame.data.value as Record<string, unknown>);
     assert.equal(
-      frames()
+      reasoning()
         .map((v) => v.delta)
         .join(""),
       worker.text,
@@ -467,14 +408,14 @@ test("run events forward reasoning per block, dedupe overlap, and catch up gaps 
     bus.emit({ runId: "run", kind: "reasoning", step: "s1", index: 0, offset: 22, text: " and the queue" });
     await sleep(50);
     assert.equal(
-      frames()
+      reasoning()
         .map((v) => v.delta)
         .join(""),
       worker.text,
       "overlapping reasoning is sent once",
     );
     assert.deepEqual(
-      frames().map((v) => [v.step, v.index, v.offset]),
+      reasoning().map((v) => [v.step, v.index, v.offset]),
       [
         ["s1", 0, 0],
         ["s1", 0, 22],
@@ -486,7 +427,7 @@ test("run events forward reasoning per block, dedupe overlap, and catch up gaps 
     await sleep(50);
     assert.deepEqual(syncs, [{ "s1:0": 36 }], "a gap asks the owner for exactly what this stream lacks");
     assert.equal(
-      frames()
+      reasoning()
         .map((v) => v.delta)
         .join(""),
       worker.text,
@@ -498,7 +439,6 @@ test("run events forward reasoning per block, dedupe overlap, and catch up gaps 
     await sleep(50);
     assert.equal(Object.keys(syncs[0] ?? {}).length, 8, "sync requests stay small however many blocks a run streams");
   } finally {
-    controller.abort();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await stream.close();
   }
 });

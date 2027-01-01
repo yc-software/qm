@@ -1,4 +1,4 @@
-import { scopeId, type ActorAssertion, type TurnRequest } from "../types.ts";
+import { scopeId, type ActorAssertion, type Session, type TurnRequest } from "../types.ts";
 import { pullSurfaceFiles } from "./surface-context-puller.ts";
 import { personLabel } from "../identity/person-names.ts";
 import type { TurnSurfaceOrigin } from "../surfaces/contract.ts";
@@ -10,7 +10,7 @@ import { samePerson } from "../directory/person.ts";
 import type { DirectoryMember } from "../directory/directory-store.ts";
 import type { CachedMessage } from "../surface-cache/surface-cache.ts";
 import { hasContent } from "../slack/message-gating.ts";
-import { DEFAULT_ROLLUP_HOURS, type BotPolicy } from "../surface-cache/channel-policy-store.ts";
+import { isTriggerBot } from "../surface-cache/channel-policy-store.ts";
 import {
   ambientWindow,
   judgeAmbientBatch,
@@ -20,15 +20,18 @@ import {
   type AmbientDecision,
 } from "../surface-cache/ambient-judge.ts";
 import type { AmbientJudgmentStore } from "../surface-cache/ambient-judgment-store.ts";
-import { errMessage, reportFailureAs } from "../util/errors.ts";
+import { errMessage, reportFailureAs, swallow, swallowAs } from "../util/errors.ts";
 import { buildWakeEnvelope, type WakeMessage } from "../wake/wake-envelope.ts";
 import { liveTurnOf, routeIncoming } from "../wake/route-incoming.ts";
 import type { AppHelpers } from "./app-helpers.ts";
-import { swallow, swallowAs } from "../util/errors.ts";
+import { isUserItem } from "../sessions/items.ts";
+import { sessionTreeRuns } from "../sessions/session-syscalls.ts";
 import { withModelRequestContext } from "../model/request-context.ts";
 
 import type { App, AppDeps } from "./app-types.ts";
 import { ambientActorId } from "../resolution/ambient-wake.ts";
+
+type Asker = { message: CachedMessage; member: DirectoryMember };
 
 const canAsk = (m: CachedMessage) => Boolean(!m.deleted && !m.bot && !m.self && m.authorId && (m.text ?? "").trim());
 
@@ -63,8 +66,8 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
     const roots = [...new Set(triggers.flatMap((m) => (m.sub ? [m.sub] : [])))];
     if (!cache || !roots.length) return [];
     const [parents, ...ownReplies] = await Promise.all([
-      cache.readMessages(container, { surface, timestamps: roots, noFallback: true }),
-      ...roots.map((sub) => cache.readMessages(container, { surface, sub, self: true, limit: 1, noFallback: true })),
+      cache.readMessages(container, { surface, timestamps: roots }),
+      ...roots.map((sub) => cache.readMessages(container, { surface, sub, self: true, limit: 1 })),
     ]);
     return [...parents!, ...ownReplies.flat()];
   }
@@ -76,81 +79,53 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
     if (!deps.surfaceCache || !deps.ambientJudge) return { act: false };
     const scheduled = opts?.reason === "scheduled";
     const policy = await deps.channelPolicy?.get(container);
-    const cursorKey = `${orgIdOf()}:${surface}:${container}`;
-    const cursor = deps.ambientCursors ? await deps.ambientCursors.get(cursorKey) : null;
-    const after = cursor?.lastJudgedTs;
-    const all = await deps.surfaceCache.readMessages(container, { surface, limit: 60, noFallback: true });
-    const rawDelta = (after ? all.filter((m) => m.ts > after) : all).filter((m) => !m.self);
-    const ledger = new Map<string, BotPolicy>();
-    for (const [name, b] of Object.entries(policy?.bots ?? {})) ledger.set(name.toLowerCase(), b);
-    const botModeOf = (m: CachedMessage): BotPolicy["mode"] | undefined =>
-      m.bot && m.authorName ? ledger.get(m.authorName.toLowerCase())?.mode : undefined;
-    const asPolicy = (ms: CachedMessage[]): CachedMessage[] =>
-      ms.filter((m) => botModeOf(m) !== "ignore").map((m) => (botModeOf(m) === "user" ? { ...m, bot: false } : m));
-    const delta = asPolicy(rawDelta.filter((m) => !m.handled));
-    const rawLatestTs = rawDelta.reduce((max, m) => (m.ts > max ? m.ts : max), after ?? "");
-    const advanceCursor = async (): Promise<void> => {
-      if (deps.ambientCursors && rawDelta.length && rawLatestTs)
-        await deps.ambientCursors
-          .put(cursorKey, { lastJudgedTs: rawLatestTs, lastJudgedAt: Date.now() })
-          .catch(() => undefined);
-    };
-    if (!delta.length && !scheduled) {
-      await advanceCursor();
-      return { act: false };
-    }
-    if (!scheduled && delta.length && delta.every((m) => botModeOf(m) === "rollup")) {
-      const lastAt = cursor?.lastJudgedAt;
-      const held =
-        lastAt !== undefined &&
-        delta.every((m) => {
-          const hours = ledger.get((m.authorName ?? "").toLowerCase())?.rollupHours ?? DEFAULT_ROLLUP_HOURS;
-          return Date.now() - lastAt < hours * 3_600_000;
-        });
-      if (held) return { act: false };
-    }
-    const tsFrom = delta.reduce((min, m) => (min === "" || m.ts < min ? m.ts : min), "");
-    const tsTo = delta.reduce((max, m) => (m.ts > max ? m.ts : max), "");
-    const watchReason =
-      (policy?.orders ?? "").trim().length > 0 || Object.values(policy?.bots ?? {}).some((b) => b.mode === "action");
+    const all = await deps.surfaceCache.readMessages(container, { surface, limit: 60 });
+    const unclaimed = all.filter((m) => !m.self && !m.ambientClaimed);
+    const trigger = (m: CachedMessage): boolean => !m.bot || isTriggerBot(policy?.bots, m);
+    const pending = unclaimed.filter((m) => !m.handled && trigger(m));
+    const judging = scheduled || pending.length > 0;
+    const watchReason = (policy?.orders ?? "").trim().length > 0 || Object.keys(policy?.bots ?? {}).length > 0;
     let ambientOffReason: string | null = null;
-    if ((await deps.config?.getOrgAmbientDurable()) === false) {
+    if (judging && (await deps.config?.getOrgAmbientDurable()) === false) {
       ambientOffReason = "ambient is switched off org-wide";
     } else if (policy?.ambientEnabled === false) {
       ambientOffReason = "ambient is switched off for this channel";
     } else if (policy?.ambientEnabled === undefined && !watchReason) {
-      ambientOffReason =
-        "ambient defaults off — no standing orders or action-bot triggers here, so only @mentions engage";
+      ambientOffReason = "ambient defaults off — no standing orders or trigger bots here, so only @mentions engage";
     }
-    if (ambientOffReason) {
+    const state = judging && !ambientOffReason ? await deps.surfaceCache.containerState(container, { surface }) : null;
+    const won = new Set(
+      await deps.surfaceCache.claimForAmbient(
+        container,
+        unclaimed.map((m) => m.ts),
+        { surface },
+      ),
+    );
+    const delta = pending.filter((m) => won.has(m.ts));
+    if (!delta.length && !scheduled) return { act: false };
+    const tsFrom = delta.reduce((min, m) => (min === "" || m.ts < min ? m.ts : min), "");
+    const tsTo = delta.reduce((max, m) => (m.ts > max ? m.ts : max), "");
+    const judged = (j: Omit<Parameters<AmbientJudgmentStore["record"]>[0], "surface" | "container" | "createdAt">) =>
       recordJudgment({
         surface,
         container,
-        decision: "ignore",
-        reason: ambientOffReason,
+        ...j,
         ...(tsFrom ? { tsFrom } : {}),
         ...(tsTo ? { tsTo } : {}),
         createdAt: Date.now(),
       });
-      await advanceCursor();
+    if (ambientOffReason) {
+      judged({ decision: "ignore", reason: ambientOffReason });
       return { act: false };
     }
-    const self = ambientSelf.get(`${orgIdOf()}:${surface}`);
+    const self = ambientSelf.get(`${orgIdOf()}:${surface}:${state?.source?.account ?? ""}`);
     const unmentioned = delta.filter((m) => !m.mentionsSelf);
     const forJudge = unmentioned.filter((m) => hasContent(m.text, m.files ?? []));
-    if (unmentioned.length < delta.length)
-      recordJudgment({
-        surface,
-        container,
-        decision: "fastlane",
-        ...(tsFrom ? { tsFrom } : {}),
-        ...(tsTo ? { tsTo } : {}),
-        createdAt: Date.now(),
-      });
+    if (unmentioned.length < delta.length) judged({ decision: "fastlane" });
     const actionBots = [
       ...new Set(
         delta
-          .filter((m) => botModeOf(m) === "action")
+          .filter((m) => m.bot)
           .map((m) => m.authorName ?? "")
           .filter(Boolean),
       ),
@@ -161,7 +136,6 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
       : (policy?.orders ?? "");
     let decision: AmbientDecision = { act: false };
     if (forJudge.length || scheduled) {
-      const state = await deps.surfaceCache.containerState(container, { surface });
       const containerScope = scopeId(state?.kind === "group" ? "group" : "channel", container);
       const judgeBatch: AmbientBatch = {
         container,
@@ -172,27 +146,20 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
         ...(self ? { self } : {}),
         messages: forJudge,
         recent: ambientWindow(
-          asPolicy(all),
+          all,
           forJudge,
-          asPolicy(
-            await threadAnchors(surface, container, forJudge).catch(reportFailureAs("ambient: thread anchors", [])),
-          ),
+          await threadAnchors(surface, container, forJudge).catch(reportFailureAs("ambient: thread anchors", [])),
         ),
         ...(scheduled ? { scheduled: true } : {}),
       };
       const prompt = renderAmbientPrompt(judgeBatch);
       const startedAt = Date.now();
       const judgeModel = deps.judgeModelId?.();
-      const botTs = new Set(rawDelta.filter((m) => m.bot).map((m) => m.ts));
       decision = await judgeAmbientBatch(
         {
           judge: (system, prompt) =>
             withModelRequestContext({ scopeId: containerScope }, () => deps.ambientJudge!(system, prompt)),
-          spawnWorker: (b: AmbientBatch, d: AmbientDecision) =>
-            spawnAmbientWorker(
-              { ...b, messages: b.messages.map((m) => (botTs.has(m.ts) && !m.bot ? { ...m, bot: true } : m)) },
-              d,
-            ),
+          spawnWorker: spawnAmbientWorker,
         },
         judgeBatch,
       ).catch((e: unknown) => {
@@ -209,9 +176,7 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
           message: decision.startError,
           scopeLabel: containerScope,
         });
-      recordJudgment({
-        surface,
-        container,
+      judged({
         decision: decision.act ? "act" : "ignore",
         ...(decision.reason ? { reason: decision.reason } : {}),
         ...(decision.askedBy ? { askedBy: decision.askedBy } : {}),
@@ -219,29 +184,14 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
         prompt,
         ...(judgeModel ? { model: judgeModel } : {}),
         latencyMs: Date.now() - startedAt,
-        ...(tsFrom ? { tsFrom } : {}),
-        ...(tsTo ? { tsTo } : {}),
-        createdAt: Date.now(),
       });
     } else if (unmentioned.length) {
-      recordJudgment({
-        surface,
-        container,
-        decision: "ignore",
-        reason: "no readable text in new messages",
-        ...(tsFrom ? { tsFrom } : {}),
-        ...(tsTo ? { tsTo } : {}),
-        createdAt: Date.now(),
-      });
+      judged({ decision: "ignore", reason: "no readable text in new messages" });
     }
-    await advanceCursor();
     return decision;
   }
 
-  async function solicitedAsker(
-    batch: AmbientBatch,
-    decision: AmbientDecision,
-  ): Promise<{ message: CachedMessage; member: DirectoryMember } | undefined> {
+  async function solicitedAsker(batch: AmbientBatch, decision: AmbientDecision): Promise<Asker | undefined> {
     if (!decision.askedBy) return undefined;
     const eligible = batch.messages.filter(canAsk);
     const asking = eligible.find((m) => m.ts === decision.askedBy);
@@ -252,12 +202,21 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
     const member = roster.find((r) => samePerson(r.principalId, authorId) || samePerson(r.slackId, authorId));
     if (!member) return undefined;
     if (batch.kind === "group") {
-      const inGroup = await deps.directory.groupMember(batch.container, member.principalId).catch(() => false);
+      const inGroup = await deps.directory
+        .groupMember(batch.container, member.principalId)
+        .catch(reportFailureAs("ambient: asker group membership", false));
       return inGroup ? { message: asking, member } : undefined;
     }
-    const isPrivate = await deps.directory.channelPrivacy(batch.container).catch(() => undefined);
+    const isPrivate = await deps.directory
+      .channelPrivacy(batch.container)
+      .catch(reportFailureAs("ambient: channel privacy", undefined));
     if (isPrivate === undefined) return undefined;
-    if (isPrivate && !(await deps.directory.channelMember(batch.container, member.principalId).catch(() => false)))
+    if (
+      isPrivate &&
+      !(await deps.directory
+        .channelMember(batch.container, member.principalId)
+        .catch(reportFailureAs("ambient: asker channel membership", false)))
+    )
       return undefined;
     return { message: asking, member };
   }
@@ -278,7 +237,7 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
   async function conversationAudience(batch: AmbientBatch): Promise<ActorAssertion[] | undefined> {
     const members = await deps.directory
       .conversationMembers(batch.kind === "group" ? "group" : "channel", batch.container)
-      .catch(() => undefined);
+      .catch(reportFailureAs("ambient: conversation members", undefined));
     if (!members?.length) return undefined;
     return members.map((member) => ({
       externalId: member.principalId,
@@ -293,9 +252,13 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
   }
 
   async function spawnAmbientWorker(batch: AmbientBatch, decision: AmbientDecision): Promise<string | undefined> {
-    const latestTs = batch.messages.reduce((max, m) => (m.ts > max ? m.ts : max), "");
-    const threadRef = `${batch.surface}:${batch.container}:ambient:${latestTs}`;
-    const askedByPerson = batch.messages.some((m) => m.ts === decision.askedBy && canAsk(m));
+    if (
+      batch.kind === "group" &&
+      (await deps.directory
+        .rosterCoversAudience?.(batch.container, "group")
+        .catch(reportFailureAs("ambient: group roster check", false))) === false
+    )
+      return undefined;
     let solicited = await solicitedAsker(batch, decision);
     let audience: ActorAssertion[] = [];
     if (solicited) {
@@ -308,6 +271,44 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
         audience = resolved;
       }
     }
+    const asked = batch.messages.some((m) => m.ts === decision.askedBy && canAsk(m));
+    const activeIds =
+      solicited || !deps.signals
+        ? []
+        : await deps.runs.activeSessionIds().catch(swallowAs("ambient: active session ids", [] as string[]));
+    const context = { solicited, audience, activeIds };
+    const part = (bot: boolean): AmbientBatch => {
+      const other = new Set(batch.messages.filter((m) => Boolean(m.bot) !== bot).map((m) => m.ts));
+      return {
+        ...batch,
+        messages: batch.messages.filter((m) => !other.has(m.ts)),
+        recent: batch.recent.filter((m) => !other.has(m.ts)),
+      };
+    };
+    const outcomes = await Promise.allSettled(
+      !solicited && asked && batch.messages.some((m) => m.bot)
+        ? [
+            startAmbientWorker(part(true), { act: true }, false, context),
+            startAmbientWorker(part(false), decision, true, context),
+          ]
+        : [startAmbientWorker(batch, decision, asked, context)],
+    );
+    return (
+      outcomes
+        .map((o) => (o.status === "fulfilled" ? o.value : `failed: ${errMessage(o.reason)}`))
+        .filter(Boolean)
+        .join("; ") || undefined
+    );
+  }
+
+  async function startAmbientWorker(
+    batch: AmbientBatch,
+    decision: AmbientDecision,
+    asked: boolean,
+    { solicited, audience, activeIds }: { solicited?: Asker; audience: ActorAssertion[]; activeIds: string[] },
+  ): Promise<string | undefined> {
+    const latestTs = batch.messages.reduce((max, m) => (m.ts > max ? m.ts : max), "");
+    const threadRef = `${batch.surface}:${batch.container}:ambient:${latestTs}`;
     const surfaceOrigin = sourceOrigin(batch, solicited?.message);
     const conversation = workerConversation(batch, threadRef, audience);
     if (decision.askedBy && !solicited)
@@ -332,31 +333,32 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
           .flatMap((m) => (m.files ?? []).map((f) => f.fileId)),
       ),
     ]);
+    const hasBot = batch.messages.some((m) => m.bot);
+    const shared = {
+      surface: batch.surface,
+      ...(surfaceOrigin ? { surfaceOrigin } : {}),
+      conversation,
+      deliveryTarget: batch.container,
+      ...fileFields,
+      surfaceTools: true,
+      async: true,
+      spawned: true,
+      idempotencyKey: `ambient:${orgIdOf()}:${batch.surface}:${batch.container}:${latestTs}`,
+    };
     const req: TurnRequest = solicited
       ? {
-          surface: batch.surface,
-          ...(surfaceOrigin ? { surfaceOrigin } : {}),
+          ...shared,
           actor: {
             externalId: solicited.member.principalId,
             ...(solicited.member.displayName ? { displayName: solicited.member.displayName } : {}),
           },
-          conversation,
-          deliveryTarget: batch.container,
           text: solicited.message.text,
           origin: { kind: "human", ...(solicited.message.ts ? { messageTs: solicited.message.ts } : {}) },
-          ...fileFields,
-          surfaceTools: true,
-          async: true,
-          spawned: true,
-          idempotencyKey: `ambient:${orgIdOf()}:${batch.surface}:${batch.container}:${latestTs}`,
         }
       : {
-          surface: batch.surface,
-          ...(surfaceOrigin ? { surfaceOrigin } : {}),
+          ...shared,
           actor: { externalId: ambientActorId() },
-          ...(batch.messages.some((m) => m.bot) ? { botActor: true } : {}),
-          conversation,
-          deliveryTarget: batch.container,
+          ...(hasBot ? { botActor: true } : {}),
           text: buildWakeEnvelope({
             reason: "ambient",
             surface: batch.surface,
@@ -369,15 +371,13 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
           }),
           origin: {
             kind: "automation",
+            ...(hasBot && batch.messages.some((m) => !m.bot && !m.self && !m.deleted)
+              ? { mixedAmbientBatch: true }
+              : {}),
             screenData: screenDataOf(shown.map(screened)),
           },
-          ...fileFields,
-          surfaceTools: true,
-          async: true,
-          spawned: true,
-          idempotencyKey: `ambient:${orgIdOf()}:${batch.surface}:${batch.container}:${latestTs}`,
         };
-    if (!solicited && (await steerIntoLiveAmbientRun(batch, latestTs, req, askedByPerson))) return undefined;
+    if (!solicited && (await steerIntoLiveAmbientRun(batch, latestTs, req, asked, activeIds))) return undefined;
     const result = await app.turn(req);
     return result.status === "refused" || result.status === "failed"
       ? `${result.status}: ${result.reason ?? "no reason given"}`
@@ -389,12 +389,9 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
     latestTs: string,
     req: TurnRequest,
     asked: boolean,
+    activeIds: string[],
   ): Promise<boolean> {
-    if (!deps.signals) return false;
     const prefix = `${batch.surface}:${batch.container}:ambient:`;
-    const activeIds = await deps.runs
-      .activeSessionIds()
-      .catch(swallowAs("ambient: active session ids", [] as string[]));
     const live = await deps.runs.activeForThreads(
       activeIds.filter((id) => id.startsWith(prefix) && id !== req.conversation.threadRef),
     );
@@ -425,23 +422,35 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
     return true;
   }
 
+  async function alreadyStarted(earlier: Session): Promise<string> {
+    const [first] = (await deps.sessions.getItems(earlier.id, { messagesOnly: "user" })).filter(isUserItem);
+    if (!first) return "";
+    const running = (await sessionTreeRuns(deps.sessions, deps.runs, earlier)).length > 0;
+    return ` Another session of yours picked this message up before they edited it to mention you. What it was given: ${JSON.stringify(first.body.display ?? first.text)}. Its work ${running ? "is still running and is expected to post in this thread" : "has finished"}. Compare the message as it read then with how it reads now, and use \`read_thread\` to see what was posted. If the edit changed what they want, do the new version and say it replaces the earlier one. If they want the same thing and it was answered or is still running, stay silent. Otherwise answer as usual.`;
+  }
+
   async function addressedWakeText(input: OrchestratorInput): Promise<string> {
     const container = input.conversation.channelRef ?? input.conversation.threadRef;
-    const policy = deps.channelPolicy ? await deps.channelPolicy.get(container).catch(() => undefined) : undefined;
+    const policy = deps.channelPolicy
+      ? await deps.channelPolicy.get(container).catch(reportFailureAs("ambient: addressed channel policy", undefined))
+      : undefined;
     const orders = policy?.orders;
     const sender = personLabel(input.actor.id, { displayName: input.actor.displayName });
     const surface = input.surface ?? "slack";
+    const ts = input.origin.kind === "human" ? (input.origin.messageTs ?? "") : "";
+    const ambientRef = `${surface}:${container}:ambient:${ts}`;
+    const earlier = ts && ambientRef !== input.conversation.threadRef && (await deps.sessions.getByThread(ambientRef));
     return buildWakeEnvelope({
       reason: "addressed",
       surface,
       channel: container,
       at: new Date(),
-      why: `${sender} addressed you directly; they expect a response.`,
+      why: `${sender} addressed you directly; they expect a response.${earlier ? await alreadyStarted(earlier) : ""}`,
       ...(orders ? { orders } : {}),
       recentMessages: [],
       addressedMessages: [
         {
-          ts: input.origin.kind === "human" ? (input.origin.messageTs ?? "") : "",
+          ts,
           ...(input.actor.displayName ? { authorName: input.actor.displayName } : {}),
           authorId: input.actor.id,
           ...(input.botActor ? { bot: true } : {}),

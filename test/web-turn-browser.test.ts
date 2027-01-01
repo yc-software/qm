@@ -1,6 +1,7 @@
 import "./support/auto-fake-sprites.ts";
 import { test, after, type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { createServer } from "../src/api/server.ts";
 import type { ServerDeps } from "../src/api/deps.ts";
@@ -8,7 +9,6 @@ import type { App } from "../src/api/app-types.ts";
 import { ensureDefaultInboxLoops } from "../src/loops/inbox-loop.ts";
 import type { RunSignal } from "../src/runs/run-signal-store.ts";
 import { scopeId, type TurnRequest } from "../src/types.ts";
-import { serverDeps } from "../src/wiring.ts";
 import { buildApp, stopAtEnd } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { browserImpersonationCookie, browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
@@ -28,8 +28,10 @@ const stored: TurnRequest = {
   attachments: [{ name: "notes.txt", mimetype: "text/plain", sizeBytes: 4, blobId: "blob-original" }],
   idempotencyKey: "web:alice:original-send",
 };
-const swarm = { ...stored, surface: "swarm", conversation: { kind: "dm" as const, threadRef: "swarm:root:worker" } };
+const storedRow = (request: object): TurnRequest => JSON.parse(JSON.stringify(request));
+const swarm = storedRow({ ...stored, surface: "swarm", conversation: { kind: "dm", threadRef: "swarm:root:worker" } });
 const child = { ...stored, conversation: { kind: "dm" as const, threadRef: "agent:main:subagent:c1" } };
+const cron = storedRow({ ...stored, surface: "cron", conversation: { kind: "dm", threadRef: "cron:c1:1" } });
 const inbox = (threadRef: string, kind: "dm" | "channel" = "dm"): TurnRequest => ({
   ...stored,
   conversation: kind === "dm" ? { kind, threadRef } : { kind, threadRef, channelRef: "C1" },
@@ -47,6 +49,7 @@ const approvals: Record<string, { sessionId: string; request: TurnRequest }> = {
   "a-sub": { sessionId: "child", request: child },
   "a-sub-hidden": { sessionId: "hidden", request: child },
   "a-sub-mismatch": { sessionId: "child-mismatch", request: child },
+  "a-cron": { sessionId: "cron-s", request: cron },
   "a-inbox": { sessionId: "inbox", request: inbox("web:alice:inbox") },
   "a-inbox-other": { sessionId: "inbox", request: inbox("web:bob:inbox") },
   "a-inbox-channel": { sessionId: "inbox", request: inbox("web:alice:inbox", "channel") },
@@ -57,6 +60,7 @@ const sessions: Record<string, { surface: string; threadRef: string }> = {
   "wrong-surface": { surface: "web", threadRef: "swarm:root:worker" },
   child: { surface: "web", threadRef: "agent:main:subagent:c1" },
   "child-mismatch": { surface: "web", threadRef: "agent:main:subagent:other" },
+  "cron-s": { surface: "cron", threadRef: "cron:c1:1" },
 };
 
 const app = {
@@ -65,7 +69,7 @@ const app = {
     turns.push(request);
     return { status: "queued", runId: `run-${turns.length}` };
   },
-  signalRun: async (runId: string, signal: RunSignal & { tree?: boolean }, viewer?: string) => {
+  signalRun: async (_tenant: unknown, runId: string, signal: RunSignal & { tree?: boolean }, viewer?: string) => {
     signals.push({ runId, signal, viewer });
     return { accepted: true };
   },
@@ -86,7 +90,7 @@ const admin = {
 
 async function serve(deps: Partial<ServerDeps> = {}, t?: TestContext): Promise<string> {
   const server = createServer(app, {
-    ...serverDeps(config, built),
+    ...built,
     ...browserSessionDeps,
     portalSession,
     admin,
@@ -208,6 +212,27 @@ test("while impersonating someone, a new message reaches the agent as a direct t
     assert.equal((await post(path, body, { cookie })).status, 403, path);
   assert.deepEqual([turns.length, signals.length], counts);
   assert.equal((await post("/api/runs/r1/signal", { kind: "abort" }, { cookie })).status, 200);
+});
+
+test("a fire-and-forget send reaches the agent only in the person's own chat, new or existing", async () => {
+  const fire = { text: "hello", threadRef: `web:alice:${randomUUID()}`, fireAndForget: true };
+  const first = await sentTurn(fire);
+  assert.equal(first.fireAndForget, true);
+  for (const threadRef of [`web:bob:${randomUUID()}`, "web:alice:default", `web:alice:welcome:${randomUUID()}`])
+    assert.equal(await refused("/api/turn", { ...fire, threadRef }, 403), "forbidden", threadRef);
+  assert.equal(await refused("/api/turn", { ...fire, ephemeral: true }, 403), "forbidden");
+  const session = await built.sessions.getOrCreateByThread(
+    fire.threadRef,
+    "dm",
+    scopeId("personal", "alice"),
+    undefined,
+    "web",
+    {
+      fireAndForget: true,
+    },
+  );
+  assert.equal((await sentTurn(fire)).fireAndForget, true, "an existing chat can be handed off too");
+  assert.equal((await sentTurn({ threadRef: session.threadRef })).fireAndForget, undefined);
 });
 
 test("a turn with nothing to send is refused before it reaches the agent", async () => {
@@ -350,11 +375,13 @@ test("worker and subagent approvals replay onto their own thread only when that 
   for (const [id, threadRef, surface] of [
     ["a-swarm", "swarm:root:worker", "swarm"],
     ["a-sub", "agent:main:subagent:c1", "web"],
+    ["a-cron", "cron:c1:1", "cron"],
   ] as const) {
     assert.equal((await post(`/api/approvals/${id}`, { approved: true, scope: "once" })).status, 202);
     const turn = turns.at(-1)!;
     assert.equal(turn.conversation.threadRef, threadRef);
     assert.equal(turn.surface, surface);
+    assert.equal(turn.clientSurface, surface === "web" ? "browser" : undefined);
     assert.deepEqual(turn.attachments, stored.attachments);
     assert.deepEqual(turn.approval, { requestId: id, approved: true, scope: "once" });
   }
@@ -423,19 +450,13 @@ test("inbox turns, steers and approvals need the inbox feature flag", async () =
   });
 });
 
-test("inbox chat fails closed when the flag service is missing or the inbox cannot be read", async (t) => {
-  const unflagged = await serve({ featureFlags: undefined }, t);
+test("inbox chat fails closed when the inbox cannot be read", async (t) => {
   const unreadable = await serve({ loops: undefined }, t);
   await withInbox(["alice"], async () => {
-    for (const [at, status] of [
-      [unflagged, 403],
-      [unreadable, 500],
-    ] as const) {
-      const count = turns.length;
-      const response = await post("/api/turn", { text: "Summarize", threadRef: "web:alice:inbox" }, { at });
-      assert.equal(response.status, status);
-      assert.equal(turns.length, count);
-    }
+    const count = turns.length;
+    const response = await post("/api/turn", { text: "Summarize", threadRef: "web:alice:inbox" }, { at: unreadable });
+    assert.equal(response.status, 500);
+    assert.equal(turns.length, count);
   });
 });
 

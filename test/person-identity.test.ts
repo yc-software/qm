@@ -1,3 +1,4 @@
+import { storeMembers } from "./support/directory-fixtures.ts";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -7,7 +8,8 @@ import {
   samePersonInDirectory,
   samePersonMatcher,
 } from "../src/directory/person.ts";
-import { canAdministerCron, canAdministerWebhook } from "../src/api/control-service.ts";
+import { canAdministerWebhook } from "../src/api/control-service.ts";
+import { canAdministerCron } from "../src/api/cron-administration.ts";
 import type { Cron, Webhook } from "../src/triggers/types.ts";
 import { scopeId } from "../src/types.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
@@ -30,7 +32,7 @@ describe("personKey / samePerson: the canonical same-person primitive", () => {
 
   it("bridges slackId ↔ email principal ONLY via an authoritative roster row", async () => {
     const dir = createPostgresDirectoryStore(testDatabaseUrl());
-    await dir.replace([
+    await storeMembers(dir, [
       { principalId: "jordan@acme.test", displayName: "Jordan", type: "internal", slackId: "U-jordan" },
       { principalId: "casey@acme.test", displayName: "Casey", type: "internal", slackId: "U-casey" },
     ]);
@@ -87,7 +89,7 @@ describe("canAdminister: owner checks are same-person, not raw id equality", () 
 
   it("a Slack-id owner resolves through the directory for an email-identity actor", async () => {
     const dir = createPostgresDirectoryStore(testDatabaseUrl());
-    await dir.replace([
+    await storeMembers(dir, [
       { principalId: "jordan@acme.test", displayName: "Jordan", type: "internal", slackId: "U-jordan" },
     ]);
     const slackOwned = cron({ owner: "U-jordan", ownerScopeId: scopeId("personal", "U-jordan") });
@@ -111,7 +113,7 @@ describe("canAdminister: owner checks are same-person, not raw id equality", () 
 
   it("the list-path matcher agrees with the per-item check, including the roster bridge", async () => {
     const dir = createPostgresDirectoryStore(testDatabaseUrl());
-    await dir.replace([
+    await storeMembers(dir, [
       { principalId: "jordan@acme.test", displayName: "Jordan", type: "internal", slackId: "U-jordan" },
     ]);
     const slackOwned = cron({ owner: "U-jordan", ownerScopeId: scopeId("personal", "U-jordan") });
@@ -132,7 +134,7 @@ describe("canAdminister: owner checks are same-person, not raw id equality", () 
 describe("samePersonMatcher: one roster read answers many owner checks", () => {
   it("matches the actor's own row's ids without further lookups, and never a stranger", async () => {
     const dir = createPostgresDirectoryStore(testDatabaseUrl());
-    await dir.replace([
+    await storeMembers(dir, [
       { principalId: "jordan@acme.test", displayName: "Jordan", type: "internal", slackId: "U-jordan" },
       { principalId: "casey@acme.test", displayName: "Casey", type: "internal", slackId: "U-casey" },
     ]);
@@ -146,7 +148,7 @@ describe("samePersonMatcher: one roster read answers many owner checks", () => {
 
   it("an actor id with NO row of its own still bridges through the owner's row", async () => {
     const dir = createPostgresDirectoryStore(testDatabaseUrl());
-    await dir.replace([
+    await storeMembers(dir, [
       { principalId: "jordan@acme.test", displayName: "Jordan", type: "internal", slackId: "U-jordan" },
     ]);
     const isJordan = await samePersonMatcher(dir, "U-jordan");

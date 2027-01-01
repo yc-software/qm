@@ -1,4 +1,5 @@
-import { Check } from "typebox/value";
+import { EMPTY_ENDING_MIN_BUDGET_MS } from "../turn-wall-clock.ts";
+import { Errors } from "typebox/value";
 import { IO_SATURATED_FULL60 } from "../../sandbox/load-probe.ts";
 import { isObj } from "../../util/objects.ts";
 import { MaskedExecutionError } from "../../security/secret-masking.ts";
@@ -8,10 +9,12 @@ import { CONFIG_DEFAULTS } from "../../config.ts";
 import { NeedsApproval, CommandDenied } from "../../tools/primitives.ts";
 import { errMessage, swallow } from "../../util/errors.ts";
 import { withAbort } from "../../util/async.ts";
-import { computerVerdict } from "../../sandbox/sandbox.ts";
 import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
 import { SANDBOX_CAPABILITY_TTL_MS } from "../../auth/capability-token.ts";
 import { text, type ToolKit } from "./kit.ts";
+import { BACKGROUND_LIST_LIMIT } from "../../connectors/background-exec-broker.ts";
+
+const POLL_SLICE_SECONDS = 60;
 
 function fmtStatus(s: { state: "running" } | { state: "exited"; code: number }): string {
   return s.state === "exited" ? `exited ${s.code}` : "running";
@@ -19,10 +22,12 @@ function fmtStatus(s: { state: "running" } | { state: "exited"; code: number }):
 
 export function computerTools(kit: ToolKit) {
   const { ref, opts, logResult, recordCall, recordResult, blockOnApproval } = kit;
-  const execTimeoutSec = Math.round((opts?.execTimeoutMs ?? CONFIG_DEFAULTS.execTimeoutDefaultSec * 1000) / 1000);
-  const execCeilingSec = Math.round((opts?.execTimeoutCeilingMs ?? CONFIG_DEFAULTS.execTimeoutMaxSec * 1000) / 1000);
-  const bgTtlSec = Math.round((opts?.backgroundJobTtlMs ?? CONFIG_DEFAULTS.backgroundJobTtlSec * 1000) / 1000);
-  const bgTtlMaxSec = Math.round((opts?.backgroundJobTtlMaxMs ?? CONFIG_DEFAULTS.backgroundJobTtlMaxSec * 1000) / 1000);
+  const scratchAvailable = ref.current?.scratchAvailable;
+  const sec = (ms: number | undefined, fallback: number) => (ms === undefined ? fallback : Math.round(ms / 1000));
+  const execTimeoutSec = sec(opts?.execTimeoutMs, CONFIG_DEFAULTS.execTimeoutDefaultSec);
+  const execCeilingSec = sec(opts?.execTimeoutCeilingMs, CONFIG_DEFAULTS.execTimeoutMaxSec);
+  const bgTtlSec = sec(opts?.backgroundJobTtlMs, CONFIG_DEFAULTS.backgroundJobTtlSec);
+  const bgTtlMaxSec = sec(opts?.backgroundJobTtlMaxMs, CONFIG_DEFAULTS.backgroundJobTtlMaxSec);
   const bgTtlMin = Math.round(bgTtlSec / 60);
   const bgTtlMaxMin = Math.round(bgTtlMaxSec / 60);
   const capabilityTtlMs = opts?.sandboxCapabilityTtlMs ?? SANDBOX_CAPABILITY_TTL_MS;
@@ -33,7 +38,7 @@ export function computerTools(kit: ToolKit) {
       : `Those turn tokens expire ${capabilityTtlHours} hours after the launching turn started (then they 401), so publish checkpoints to Files before that and keep the file ID.`;
   const adoptSandbox = opts?.botActor ? "pass its sandbox_id" : "set it default";
   const EXECUTE_TIMEOUT_GUIDANCE =
-    "Commands may run under POSIX sh; wrap bash-only syntax in bash -c. " +
+    "Commands run under bash, or POSIX sh where the computer has no bash. " +
     `Timeout default ${execTimeoutSec}s, max ${execCeilingSec}s: raise \`timeout_seconds\` for builds/installs/tests, lower it for quick commands. ` +
     "For anything longer, and for servers, use background:true (never a shell ampersand) and the background tool. " +
     `On hangs or unexplained transport errors use sandbox status/restart; if that fails twice, create a fresh sandbox, ${adoptSandbox}, and recover work from git or Files.`;
@@ -64,8 +69,9 @@ export function computerTools(kit: ToolKit) {
 
     credentials: Type.Optional(
       Type.Array(Type.String(), {
-        description:
-          "Exact authorized credential handles to materialize for this command only (for a background job, until it exits). Newly granted handles are accepted. In a shared conversation, credentials other than brokered org services run on this turn's scratch computer instead, even with sandbox_id (no shared workspace files: fetch scripts from Files or git in the command); a background job naming them gets its own computer that nothing else can reach.",
+        description: scratchAvailable
+          ? "Exact authorized credential handles to materialize for this command only (for a background job, until it exits). Newly granted handles are accepted. In a shared conversation, credentials other than brokered org services run on this turn's scratch computer instead, even with sandbox_id (no conversation workspace files: fetch scripts from Files or git in the command), and so does a saved file login in any conversation; a background job naming them gets its own computer that nothing else can reach."
+          : "Exact authorized credential handles for this command.",
       }),
     ),
   };
@@ -91,10 +97,13 @@ export function computerTools(kit: ToolKit) {
       ...scopeNote,
       ...(params.sandbox_id !== undefined ? { sandbox_id: params.sandbox_id } : {}),
     });
+    const requestedTimeout = params.timeout_seconds ?? execTimeoutSec;
+    const timeoutSeconds = ref.turnClock?.capSeconds(requestedTimeout) ?? requestedTimeout;
+    const cappedTimeout = timeoutSeconds < requestedTimeout;
     try {
       const execOpts = {
         ...(params.sandbox_id !== undefined ? { sandboxId: params.sandbox_id } : {}),
-        ...(params.timeout_seconds !== undefined ? { timeoutSeconds: params.timeout_seconds } : {}),
+        ...(params.timeout_seconds !== undefined || cappedTimeout ? { timeoutSeconds } : {}),
         ...(route?.scratch ? { scratch: true } : {}),
         ...(params.credentials?.length ? { credentials: params.credentials } : {}),
         ...(ref.abortSignal ? { signal: ref.abortSignal } : {}),
@@ -104,24 +113,25 @@ export function computerTools(kit: ToolKit) {
       const resultScope = scratchReroute ? { scope: "scratch" } : scopeNote;
       const parts = [r.stdout, r.stderr ? `[stderr]\n${r.stderr}` : ""].filter(Boolean).join("\n");
       const placePrefix = scratchReroute
-        ? "[ran on this turn's scratch computer, not the shared one, because it names a private credential; its files are discarded after the turn]\n"
+        ? "[ran on this turn's scratch computer, not the conversation's computer, because it names a private credential; its files are discarded after the turn]\n"
         : "";
       const localExec = !route?.scratch && !scratchReroute;
       const pressureNote =
         localExec && r.load && (r.load.ioFull60 ?? 0) >= IO_SATURATED_FULL60
-          ? `\n[pressure] this computer's disk is saturated (io ${r.load.ioFull60}%, load ${r.load.load1}) — sequence heavy work, move self-contained runs to scope:"scratch", or check sandbox action=status`
+          ? `\n[pressure] this computer's disk is saturated (io ${r.load.ioFull60}%, load ${r.load.load1}) — sequence heavy work, ${scratchAvailable ? 'move self-contained runs to scope:"scratch", or ' : ""}check sandbox action=status`
           : "";
+      const skill = await kit.codingSkill();
       return recordResult(
         callId,
-        { tool: "execute", ...resultScope, ...execMeta },
+        { tool: "execute", ...resultScope, ...execMeta, ...skill.record },
         {
           content: [
             {
               type: "text" as const,
-              text: `${placePrefix}${parts}\n[exit ${r.code}${r.timedOut ? " timed-out" : ""}]${pressureNote}`,
+              text: `${placePrefix}${parts}\n[exit ${r.code}${r.timedOut ? " timed-out" : ""}${r.timedOut && cappedTimeout ? `: capped to ${timeoutSeconds}s, leaving ${EMPTY_ENDING_MIN_BUDGET_MS / 1000}s of this turn to answer` : ""}]${pressureNote}${skill.text}`,
             },
           ],
-          details: r,
+          details: { ...r, ...skill.record },
         },
         r.timedOut,
       );
@@ -159,54 +169,60 @@ export function computerTools(kit: ToolKit) {
   const scopeDescription =
     "Run a shell command and return stdout/stderr/exit code. `scope` picks the computer:\n" +
     scopedLine +
-    scratchLine +
+    (scratchAvailable ? scratchLine : "") +
     FILE_SEND_GUIDANCE +
     EXECUTE_TIMEOUT_GUIDANCE;
 
-  const runScopedExecute = async (
-    callId: string,
-    params: {
-      command: string;
-      timeout_seconds?: number;
-      purpose?: string;
-      scope?: string;
-      credentials?: string[];
-    },
-  ) => {
-    const scratch = (params.scope ?? "scoped").trim().toLowerCase() === "scratch";
-    return runExecute(callId, params, { scratch });
-  };
+  type CommandParams = Parameters<typeof runExecute>[1] & { background?: boolean; scope?: "scoped" | "scratch" };
 
-  const runCommand = (
-    callId: string,
-    params: Parameters<typeof runScopedExecute>[1] & { background?: boolean; sandbox_id?: string },
-  ) => (params.background ? runBackgroundExecute(callId, params) : runScopedExecute(callId, params));
-
+  const { background: _bg, sandbox_id: _sb, ...ephemeralExecParams } = executeBaseParams;
   const execute = defineTool({
     name: "execute",
     label: "execute",
-    description: scopeDescription,
-    parameters: Type.Object({
-      ...executeBaseParams,
-      scope: Type.Optional(
-        Type.Union([Type.Literal("scoped"), Type.Literal("scratch")], {
-          description: "Which computer runs this; see the tool description.",
+    description: opts?.ephemeral
+      ? "Run a shell command in a blank per-turn scratch computer discarded after this turn. " +
+        EXECUTE_TIMEOUT_GUIDANCE
+      : scopeDescription,
+    parameters: opts?.ephemeral
+      ? Type.Object(ephemeralExecParams)
+      : Type.Object({
+          ...executeBaseParams,
+          scope: Type.Optional(
+            scratchAvailable
+              ? Type.Union([Type.Literal("scoped"), Type.Literal("scratch")], {
+                  description: "Which computer runs this; see the tool description.",
+                })
+              : Type.Literal("scoped"),
+          ),
         }),
-      ),
-    }),
-    execute: (callId, params) => runCommand(callId, params as Parameters<typeof runCommand>[1]),
+    execute: (callId, params: CommandParams) =>
+      params.background && !opts?.ephemeral
+        ? runBackgroundExecute(callId, params)
+        : runExecute(callId, params, { scratch: opts?.ephemeral === true || params.scope === "scratch" }),
   });
 
-  const sandboxActions = [
-    "status",
-    "restart",
-    ...(opts?.sandboxResources ? ["list", "create", ...(opts.botActor ? [] : ["set_default"]), "retire"] : []),
+  const sandboxActions = ["status", "restart", "list", "create", ...(opts?.botActor ? [] : ["set_default"]), "retire"];
+  const memorySizedBackends = opts?.memorySizedBackends ?? [];
+  const sandboxImages = opts?.sandboxImages ?? [];
+  const imageRestartBackends = opts?.imageRestartBackends ?? [];
+  const imageKinds = [
+    ...(sandboxImages.length ? [Type.String({ enum: sandboxImages })] : []),
+    ...(imageRestartBackends.length ? [Type.Null()] : []),
   ];
-  const memorySizedBackends = opts?.sandboxResources ? (opts.memorySizedBackends ?? []) : [];
+  const imageUse = [
+    ...(sandboxImages.length
+      ? ["create: boot this named image instead of the provider's default; list shows which providers offer it."]
+      : []),
+    ...(imageRestartBackends.length
+      ? [
+          `restart (${imageRestartBackends.join(", ")} only): move to this image, or null for the default, keeping the home; omit to keep the image.`,
+        ]
+      : []),
+  ].join(" ");
   const sandboxManagement = defineTool({
     name: "sandbox",
     label: "sandbox",
-    description: `Manage sandbox computers. list: providers, inventory, this scope's default. create: a blank sandbox (default unchanged). ${opts?.botActor ? "" : "set_default: route commands there (null clears). "}status: health. restart: stop processes, recover state where supported. retire: delete (not while default or running jobs). If work needs a computer and there is no default, ${opts?.botActor ? "list or create one and pass its sandbox_id" : "list, create, set_default and retry"}; report blocked only if creation fails. Durable outputs belong in git or Files.`,
+    description: `Manage sandbox computers. list: providers, inventory, this scope's default. create: a blank sandbox (default unchanged). ${opts?.botActor ? "" : "set_default: route commands there (null clears). "}status: health. restart: stop every run's processes, recover state where supported; files written meanwhile may be lost. retire: delete (not while default or running jobs). If work needs a computer and there is no default, ${opts?.botActor ? "list or create one and pass its sandbox_id" : "run the command anyway: the first one creates a computer on the default provider and makes it the default"}; report blocked only if creation fails. Durable outputs belong in git or Files.`,
     parameters: Type.Object({
       action: Type.String({ enum: sandboxActions }),
       sandbox_id: Type.Optional(
@@ -216,6 +232,11 @@ export function computerTools(kit: ToolKit) {
       ),
       backend: Type.Optional(Type.String({ description: "create: provider from list." })),
       name: Type.Optional(Type.String({ description: "create: display name." })),
+      persona: Type.Optional(
+        Type.Boolean({
+          description: "create: true: the worn persona owns it (needs write on it).",
+        }),
+      ),
       ...(memorySizedBackends.length
         ? {
             memory_gib: Type.Optional(
@@ -226,12 +247,14 @@ export function computerTools(kit: ToolKit) {
             ),
           }
         : {}),
+      ...(imageKinds.length ? { image: Type.Optional(Type.Union(imageKinds, { description: imageUse })) } : {}),
       purpose: Type.String({ description: "As for execute." }),
     }),
     async execute(callId, params) {
       const tc = ref.current;
       if (!tc) return text("[error] no active tool context");
       const memoryGib = (params as { memory_gib?: number }).memory_gib;
+      const image = (params as { image?: string | null }).image;
       await recordCall(callId, {
         tool: "sandbox",
         action: params.action,
@@ -240,6 +263,7 @@ export function computerTools(kit: ToolKit) {
         ...(params.backend ? { backend: params.backend } : {}),
         ...(params.name ? { name: params.name } : {}),
         ...(memoryGib !== undefined ? { memory_gib: memoryGib } : {}),
+        ...(image !== undefined ? { image } : {}),
       });
       try {
         if (["list", "create", "set_default", "retire"].includes(params.action)) {
@@ -251,13 +275,15 @@ export function computerTools(kit: ToolKit) {
               name: params.name,
               sandboxId: params.sandbox_id,
               ...(memoryGib !== undefined ? { memoryGb: memoryGib } : {}),
+              ...(image ? { image } : {}),
+              ...(params.persona ? { persona: true } : {}),
             },
           );
           return recordResult(callId, { tool: "sandbox", action: params.action }, text(JSON.stringify(result)));
         }
         if (params.sandbox_id === null) throw new Error("null only clears a default");
         if (params.action === "restart") {
-          await tc.restartComputer(params.sandbox_id, memoryGib);
+          await tc.restartComputer(params.sandbox_id, memoryGib, image);
           return recordResult(
             callId,
             { tool: "sandbox", action: "restart", restarted: true },
@@ -265,7 +291,6 @@ export function computerTools(kit: ToolKit) {
           );
         }
         const s = await tc.computerStatus(params.sandbox_id);
-        const verdict = computerVerdict(s);
         const machineLine = s.listed && s.listed !== s.machine ? `${s.machine} (listed: ${s.listed})` : s.machine;
         const loadLine = s.load
           ? `${s.load.ioFull60 === null ? "" : `; io pressure: ${s.load.ioFull60}%`}; load ${s.load.load1}, memory ${s.load.memUsedMb}/${s.load.memTotalMb} MiB, disk ${s.load.diskUsedGb}/${s.load.diskTotalGb} GiB`
@@ -288,14 +313,10 @@ export function computerTools(kit: ToolKit) {
             recoveryLines.push(`checkpoint expires: ${new Date(s.recovery.checkpointExpiresAtMs).toISOString()}`);
           if (s.recovery.error) recoveryLines.push(`recovery error: ${s.recovery.error}`);
         }
-        const verdictLine =
-          verdict === "wedged"
-            ? ` — WEDGED: a machine exists but its shell is not answering; the platform's health reporting goes stale in exactly this state, so trust the shell probe over any healthy/running claim and restart the computer; if it is still wedged after a restart or two, create a fresh sandbox, ${adoptSandbox}, and retry there`
-            : "";
         return recordResult(
           callId,
-          { tool: "sandbox", action: "status", verdict, ...s },
-          text([`machine: ${machineLine}; shell: ${shellLine}${loadLine}${verdictLine}`, ...recoveryLines].join("\n")),
+          { tool: "sandbox", action: "status", ...s },
+          text([`machine: ${machineLine}; shell: ${shellLine}${loadLine}`, ...recoveryLines].join("\n")),
         );
       } catch (e) {
         if (e instanceof NeedsApproval) return blockOnApproval(callId, e, params.purpose, { tool: "sandbox" });
@@ -309,11 +330,11 @@ export function computerTools(kit: ToolKit) {
     },
   });
 
-  const runBackgroundExecute = async (callId: string, params: Parameters<typeof runCommand>[1]) => {
+  const runBackgroundExecute = async (callId: string, params: CommandParams) => {
     const tc = ref.current;
     if (!tc) return text("[error] no active tool context");
     await recordCall(callId, { ...params, tool: "execute", background: true });
-    if ((params.scope ?? "scoped").trim().toLowerCase() !== "scoped")
+    if (params.scope === "scratch")
       return recordResult(
         callId,
         { tool: "execute", background: true },
@@ -333,17 +354,18 @@ export function computerTools(kit: ToolKit) {
       const placePrefix = jobComputer
         ? "[running on a computer reserved for this job because it names a private credential; nobody can run commands on it, and it is destroyed after the job ends]\n"
         : "";
+      const skill = await kit.codingSkill();
       return recordResult(
         callId,
-        { tool: "execute", background: true, ...startMeta },
+        { tool: "execute", background: true, ...startMeta, ...skill.record },
         {
           content: [
             {
               type: "text" as const,
-              text: `${placePrefix}started ${r.processId}${r.reattached ? " (reattached)" : ""}\n${r.output}\n[cursor ${r.cursor} | ${fmtStatus(r.status)}]`,
+              text: `${placePrefix}started ${r.processId}${r.reattached ? " (reattached)" : ""}\n${r.output}\n[cursor ${r.cursor} | ${fmtStatus(r.status)}]${skill.text}`,
             },
           ],
-          details: r,
+          details: { ...r, ...skill.record },
         },
         false,
         undefined,
@@ -368,10 +390,12 @@ export function computerTools(kit: ToolKit) {
     label: "background",
     description:
       "Manage a job started with execute background:true; it keeps running across turns. " +
-      "poll: new output and running/exited state (pass the last cursor as since_cursor; ~64KB per read). send_input: write to stdin. stop: terminate it. list: your jobs. " +
+      "poll: new output and running/exited state (pass the last cursor as since_cursor; ~64KB per read). send_input: write to stdin. stop: terminate it. " +
+      `list: running jobs, then this conversation's newest finished ones (${BACKGROUND_LIST_LIMIT} max). ` +
       "watch: wake this conversation as a new turn on new output (optionally only lines matching `pattern`) and once on exit, to keep the user posted on long work; pass since_cursor and `instructions` for your future self. unwatch: disarm by monitor_id. " +
       `Jobs stop after a hard TTL (default ${bgTtlMin} min, max ${bgTtlMaxMin}); anything that finishes within ${execCeilingSec}s should just use execute. ` +
-      `The job has the same environment as foreground execute ($AGENT_API_URL, $AGENT_API_TOKEN, $AGENT_CREDENTIAL_TOKEN). ${capabilityExpiry} Connected-app (Composio) calls stop working when the launching turn ends, so keep them in foreground execute. It cannot deliver files; attach them from a live turn.\n` +
+      "To wait for a job, poll with wait_seconds (it returns on new output or exit) or watch it and end your turn; never sleep in execute. " +
+      `The job has the same environment as foreground execute ($AGENT_API_URL, $AGENT_API_TOKEN, $AGENT_CREDENTIAL_TOKEN). ${capabilityExpiry} It cannot deliver files; attach them from a turn instead.\n` +
       "INTERACTIVE LOGINS (`gh auth login` etc., anything printing a URL/code then waiting) must run with background:true: relay the URL/code to the user, then watch or poll until exit; answer prompts with send_input; never run one in the foreground or stop it mid-flight. Read and follow the `interactive-login` skill first.",
     parameters: Type.Object({
       action: Type.Union([
@@ -401,7 +425,7 @@ export function computerTools(kit: ToolKit) {
       wait_seconds: Type.Optional(
         Type.Integer({
           minimum: 0,
-          maximum: 60,
+          maximum: bgTtlMaxSec,
           description: "poll: block up to this long for output or exit (default 0).",
         }),
       ),
@@ -433,8 +457,10 @@ export function computerTools(kit: ToolKit) {
                 ...(waitSeconds !== undefined ? { waitSeconds } : {}),
               });
             const steered = ref.steered;
+            const waitSeconds = params.wait_seconds ?? 0;
+            const deadline = Date.now() + (ref.turnClock?.capSeconds(waitSeconds) ?? waitSeconds) * 1000;
             const pollUntilSteered = () => {
-              const waiting = poll(params.wait_seconds);
+              const waiting = poll(Math.min(POLL_SLICE_SECONDS, Math.ceil(Math.max(0, deadline - Date.now()) / 1000)));
               void waiting.catch((error: unknown) => {
                 if (steered?.aborted) swallow("background: poll left behind for a steer", error);
               });
@@ -443,7 +469,9 @@ export function computerTools(kit: ToolKit) {
                 return poll();
               });
             };
-            const r = steered?.aborted ? await poll() : await pollUntilSteered();
+            let r = steered?.aborted ? await poll() : await pollUntilSteered();
+            while (!steered?.aborted && r.status.state === "running" && !r.chunks && Date.now() < deadline)
+              r = await pollUntilSteered();
             const { chunks: _chunks, ...pollMeta } = r;
             return recordResult(
               callId,
@@ -561,7 +589,8 @@ export function computerTools(kit: ToolKit) {
             );
           }
           case "list": {
-            const jobs = await tc.backgroundList();
+            const listed = await tc.backgroundList();
+            const jobs = listed.slice(0, BACKGROUND_LIST_LIMIT);
             return recordResult(
               callId,
               { tool: "background", action: params.action, jobs },
@@ -575,7 +604,8 @@ export function computerTools(kit: ToolKit) {
                             (j) =>
                               `${j.processId}  ${j.registryStatus === "reaped" ? "stopped (ttl)" : j.registryStatus}  ${new Date(j.startedAt).toISOString()}  ${j.purpose ?? j.command}${j.purpose ? `\n  ${j.command}` : ""}`,
                           )
-                          .join("\n")
+                          .join("\n") +
+                        (listed.length > jobs.length ? `\n(first ${jobs.length} shown; more jobs are not listed)` : "")
                       : "(no background jobs)",
                   },
                 ],
@@ -600,15 +630,15 @@ export function computerTools(kit: ToolKit) {
     },
   });
 
-  return { execute, sandboxManagement, background };
+  return { execute: opts?.ephemeral && !scratchAvailable ? undefined : execute, sandboxManagement, background };
 }
 
 const operationFields: Record<string, Record<string, string[]>> = {
   sandbox: {
     status: ["sandbox_id"],
-    restart: ["sandbox_id", "memory_gib"],
+    restart: ["sandbox_id", "memory_gib", "image"],
     list: [],
-    create: ["backend", "name", "memory_gib"],
+    create: ["backend", "name", "memory_gib", "image", "persona"],
     set_default: ["sandbox_id"],
     retire: ["sandbox_id"],
   },
@@ -673,8 +703,8 @@ export function validateSandboxTool(
           return operations && Object.hasOwn(operations, "set_default")
             ? "`sandbox_id: null` only clears the default with set_default; omit it or pass a sandbox ID"
             : "omit `sandbox_id` or pass a sandbox ID";
-        if (!Check(schema, params)) return "a field has the wrong type or value; check the tool schema";
-        return undefined;
+        const [error] = Errors(schema, params);
+        return error && `\`${error.instancePath || "/"}\` ${error.message}`;
       })();
       if (problem) {
         await recordCall(callId, {

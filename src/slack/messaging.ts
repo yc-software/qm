@@ -3,14 +3,12 @@ import {
   type ReactionDirective,
   SLACK_TEXT_LIMIT,
   applyReactions,
-  botIdentityArgs,
   extractReactions,
   stripReactionDirectives,
 } from "./lib.ts";
 import { withinReactionBudget } from "../surfaces/reactions.ts";
 
-import type { SlackConversationKind } from "./message-gating.ts";
-export type { SlackConversationKind } from "./message-gating.ts";
+import type { ConversationKind } from "../types.ts";
 
 export async function updateSlackMessage(
   client: any,
@@ -24,7 +22,6 @@ export async function updateSlackMessage(
     channel,
     ts,
     text: text.length > SLACK_TEXT_LIMIT ? `${text.slice(0, SLACK_TEXT_LIMIT - 1)}…` : text,
-    ...botIdentityArgs(),
     unfurl_links: false,
     unfurl_media: false,
     blocks: blocks ?? [],
@@ -59,7 +56,7 @@ export async function applyAndLogReactions(
 }
 
 export function conversationPlaceLabel(
-  kind: SlackConversationKind,
+  kind: ConversationKind,
   channelName: string | undefined,
   channel: string,
 ): string {

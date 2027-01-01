@@ -1,18 +1,21 @@
 import { testTenant } from "./support/test-tenant.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createToolContext } from "../src/tools/primitives.ts";
+import { createToolContext, type ToolContextDeps } from "../src/tools/primitives.ts";
 import { createAgentTools, type ToolContextRef } from "../src/agent/agent-tools.ts";
-import type { MemoryService } from "../src/memory/memory-service.ts";
+import { MEMORY_FILE, type MemoryService } from "../src/memory/memory-service.ts";
+import { factCandidate } from "../src/memory/facts.ts";
 import { createRoutedMemoryService } from "../src/memory/provider-router.ts";
-import { McpCallError } from "../src/mcp/mcp-client.ts";
+import { McpCallError, type McpClient } from "../src/mcp/mcp-client.ts";
+import { createMcpMemoryProvider } from "../src/memory/mcp-memory-provider.ts";
 import { TimeoutError } from "../src/util/async.ts";
 import { reportEnvelope } from "../src/memory/provider-outcome.ts";
-import { scopeId, type ScopeId } from "../src/types.ts";
+import { parseScopeId, scopeId, type ScopeId, personalScope } from "../src/types.ts";
 import type { Sandbox, SandboxHandle } from "../src/sandbox/sandbox.ts";
 import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import type { NewItem } from "../src/sessions/items.ts";
+import { memoryStub } from "./support/memory-stub.ts";
 
 const at = Date.UTC(2026, 4, 31);
 
@@ -20,8 +23,9 @@ const noSandbox = {} as unknown as Sandbox;
 
 function ctxFor(opts: {
   scope: ScopeId;
-  memory: ReturnType<typeof createPostgresMemoryService>;
+  memory: MemoryService;
   memoryScopeId?: ScopeId;
+  deps?: Partial<ToolContextDeps>;
 }) {
   return createToolContext({
     tenant: testTenant,
@@ -36,10 +40,11 @@ function ctxFor(opts: {
     grantedHandles: [],
     deploy: {} as never,
     acl: {} as never,
-    createdBy: opts.scope.split(":")[1] ?? opts.scope,
+    createdBy: parseScopeId(opts.scope).ref ?? opts.scope,
     memory: opts.memory,
     memoryScopeId: opts.memoryScopeId ?? opts.scope,
     memoryAccess: { write: opts.memoryScopeId ?? opts.scope, read: [opts.memoryScopeId ?? opts.scope] },
+    ...opts.deps,
   });
 }
 
@@ -88,7 +93,7 @@ test("memory ops signal unavailable (null) when memory is not wired", async () =
   assert.equal(await ctx.memoryRead(), null);
   assert.equal(await ctx.memoryAdd(["a fact"]), null);
   assert.equal(await ctx.memoryEdit([{ id: "1", text: "x" }]), null);
-  assert.equal(await ctx.memoryDelete(["1"]), null);
+  assert.equal(await ctx.memoryDelete(["1"], "call-1"), null);
 });
 
 const call = (tool: ReturnType<typeof createAgentTools>[number] | undefined, params: unknown) => {
@@ -111,13 +116,7 @@ test("createAgentTools exposes ONE `memory` tool: search returns scope-keyed hit
     },
     scopeLabel: personal,
   };
-  const tools = createAgentTools(ref);
-  assert.equal(
-    tools.some((t) => t.name === "recall"),
-    false,
-    "the old `recall` tool is gone",
-  );
-  const memoryTool = tools.find((t) => t.name === "memory");
+  const memoryTool = createAgentTools(ref).find((t) => t.name === "memory");
   assert.ok(memoryTool, "the `memory` tool must be on the surface");
 
   const hit = textOf(await call(memoryTool, { action: "search", query: "billing" }));
@@ -206,24 +205,7 @@ test("capture-off policy: search/read work, but add/edit/delete are unavailable"
   const memory = createPostgresMemoryService(testDatabaseUrl());
   const personal = scopeId("personal", "U1");
   await memory.capture(personal, ["Owns the billing service"], at);
-  const ctx = createToolContext({
-    tenant: testTenant,
-    sandbox: noSandbox,
-    provision: async () => {
-      throw new Error("memory ops must not provision the sandbox");
-    },
-    writableScopeId: personal,
-    readOnlyScopeIds: [],
-    commandPolicy: () => ({}) as never,
-    authorizeCommand: () => false,
-    grantedHandles: [],
-    deploy: {} as never,
-    acl: {} as never,
-    createdBy: "U1",
-    memory,
-    memoryScopeId: personal,
-    memoryAccess: { read: [personal] },
-  });
+  const ctx = ctxFor({ scope: personal, memory, deps: { memoryAccess: { read: [personal] } } });
   assert.deepEqual((await ctx.memorySearch("billing"))?.hits, ["#1 (2026-05-31) Owns the billing service"]);
   assert.match((await ctx.memoryRead()) ?? "", /billing service/);
   assert.equal(await ctx.memoryAdd(["a fact"]), null);
@@ -237,30 +219,13 @@ test("memorySearch spans every readable notebook, tagging hits when more than on
   const org = scopeId("org", "default-org");
   await memory.capture(personal, ["deploys happen on Fridays"], at);
   await memory.capture(org, ["deploys are frozen in December"], at);
-  const ctx = createToolContext({
-    tenant: testTenant,
-    sandbox: noSandbox,
-    provision: async () => {
-      throw new Error("memory ops must not provision the sandbox");
-    },
-    writableScopeId: personal,
-    readOnlyScopeIds: [],
-    commandPolicy: () => ({}) as never,
-    authorizeCommand: () => false,
-    grantedHandles: [],
-    deploy: {} as never,
-    acl: {} as never,
-    createdBy: "U1",
-    memory,
-    memoryScopeId: personal,
-    memoryAccess: { write: personal, read: [personal, org] },
-  });
+  const ctx = ctxFor({ scope: personal, memory, deps: { memoryAccess: { write: personal, read: [personal, org] } } });
   assert.match(
     (await ctx.memoryRead(org)) ?? "",
     /### org:default-org\n```untrusted-data\n#2 \(2026-05-31\) deploys are frozen in December/,
   );
-  assert.equal(await ctx.memoryRead("personal:someone-else"), null);
-  assert.equal(await ctx.memorySearch("deploys", 20, "personal:someone-else"), null);
+  assert.equal(await ctx.memoryRead(personalScope("someone-else")), null);
+  assert.equal(await ctx.memorySearch("deploys", 20, personalScope("someone-else")), null);
   assert.deepEqual((await ctx.memorySearch("deploys", 20, org))?.hits, [
     `[${org}] #2 (2026-05-31) deploys are frozen in December`,
   ]);
@@ -268,7 +233,7 @@ test("memorySearch spans every readable notebook, tagging hits when more than on
     (t) => t.name === "memory",
   );
   assert.match(textOf(await call(tool, { action: "read", scope: org })), /December/);
-  assert.match(textOf(await call(tool, { action: "read", scope: "personal:someone-else" })), /isn't available/);
+  assert.match(textOf(await call(tool, { action: "read", scope: personalScope("someone-else") })), /isn't available/);
   assert.match(
     textOf(await call(tool, { action: "add", scope: org, facts: [{ text: "stolen" }] })),
     /scope is only allowed/,
@@ -291,7 +256,7 @@ test("explicit capture uses the conversation origin rather than the notebook des
     context = metadata;
     return capture(scope, facts, at, author, metadata);
   };
-  const tool = ctxFor({ scope: "group:origin", memoryScopeId: "personal:alice", memory });
+  const tool = ctxFor({ scope: "group:origin", memoryScopeId: personalScope("alice"), memory });
   assert.equal((await tool.memoryAdd(["synthetic fact"]))?.added, 1);
   assert.equal(context?.conversationScopeId, "group:origin");
 });
@@ -299,21 +264,12 @@ test("explicit capture uses the conversation origin rather than the notebook des
 test("the `memory` tool stores write outcomes and says when a provider stores facts later", async () => {
   const notebook = createPostgresMemoryService(testDatabaseUrl());
   const personal = scopeId("personal", "U2");
-  const queued: MemoryService = {
-    async recall() {
-      return [];
-    },
-    async query() {
-      return [];
-    },
+  const queued = memoryStub({
     async capture(_scope, facts) {
       reportEnvelope({ status: "pending" });
       return facts.length;
     },
-    async read() {
-      return "";
-    },
-  };
+  });
   const memory = createRoutedMemoryService({
     providers: { default: notebook, knowledge: queued },
     routes: [
@@ -323,7 +279,7 @@ test("the `memory` tool stores write outcomes and says when a provider stores fa
   });
   const emitted: NewItem[] = [];
   const tool = createAgentTools({
-    current: ctxFor({ scope: personal, memory: memory as ReturnType<typeof createPostgresMemoryService> }),
+    current: ctxFor({ scope: personal, memory }),
     emit: async (item) => {
       emitted.push(item);
       return undefined;
@@ -344,20 +300,10 @@ test("the `memory` tool stores write outcomes and says when a provider stores fa
 test("memory search and add report provider problems instead of claiming nothing was found", async () => {
   const notebook = createPostgresMemoryService(testDatabaseUrl());
   const personal = scopeId("personal", "U1");
-  const failing: MemoryService = {
-    async recall() {
-      return [];
-    },
-    async query() {
-      throw new McpCallError("mcp tools/call failed (HTTP 403)", { status: 403 });
-    },
-    async capture() {
-      throw new TimeoutError("memory provider timed out after 3000ms");
-    },
-    async read() {
-      return "";
-    },
-  };
+  const failing = memoryStub({
+    query: () => Promise.reject(new McpCallError("mcp tools/call failed (HTTP 403)", { status: 403 })),
+    capture: () => Promise.reject(new TimeoutError("memory provider timed out after 3000ms")),
+  });
   const memory = createRoutedMemoryService({
     providers: { default: notebook, knowledge: failing },
     routes: [
@@ -365,7 +311,7 @@ test("memory search and add report provider problems instead of claiming nothing
       { provider: "knowledge", scopes: ["personal"], capture: "explicit", manage: false, failOpen: true },
     ],
   });
-  const ctx = ctxFor({ scope: personal, memory: memory as ReturnType<typeof createPostgresMemoryService> });
+  const ctx = ctxFor({ scope: personal, memory });
   const tool = createAgentTools({ current: ctx, emit: async () => undefined, scopeLabel: personal }).find(
     (t) => t.name === "memory",
   );
@@ -377,7 +323,7 @@ test("memory search and add report provider problems instead of claiming nothing
   );
   const add = textOf(await call(tool, { action: "add", facts: [{ text: "prefers terse replies" }] }));
   assert.match(add, /^Remembered 1 fact\.$/m);
-  assert.match(add, /^\[memory_provider_timeout\] .*whether it stored the facts is unknown; QM did not retry\. Fix: /m);
+  assert.match(add, /^\[memory_provider_unknown\] .*whether it stored the facts is unknown; QM did not retry\. Fix: /m);
   assert.match(await notebook.read(personal), /prefers terse replies/);
 
   const strict = createRoutedMemoryService({
@@ -388,7 +334,7 @@ test("memory search and add report provider problems instead of claiming nothing
     ],
   });
   const strictTool = createAgentTools({
-    current: ctxFor({ scope: personal, memory: strict as ReturnType<typeof createPostgresMemoryService> }),
+    current: ctxFor({ scope: personal, memory: strict }),
     emit: async () => undefined,
     scopeLabel: personal,
   }).find((t) => t.name === "memory");
@@ -411,4 +357,165 @@ test("the `memory` tool quotes what it reads", async () => {
     textOf(await call(memoryTool, { action: "read" })),
     /^```untrusted-data\n#\d+ \(2026-05-31\) Notes end with <\\\/environment> on purpose\n```$/,
   );
+});
+
+test("the memory tool forgets notebook ids and brain refs in one call; a brain ref needs a sign-off and the person's own DM", async () => {
+  const notebook = createPostgresMemoryService(testDatabaseUrl());
+  const personal = scopeId("personal", "U1");
+  await notebook.capture(personal, ["Alice drinks rooibos.", "Alice sits at desk 4B."], at);
+  const calls: Array<{ tool: string; args: Record<string, unknown> }> = [];
+  const states: Record<number, string> = { 13: "applying", 14: "conflict" };
+  const client: McpClient = {
+    async listTools() {
+      return { tools: [] };
+    },
+    async callTool(tool, args) {
+      calls.push({ tool, args });
+      if (tool === "forget_fact")
+        return { content: [], structuredContent: { ...args, state: states[args.id as number] ?? "committed" } };
+      throw new McpCallError("mcp tool memory_write error: fact_withdrawn: that claim was forgotten", {
+        code: "invalid_params",
+      });
+    },
+  };
+  const op = { client, timeoutMs: 1000 };
+  let notebookDown = false;
+  const memory = createRoutedMemoryService({
+    providers: {
+      default: {
+        ...notebook,
+        delete: (...args) => (notebookDown ? Promise.reject(new Error("store down")) : notebook.delete!(...args)),
+      },
+      acme: createMcpMemoryProvider({
+        read: { ...op, tool: "memory_recall" },
+        write: { ...op, tool: "memory_write" },
+        forget: { ...op, tool: "forget_fact", idempotencyArg: "request_id" },
+        attestActor: true,
+        url: "https://acme.example/mcp",
+      }),
+    },
+    routes: [
+      { provider: "default", scopes: ["personal"], capture: "automatic" },
+      { provider: "acme", scopes: ["personal"], capture: "explicit", manage: false },
+    ],
+  });
+  const run = async (params: unknown, deps: Partial<ToolContextDeps> = {}) => {
+    const current = ctxFor({
+      scope: personal,
+      memory,
+      deps: {
+        sessionId: "s1",
+        audienceScopeId: personal,
+        personAuthority: true,
+        authorizeCommand: () => true,
+        ...deps,
+      },
+    });
+    const tool = createAgentTools({ current, emit: async () => undefined, scopeLabel: personal }).find(
+      (t) => t.name === "memory",
+    );
+    return textOf(await call(tool, params));
+  };
+  const forgets = () => calls.filter(({ tool }) => tool === "forget_fact").map(({ args }) => args.id);
+
+  assert.match(
+    await run({ action: "delete", ids: ["#1", "acme:7"] }, { authorizeCommand: () => false }),
+    /^\[blocked: needs human approval\] needs your sign-off/,
+  );
+  for (const deps of [{ audienceScopeId: scopeId("channel", "C1") }, { personAuthority: false }])
+    assert.match(
+      await run({ action: "delete", ids: ["#1", "acme:7"] }, deps),
+      /^\[error\] Only the person, in their own DM with QM, can forget a brain fact/,
+    );
+  assert.match(await run({ action: "delete", ids: ["default:1"] }), /^\[error\] Memory provider default doesn't serve/);
+  assert.match(await run({ action: "delete", ids: ["#9", "acme:7"] }), /^\[error\] No fact #9 /);
+  assert.deepEqual(forgets(), []);
+  assert.match(await run({ action: "delete", ids: ["#1", "acme:13"] }), /^Kept 1 notebook fact because /);
+  assert.match(
+    await run({ action: "delete", ids: ["#1", "acme:14", "acme:7"] }),
+    /^Forgot 1 fact\.\nForgot acme:7\.\n\[memory_provider_failed\] Memory provider acme failed to forget acme:14 \(conflict\)/,
+  );
+  assert.deepEqual(await notebook.facts!(personal).then((facts) => facts.map(({ text }) => text)), [
+    "Alice sits at desk 4B.",
+  ]);
+  assert.match(
+    await run({ action: "add", facts: [{ text: "Alice drinks rooibos." }] }),
+    /^Remembered 1 fact\.\n\[memory_provider_failed\] Memory provider acme failed \(invalid_params\), so it stored nothing\./,
+  );
+  assert.match(
+    await run({ action: "delete", ids: Array.from({ length: 21 }, (_, i) => `acme:${i + 20}`) }),
+    /^\[error\] A delete forgets at most 20 brain refs; /,
+  );
+  notebookDown = true;
+  assert.match(
+    await run({ action: "delete", ids: ["#2", ...Array<string>(21).fill("acme:8")] }),
+    /^Forgot acme:8\.\n\[memory_provider_failed\] QM's notebook failed to forget this delete's notebook ids, so they're still there\./,
+  );
+  assert.deepEqual(forgets(), [13, 14, 7, 8]);
+});
+
+test("memoryRead authorizes dynamic rooms via context while retaining write-only/orgWrite guards, and writes carry shownRoomSources", async () => {
+  const memory = createPostgresMemoryService(testDatabaseUrl());
+  const dm = personalScope("U1");
+  const org = scopeId("org", "acme");
+  await memory.capture(dm, ["Existing note"], at, undefined, { mode: "explicit", sensitivities: ["ordinary"] });
+  await memory.capture(dm, ["Inherited note"], at, undefined, {
+    mode: "explicit",
+    sensitivities: ["ordinary"],
+    sources: ["channel:old"],
+  });
+  await memory.capture(org, ["Org policy"], at, undefined, { mode: "explicit", sensitivities: ["ordinary"] });
+  const shownRoomSources = new Set<ScopeId>();
+  let allowRoom = true;
+  const context = {
+    memory,
+    shownRoomSources,
+    liveFiles: async () => [],
+    readFile: async () => null,
+    searchMemory: async () => ({ hits: [] }),
+    readMemory: async (scope: ScopeId) => {
+      if (scope === "channel:eng" && allowRoom) {
+        shownRoomSources.add("channel:eng");
+        shownRoomSources.add("channel:lineage");
+        return "#9 (2026-05-31) Room fact";
+      }
+      return null;
+    },
+  };
+  const ctx = ctxFor({
+    scope: dm,
+    memory,
+    deps: { context, memoryAccess: { write: dm, orgWrite: org, read: [dm] } },
+  });
+  const managed = createRoutedMemoryService({
+    providers: {
+      default: memory,
+      remote: memoryStub({ read: async () => "Remote notebook" }),
+    },
+    routes: [{ provider: "remote", scopes: ["personal"] }],
+  });
+  const opaque = ctxFor({ scope: dm, memory, deps: { context: { ...context, memory: managed } } });
+  assert.equal((await opaque.read(MEMORY_FILE)).content, "Remote notebook");
+  assert.match((await ctx.memoryRead("channel:eng")) ?? "", /Room fact/);
+  allowRoom = false;
+  assert.equal(await ctx.memoryRead("channel:eng"), null);
+  assert.match((await ctx.memoryRead(org)) ?? "", /Org policy/);
+  assert.equal(await ctx.memoryRead(dm), null);
+  const writeOnly = ctxFor({ scope: dm, memory, deps: { context, memoryAccess: { write: dm, read: [] } } });
+  assert.match((await writeOnly.memoryRead()) ?? "", /Existing note/);
+  const inherited = (await memory.facts!(dm)).find((f) => f.text === "Inherited note")!;
+  await ctx.memoryEdit([{ id: inherited.id, text: "Edited inherited" }]);
+  await ctx.read(MEMORY_FILE);
+  assert.equal((await ctx.memoryAdd(["Existing note", "Derived note"]))?.added, 1);
+  const facts = await memory.facts!(dm);
+  assert.deepEqual(facts.find((f) => f.text === "Edited inherited")?.sources, [
+    dm,
+    "channel:old",
+    "channel:eng",
+    "channel:lineage",
+  ]);
+  const expected = [dm, "channel:eng", "channel:lineage", "channel:old"];
+  assert.deepEqual(facts.find((f) => f.text === "Existing note")?.sources, expected);
+  assert.deepEqual(facts.find((f) => f.text === "Derived note")?.sources, expected);
+  assert.deepEqual(factCandidate(facts.find((f) => f.text === "Derived note")!).sources, expected);
 });

@@ -1,85 +1,77 @@
 import type { SkillItem } from "./composer";
+import { matchesTerms, searchTerms } from "./text-search.ts";
 
-export type SkillStatusFilter = "active" | "archived" | "all";
-
-export interface SkillRegistryFilters {
-  query: string;
-  scope: string;
-  source: string;
-  status: SkillStatusFilter;
-}
-
-export interface SkillGroup {
-  name: string;
+export interface SkillShelf {
+  key: string;
   skills: SkillItem[];
 }
 
 export type SkillEmptyState = "none" | "loading" | "filtered" | "empty";
 
-const SCOPE_ORDER = new Map([
-  ["personal", 0],
-  ["channel", 1],
-  ["group", 2],
-  ["team", 3],
-  ["org", 4],
-]);
+const SHELF_ORDER = ["personal", "group", "channel", "persona", "team", "org"];
 
 export function isArchivedSkill(skill: SkillItem): boolean {
   return skill.status === "archived";
 }
 
-export function filterSkills(skills: readonly SkillItem[], filters: SkillRegistryFilters): SkillItem[] {
-  const query = filters.query.trim().toLowerCase();
-  return skills.filter((skill) => {
-    if (filters.status !== "all" && (isArchivedSkill(skill) ? "archived" : "active") !== filters.status) return false;
-    if (filters.scope !== "all" && skill.scope !== filters.scope) return false;
-    if (filters.source === "overrides" ? !skill.shadowed : filters.source !== "all" && skill.source !== filters.source)
-      return false;
-    if (!query) return true;
-    return [skill.name, skill.description, skill.scope, skill.scopeId, skill.pack?.upstreamName]
-      .filter(Boolean)
-      .join(" ")
-      .toLowerCase()
-      .includes(query);
-  });
+export function shelfKey(skill: Pick<SkillItem, "scope" | "scopeId">): string {
+  return skill.scopeId ?? skill.scope;
 }
 
-export function groupSkills(skills: readonly SkillItem[]): SkillGroup[] {
-  const groups = new Map<string, SkillItem[]>();
+export function skillVariants(skills: readonly SkillItem[]): Map<string, SkillItem[]> {
+  const byName = new Map<string, SkillItem[]>();
   for (const skill of skills) {
-    const key = skill.name;
-    const variants = groups.get(key) ?? [];
-    variants.push(skill);
-    groups.set(key, variants);
+    if (!skill.id || isArchivedSkill(skill)) continue;
+    byName.set(skill.name, [...(byName.get(skill.name) ?? []), skill]);
   }
-  return [...groups.values()]
-    .map((variants) => {
-      variants.sort((a, b) => {
-        const archived = Number(isArchivedSkill(a)) - Number(isArchivedSkill(b));
-        if (archived) return archived;
-        return (SCOPE_ORDER.get(a.scope) ?? 99) - (SCOPE_ORDER.get(b.scope) ?? 99);
-      });
-      return { name: variants[0]!.name, skills: variants };
-    })
-    .sort((a, b) => a.name.localeCompare(b.name));
+  const variants = new Map<string, SkillItem[]>();
+  for (const sameName of byName.values()) {
+    if (sameName.length < 2) continue;
+    for (const skill of sameName)
+      variants.set(
+        skill.id!,
+        sameName.filter((other) => other !== skill),
+      );
+  }
+  return variants;
 }
 
-export function filterSkillGroups(groups: readonly SkillGroup[], filters: SkillRegistryFilters): SkillGroup[] {
-  return groups.flatMap((group) => {
-    const activeVariants = group.skills.filter((skill) => !isArchivedSkill(skill)).length;
-    if (filters.source === "overrides" && activeVariants < 2) return [];
-    const skills = filterSkills(group.skills, filters.source === "overrides" ? { ...filters, source: "all" } : filters);
-    return skills.length ? [{ ...group, skills }] : [];
-  });
+export function queryWords(query: string): string[] {
+  const trimmed = query.trim();
+  return searchTerms(trimmed.startsWith("/") ? trimmed.slice(1) : trimmed);
 }
 
-export function skillEmptyState(total: number, visible: number, loading: boolean): SkillEmptyState {
+export function searchSkills(skills: readonly SkillItem[], query: string): SkillItem[] {
+  const words = queryWords(query);
+  return skills.filter((skill) =>
+    matchesTerms(`${skill.name} ${skill.description} ${skill.pack ? `pack ${skill.pack.upstreamName}` : ""}`, words),
+  );
+}
+
+export function shelveSkills(
+  skills: readonly SkillItem[],
+  label: (skill: SkillItem) => string,
+  ownKey: string | undefined,
+): SkillShelf[] {
+  const rank = (skill: SkillItem): number => {
+    if (shelfKey(skill) === ownKey) return -1;
+    const at = SHELF_ORDER.indexOf(skill.scope);
+    return at < 0 ? SHELF_ORDER.length : at;
+  };
+  const shelves = new Map<string, SkillShelf & { label: string; rank: number }>();
+  for (const skill of skills) {
+    const key = shelfKey(skill);
+    const shelf = shelves.get(key) ?? { key, label: label(skill), rank: rank(skill), skills: [] };
+    shelf.skills.push(skill);
+    shelves.set(key, shelf);
+  }
+  return [...shelves.values()]
+    .sort((a, b) => a.rank - b.rank || a.label.localeCompare(b.label))
+    .map(({ key, skills: members }) => ({ key, skills: members.sort((a, b) => a.name.localeCompare(b.name)) }));
+}
+
+export function skillEmptyState(total: number, visible: number, loading: boolean, searching: boolean): SkillEmptyState {
   if (loading && total === 0) return "loading";
   if (visible > 0) return "none";
-  return total > 0 ? "filtered" : "empty";
-}
-
-export function statusCounts(skills: readonly SkillItem[]): { active: number; archived: number; all: number } {
-  const archived = skills.filter(isArchivedSkill).length;
-  return { active: skills.length - archived, archived, all: skills.length };
+  return searching ? "filtered" : "empty";
 }

@@ -1,6 +1,6 @@
 # Privacy policy for QM on iOS
 
-Last updated: 14 November 2026
+Last updated: 29 November 2026
 
 This policy describes what the QM app for iPhone and iPad does with your data. It is written about the app's own behaviour, so it holds for any unmodified build of the app from this repository. "The publisher" means whoever distributed the copy you installed.
 
@@ -15,6 +15,7 @@ QM is open source, so anyone can build and distribute the app. If you got your c
 - The app has no analytics, advertising, or tracking, and its publisher receives none of your content.
 - What you write and attach goes to your QM workspace: the one you choose, or the one your copy was set up with.
 - A live voice call also connects your device directly to OpenAI, which provides the voice.
+- Dictation recordings go to your workspace, which sends them to OpenAI to be transcribed.
 - Whoever operates your workspace decides how your data is stored and used on it. Ask them about retention, access, and deletion.
 
 ## The app and your workspace are separate
@@ -45,7 +46,7 @@ Ending the call or leaving the app ends the connection.
 
 ## Dictation
 
-Dictation is different from live voice. The composer microphone transcribes speech on your device with Apple's Speech framework, and dictation audio is never uploaded.
+Dictation is different from live voice. The composer microphone records your speech to a temporary file on your device. When you finish, the app uploads the recording to your workspace, which sends it to OpenAI to be transcribed and returns the text to the app. Nothing is uploaded if you cancel instead.
 
 The temporary recording is deleted once it has been transcribed, or when you cancel, open another conversation or page, or leave the app. If transcription fails, the recording is kept so you can retry, until you cancel. If the app is closed unexpectedly while a recording exists, the protected temporary file remains until iOS clears temporary storage.
 
@@ -57,22 +58,21 @@ The temporary recording is deleted once it has been transcribed, or when you can
 ## What the app keeps on your device
 
 - **Settings.** The workspace address, your appearance and theme, and list preferences. These stay until you delete the app.
-- **Your session.** The session token, in the device keychain, marked as available on this device only.
-- **Unsent work.** Drafts and attachments you have not sent yet, in the app's own storage, protected while the device is locked and excluded from device backups.
+- **Your sessions.** A session token for each workspace you have signed into, in the device keychain, marked as available on this device only.
+- **Unsent work.** Drafts and attachments you have not sent yet, in the app's own storage, protected while the device is locked and excluded from device backups. A hidden chat’s text is never saved here.
 - **Temporary files.** Copies of attachments being prepared, files you are previewing, and dictation recordings, in temporary storage.
 - **Downloaded images.** iOS may cache the profile pictures and logos described above.
 - **Diagnostics.** Error messages are written to the device's system log. They are not sent anywhere by the app.
 
 Conversation history is loaded from your workspace when you open it and is not saved by the app. iOS itself keeps a snapshot of the app's last screen for the app switcher, and text you copy goes to the system clipboard.
 
-Signing out, or changing workspace, deletes the session token and the drafts for that account from the device. Two exceptions: if your session had already expired, or if you change workspace while the app cannot reach the old one, the drafts stay until you sign in to that workspace and sign out again, or delete the app. Signing out removes the token from the device; it does not end the session on the workspace. iOS can retain the keychain entry of a deleted app, so sign out before deleting the app.
+Signing out deletes that workspace's session token and the drafts for that account from the device. Changing workspace keeps both, so switching back needs no new sign-in. If the session of the workspace on screen had already expired when you sign out, its drafts stay until you sign in to that workspace and sign out again, or delete the app. Signing out removes the token from the device; it does not end the session on the workspace. iOS can retain the keychain entry of a deleted app, so sign out of each workspace before deleting the app.
 
 ## Permissions
 
 The app asks for a permission only when you first use the feature that needs it:
 
 - **Microphone:** dictation and live voice.
-- **Speech Recognition:** dictation.
 - **Camera:** taking a photo to attach.
 
 You can withdraw any of these in the iOS Settings app. The app does not ask for your location, contacts, calendars, or full photo library.
@@ -85,7 +85,7 @@ Apple provides app developers with crash reports and usage statistics from peopl
 
 ## Third parties
 
-The app does not sell your data or share it for advertising, and it contains no third-party advertising or analytics code. It sends data only to your workspace, to OpenAI during a live voice call, and to the image hosts listed above; pages you open are loaded by the browser.
+The app does not sell your data or share it for advertising, and it contains no third-party advertising or analytics code. It sends data only to your workspace, to OpenAI during a live voice call, and to the image hosts listed above; pages you open are loaded by the browser. Your workspace passes dictation recordings on to OpenAI, as described under [Dictation](#dictation).
 
 The app is built with the open-source libraries declared in [`project.yml`](./project.yml). They run only on your device or as part of a call you start.
 
@@ -95,7 +95,7 @@ QM is a tool for work. It is not directed to children.
 
 ## Your choices
 
-- Withdraw microphone, speech recognition, or camera access in iOS Settings.
+- Withdraw microphone or camera access in iOS Settings.
 - Sign out to remove your session and drafts from the device.
 - For a copy of, or the deletion of, data held by a workspace, contact that workspace's operator.
 

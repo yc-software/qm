@@ -5,7 +5,6 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer as httpServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { serverDeps } from "../src/wiring.ts";
 import { buildApp } from "./support/build-app.ts";
 import { createServer } from "../src/api/server.ts";
 import {
@@ -15,33 +14,21 @@ import {
   CONTROL_PLANE_AUD,
 } from "../src/auth/capability-token.ts";
 import { testConfig, TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
+import { anthropicStream } from "./support/gateway-stream.ts";
 import type { ProvisionOptions } from "../src/sandbox/sandbox.ts";
+import { personalScope } from "../src/types.ts";
 
 const model = "claude-opus-5";
 const key = "company-gateway-secret";
 
-function anthropicStream(text: string): string {
-  const events = [
-    {
-      type: "message_start",
-      message: {
-        id: "test",
-        type: "message",
-        role: "assistant",
-        model,
-        content: [],
-        stop_reason: null,
-        stop_sequence: null,
-        usage: { input_tokens: 1, output_tokens: 0 },
-      },
-    },
-    { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-    { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
-    { type: "content_block_stop", index: 0 },
-    { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } },
-    { type: "message_stop" },
-  ];
-  return events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
+function captureProvision(built: ReturnType<typeof buildApp>): () => ProvisionOptions | undefined {
+  let captured: ProvisionOptions | undefined;
+  const provision = built.sandbox.provision.bind(built.sandbox);
+  built.sandbox.provision = (owner, opts) => {
+    captured = opts;
+    return provision(owner, opts);
+  };
+  return () => captured;
 }
 
 test("company browser inference runs on the session route through the gateway", async (t) => {
@@ -80,16 +67,16 @@ test("company browser inference runs on the session route through the gateway", 
     },
   });
   const built = buildApp(config);
-  const server = createServer(built.app, serverDeps(config, built));
+  const server = createServer(built.app, built);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
   const endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/browser-model/chat/completions`;
   const claims = {
     actorId: "U1",
-    scopeId: "personal:U1" as const,
+    scopeId: personalScope("U1"),
     browserModel: model,
     aud: BROWSER_MODEL_AUD,
-    browserAccount: "company" as const,
+    modelAccount: "company" as const,
     sessionId: "session-browser",
     origin: "conversation" as const,
     exp: Date.now() + 60_000,
@@ -108,7 +95,7 @@ test("company browser inference runs on the session route through the gateway", 
   assert.equal(result.model, model);
   assert.equal(result.choices[0]?.message.content, "done");
   assert.deepEqual(calls[0], {
-    url: "/v1/messages",
+    url: "/v1/messages?beta=true",
     auth: `Bearer ${key}`,
     model: "anthropic/claude-opus-5",
     context: {
@@ -153,11 +140,11 @@ test("company browser inference runs on the session route through the gateway", 
   const limited = await post(body);
   assert.equal(limited.status, 502);
   const limitedText = await limited.text();
-  assert.match(limitedText, /billed to the shared model gateway/);
+  assert.match(limitedText, /billed to: Shared gateway/);
   assert.ok(!limitedText.includes(key));
-  await built.config.setSecurityPosture("personal:U1", "strict");
+  await built.config.setSecurityPosture(personalScope("U1"), "strict");
   assert.equal((await post(body)).status, 403);
-  await built.config.setSecurityPosture("personal:U1", "auto");
+  await built.config.setSecurityPosture(personalScope("U1"), "auto");
   assert.equal(calls.length, 3);
 });
 
@@ -173,13 +160,8 @@ test("gateway deployment provisions a browser token without exposing the company
     },
   });
   const built = buildApp(config, { modelCredentialFetch: async () => new Response("unavailable", { status: 503 }) });
-  await selectDefaultSandbox(built, "U1", "personal:U1");
-  let captured: ProvisionOptions | undefined;
-  const provision = built.sandbox.provision.bind(built.sandbox);
-  built.sandbox.provision = (owner, opts) => {
-    captured = opts;
-    return provision(owner, opts);
-  };
+  await selectDefaultSandbox(built, "U1", personalScope("U1"));
+  const captured = captureProvision(built);
   const result = await built.app.turn({
     surface: "test",
     actor: { externalId: "U1" },
@@ -187,14 +169,14 @@ test("gateway deployment provisions a browser token without exposing the company
     text: "!run echo browser",
   });
   assert.equal(result.status, "ok");
-  const env = captured?.env;
+  const env = captured()?.env;
   assert.equal(env?.BROWSE_LAB_MODEL_PROVIDER, "managed");
   assert.equal(env?.BROWSE_LAB_BASE_URL, "https://core.example.test/v1/browser-model");
   assert.ok(!Object.values(env ?? {}).includes(key));
   const claims = await verifyCapabilityToken(env!.BROWSE_LAB_MODEL_TOKEN!, TEST_CAPABILITY_SECRET);
   assert.equal(claims?.aud, BROWSER_MODEL_AUD);
   assert.equal(claims?.browserModel, model);
-  assert.equal(claims?.scopeId, "personal:U1");
+  assert.equal(claims?.scopeId, personalScope("U1"));
   assert.equal(claims?.sessionId, result.sessionId);
   assert.equal(claims?.origin, "conversation");
   assert.equal((await verifyCapabilityToken(env!.AGENT_API_TOKEN!, TEST_CAPABILITY_SECRET))?.origin, "conversation");
@@ -206,8 +188,8 @@ test("gateway deployment provisions a browser token without exposing the company
     text: "!run echo browser",
     model: "claude-haiku-5-5",
   });
-  assert.equal(captured?.env?.BROWSE_LAB_MODEL, "claude-haiku-5-5");
-  const sessionClaims = await verifyCapabilityToken(captured!.env!.BROWSE_LAB_MODEL_TOKEN!, TEST_CAPABILITY_SECRET);
+  assert.equal(captured()?.env?.BROWSE_LAB_MODEL, "claude-haiku-5-5");
+  const sessionClaims = await verifyCapabilityToken(captured()!.env!.BROWSE_LAB_MODEL_TOKEN!, TEST_CAPABILITY_SECRET);
   assert.equal(sessionClaims?.browserModel, "claude-haiku-5-5");
 });
 
@@ -225,21 +207,16 @@ test("gateway browsing never selects a direct provider when callback signing or 
       },
     });
     const built = buildApp(config, { modelCredentialFetch: async () => new Response("unavailable", { status: 503 }) });
-    await selectDefaultSandbox(built, "U1", "personal:U1");
-    let captured: ProvisionOptions | undefined;
-    const provision = built.sandbox.provision.bind(built.sandbox);
-    built.sandbox.provision = (owner, opts) => {
-      captured = opts;
-      return provision(owner, opts);
-    };
+    await selectDefaultSandbox(built, "U1", personalScope("U1"));
+    const captured = captureProvision(built);
     await built.app.turn({
       surface: "test",
       actor: { externalId: "U1" },
       conversation: { kind: "dm", threadRef: "dm:U1:missing" },
       text: "!run echo missing",
     });
-    assert.equal(captured?.env?.BROWSE_LAB_MODEL_PROVIDER, "managed");
-    assert.equal(captured?.env?.BROWSE_LAB_MODEL_TOKEN, undefined);
+    assert.equal(captured()?.env?.BROWSE_LAB_MODEL_PROVIDER, "managed");
+    assert.equal(captured()?.env?.BROWSE_LAB_MODEL_TOKEN, undefined);
   }
 });
 
@@ -251,27 +228,7 @@ test("company browsing without a gateway uses current deployment credentials and
     const body = JSON.parse(raw);
     calls.push({ key: req.headers["x-api-key"] as string, model: body.model });
     res.writeHead(200, { "content-type": "text/event-stream" });
-    const events = [
-      {
-        type: "message_start",
-        message: {
-          id: "test",
-          type: "message",
-          role: "assistant",
-          model,
-          content: [],
-          stop_reason: null,
-          stop_sequence: null,
-          usage: { input_tokens: 1, output_tokens: 0 },
-        },
-      },
-      { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "DIRECT_OK" } },
-      { type: "content_block_stop", index: 0 },
-      { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } },
-      { type: "message_stop" },
-    ];
-    res.end(events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""));
+    res.end(anthropicStream("DIRECT_OK"));
   });
   await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise<void>((resolve) => upstream.close(() => resolve())));
@@ -282,28 +239,23 @@ test("company browsing without a gateway uses current deployment credentials and
     providerBaseUrls: { anthropic: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}` },
   });
   const built = buildApp(config);
-  const server = createServer(built.app, serverDeps(config, built));
+  const server = createServer(built.app, built);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
-  await selectDefaultSandbox(built, "U1", "personal:U1");
-  let captured: ProvisionOptions | undefined;
-  const provision = built.sandbox.provision.bind(built.sandbox);
-  built.sandbox.provision = (owner, opts) => {
-    captured = opts;
-    return provision(owner, opts);
-  };
+  await selectDefaultSandbox(built, "U1", personalScope("U1"));
+  const captured = captureProvision(built);
   await built.app.turn({
     surface: "test",
     actor: { externalId: "U1" },
     conversation: { kind: "dm", threadRef: "dm:U1:direct" },
     text: "!run echo direct",
   });
-  const env = captured!.env!;
+  const env = captured()!.env!;
   assert.equal(env.BROWSE_LAB_MODEL_PROVIDER, "managed");
   assert.equal(env.BROWSE_LAB_MODEL, model);
   assert.ok(!Object.values(env).includes("deployment-key"));
   const token = env.BROWSE_LAB_MODEL_TOKEN!;
-  assert.equal((await verifyCapabilityToken(token, TEST_CAPABILITY_SECRET))?.browserAccount, "company");
+  assert.equal((await verifyCapabilityToken(token, TEST_CAPABILITY_SECRET))?.modelAccount, "company");
   const post = () =>
     fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/browser-model/chat/completions`, {
       method: "POST",

@@ -1,9 +1,7 @@
 import { html, LitElement, type TemplateResult } from "lit";
 import { ref } from "lit/directives/ref.js";
-import { fetchSessionRow } from "./core-bridge";
 import type { Conversation } from "./conv-types";
-import { createConversation, disposeConversation, ensureDeliveryStream } from "./conversations";
-import { openSessionInto } from "./sessions";
+import { disposeConversation, openThreadPane } from "./conversations";
 import { appState, can } from "./shell-state";
 import type { AssistantSidebarContext } from "./assistant-sidebar";
 import { brandName } from "./ui";
@@ -29,41 +27,22 @@ class InboxChat extends LitElement {
 
   private bind = (element: Element | undefined): void => {
     this.element = (element as HTMLElement | undefined) ?? null;
-    if (this.element && !this.conversation) queueMicrotask(() => void this.load());
+    if (this.element && !this.conversation) queueMicrotask(() => this.load());
   };
 
-  private async load(): Promise<void> {
+  private load(): void {
     const user = appState.me?.user;
     if (!user || !can("inbox") || !this.element || !this.isConnected || this.conversation) return;
-    const conversation = createConversation(
+    this.conversation = openThreadPane(
+      `web:${user}:inbox`,
       {
-        pane: true,
-        ownsUrl: false,
         container: () => this.element,
-        claimContainer: () => this.element,
         visible: () => this.isConnected && this.element?.isConnected === true,
-        density: () => "full",
-        onDensityChange: () => {},
-        ensureDeliveryStream,
         inbox: { context: () => this.context },
       },
       { placeholder: `Ask ${brandName()} about your inbox`, runtimeAccount: "company" },
+      "Inbox",
     );
-    this.conversation = conversation;
-    const current = conversation.mountLoadingPane();
-    const threadRef = `web:${user}:inbox`;
-    try {
-      const session = await fetchSessionRow({ threadRef });
-      if (this.conversation !== conversation || !current()) return;
-      if (session) await openSessionInto(conversation, session, undefined, undefined, false);
-      else conversation.mountContinuable(threadRef, null, null, [], "Inbox");
-    } catch {
-      if (this.conversation !== conversation || !current()) return;
-      conversation.mountLoadError(() => {
-        this.release();
-        void this.load();
-      });
-    }
   }
 
   private release(): void {

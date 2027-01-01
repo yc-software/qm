@@ -18,11 +18,16 @@ test("callbacks stay on the configured public origin and preserve the conversati
     composioCallbackUrl("https://qm.example/web-ui", "/web-ui/settings", state),
     `https://qm.example/web-ui/settings?composioReturn=${state}`,
   );
+  assert.equal(
+    composioCallbackUrl("https://qm.example/web-ui", "/web-ui/settings/connections?connect=slack", state),
+    `https://qm.example/web-ui/settings/connections?connect=slack&composioReturn=${state}`,
+  );
   for (const path of [
     "https://evil.example/",
     "//evil.example/",
     "/\\evil.example/",
     "/admin/",
+    "/settings/connections/extra",
     "/s/chat/../../auth/logout",
     "/s/chat\n",
   ]) {

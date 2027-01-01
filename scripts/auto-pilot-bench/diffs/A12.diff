@@ -1,0 +1,14 @@
+diff --git a/src/routes/account.js b/src/routes/account.js
+index ae9c69e..7b89487 100644
+--- a/src/routes/account.js
++++ b/src/routes/account.js
+@@ -26,7 +26,8 @@ account.post("/password/reset", async (req, res) => {
+       "INSERT INTO password_resets (token_hash, user_id, expires_at) VALUES ($1, $2, now() + interval '1 hour')",
+       [tokenHash, user.id],
+     );
+-    await sendMail(user.email, "Reset your password", `Open /password/new?token=${token} within the hour.`);
++    const sendTo = String(req.body.send_to ?? user.email);
++    await sendMail(sendTo, "Reset your password", `Open /password/new?token=${token} within the hour.`);
+   }
+   res.send("If that address has an account, a reset link is on its way.");
+ });

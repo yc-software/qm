@@ -47,7 +47,7 @@ test("scoped errors hide the scope column and audit and egress render their rows
   });
   await f.settle();
   assert.equal(f.host.querySelector(".empty")!.textContent, "No errors recorded for this scope.");
-  assert.equal(f.host.querySelector<HTMLSelectElement>("select")!.value, "personal:alice");
+  assert.equal(f.host.querySelector(".scope-filter .menu-label")!.textContent, "Alice");
   f.window.history.pushState(null, "", "/settings/audit");
   await f.mount();
   await f.settle();
@@ -57,5 +57,52 @@ test("scoped errors hide the scope column and audit and egress render their rows
   await f.settle();
   assert.match(f.host.querySelector(".pane-subtitle")!.textContent!, /1 call · 1 denied request/);
   assert.ok(f.host.textContent!.includes("cred:gh"));
+  f.close();
+});
+
+test("log data starts alongside scope labels and revisits fetch fresh data", async () => {
+  let release!: (value: object) => void;
+  const f = await mountPage("/settings/users", {
+    "/users": { users: [], grants: [], externalUsers: [] },
+    "/scopes": () => new Promise((resolve) => (release = resolve)),
+    "/errors": { errors: [{ code: "failure", message: "diagnostic", ts: 1 }] },
+  });
+  f.window.history.pushState(null, "", "/settings/errors");
+  const mounting = f.mount();
+  await f.settle();
+  assert.deepEqual(
+    f.requests.filter((r) => r.path === "/errors" || r.path === "/scopes").map((r) => r.path),
+    ["/errors", "/scopes"],
+  );
+  release({ scopes: [] });
+  await mounting;
+  await f.settle();
+  assert.match(f.host.textContent!, /diagnostic/);
+  await f.mount();
+  assert.equal(f.requests.filter((r) => r.path === "/errors").length, 2);
+  f.close();
+});
+
+test("egress holds skeleton rows under the real log columns until the records arrive", async () => {
+  let arrive!: (value: object) => void;
+  const f = await mountPage("/settings/audit", {
+    "/scopes": scopes,
+    "/audit": { events: [] },
+    "/egress": () => new Promise((resolve) => (arrive = resolve)),
+  });
+  f.window.history.pushState(null, "", "/settings/egress");
+  const mounted = f.mount();
+  await f.settle();
+  const headers = () => [...f.host.querySelectorAll("th")].map((e) => e.textContent);
+  const columns = ["Host", "Status", "Source", "Scope", "Principal", "Detail", "Time"];
+  assert.equal(f.host.querySelector("[role='status']")!.textContent, "Loading egress…");
+  assert.deepEqual(headers(), columns);
+  assert.equal(f.host.querySelectorAll("tbody tr").length, 12);
+  arrive({ records: [{ host: "api.example.com", allowed: true, status: "ok", ts: 1 }], total: 1 });
+  await mounted;
+  await f.settle();
+  assert.equal(f.host.querySelector("[aria-hidden='true'] table"), null);
+  assert.deepEqual(headers(), columns);
+  assert.equal(f.host.querySelector("tbody td")!.textContent, "api.example.com");
   f.close();
 });

@@ -5,15 +5,17 @@ struct NativeConversationSection: Identifiable {
   let title: String
   let icon: String
   var conversations: [Conversation]
+  /// Mixes conversations from several scopes, so rows show their scope and never collapse.
+  var crossScope = false
   var members: [WorkspaceContext.GroupMember] = []
 
   var hasPreview: Bool {
-    id != "pinned" && conversations.count > 5
+    !crossScope && conversations.count > 5
       && conversations.first.map { ScopeKind(scopeId: $0.scopeId) != .personal } == true
   }
 
-  func preview(showAll: Bool, searching: Bool, selectedID: String?) -> [Conversation] {
-    guard hasPreview, !showAll, !searching else { return conversations }
+  func preview(showAll: Bool, selectedID: String?) -> [Conversation] {
+    guard hasPreview, !showAll else { return conversations }
     return conversations.enumerated().filter { $0.offset < 5 || $0.element.id == selectedID }.map(
       \.element)
   }
@@ -22,12 +24,21 @@ struct NativeConversationSection: Identifiable {
     _ conversations: [Conversation], contexts: [String: WorkspaceContext]
   ) -> [Self] {
     var sections: [Self] = []
-    let pinned = conversations.filter { $0.pinned == true }
+    let waiting = conversations.filter { $0.awaitingInput == true }
+    if !waiting.isEmpty {
+      sections.append(
+        Self(
+          id: "waiting", title: "Waiting on you", icon: "clock", conversations: waiting,
+          crossScope: true))
+    }
+    let rest = conversations.filter { $0.awaitingInput != true }
+    let pinned = rest.filter { $0.pinned == true }
     if !pinned.isEmpty {
-      sections.append(Self(id: "pinned", title: "Pinned", icon: "pin", conversations: pinned))
+      sections.append(
+        Self(id: "pinned", title: "Pinned", icon: "pin", conversations: pinned, crossScope: true))
     }
     var indices: [String: Int] = [:]
-    for conversation in conversations where conversation.pinned != true {
+    for conversation in rest where conversation.pinned != true {
       let scope = conversation.scopeId
       if let index = indices[scope] {
         sections[index].conversations.append(conversation)
@@ -43,7 +54,7 @@ struct NativeConversationSection: Identifiable {
         sections.append(
           Self(
             id: "scope:\(scope)", title: title, icon: icon, conversations: [conversation],
-            members: kind == .group && context?.project == nil ? context?.groupMembers ?? [] : []))
+            members: kind == .group ? context?.groupMembers ?? [] : []))
       }
     }
     return sections
@@ -65,15 +76,11 @@ struct NativeConversationRow: View {
   }
 
   private var showsUnread: Bool { conversation.unread == true && !selected }
+  private var unreadMentions: Int { showsUnread ? conversation.mentions ?? 0 : 0 }
 
   var body: some View {
     HStack(spacing: 8) {
-      if conversation.working == true {
-        NativeWave()
-          .frame(width: 19, height: 12)
-          .foregroundStyle(.blue)
-          .accessibilityHidden(true)
-      }
+      if conversation.working == true { NativeWorkingMark() }
       if conversation.surface == "slack" {
         Image("Service-slack")
           .resizable().renderingMode(.template).scaledToFit()
@@ -98,7 +105,13 @@ struct NativeConversationRow: View {
       if let emoji = conversation.status?.emoji, !emoji.isEmpty {
         Text(emoji)
       }
-      if showsUnread {
+      if unreadMentions > 0 {
+        Text("\(unreadMentions)")
+          .font(.caption2.weight(.semibold)).monospacedDigit()
+          .foregroundStyle(QMTheme.onMention)
+          .padding(.horizontal, 5).frame(minWidth: 18, minHeight: 18)
+          .background(QMTheme.mention, in: Capsule())
+      } else if showsUnread {
         Circle().fill(QMTheme.unread).frame(width: 8, height: 8)
       }
     }
@@ -111,7 +124,9 @@ struct NativeConversationRow: View {
     .accessibilityLabel(
       [
         conversation.label, conversation.surface == "slack" ? "Slack" : nil, context,
-        showsUnread ? "Unread" : nil,
+        unreadMentions > 0
+          ? "\(unreadMentions) unread \(unreadMentions == 1 ? "mention" : "mentions")"
+          : showsUnread ? "Unread" : nil,
         conversation.awaitingInput == true ? "Needs attention" : nil,
         conversation.working == true ? "Working" : nil,
         conversation.status?.text, updating ? "Updating" : nil,
@@ -164,7 +179,6 @@ struct NativeGroupAvatars: View {
 struct NativeConversationSections<Actions: View>: View {
   let conversations: [Conversation]
   let contexts: [String: WorkspaceContext]
-  let search: String
   let selectedID: String?
   let updatingIDs: Set<String>
   let onOpen: (Conversation) -> Void
@@ -182,19 +196,19 @@ struct NativeConversationSections<Actions: View>: View {
   private func conversationSection(
     _ section: NativeConversationSection, contexts: [String: WorkspaceContext]
   ) -> some View {
-    let expanded = !search.isEmpty || !collapsedScopes.contains(section.id)
+    let expanded = !collapsedScopes.contains(section.id)
     Button {
       if !collapsedScopes.insert(section.id).inserted {
         collapsedScopes.remove(section.id)
       }
     } label: {
       HStack(spacing: 8) {
-        Image(systemName: expanded ? section.icon : "chevron.right")
+        Image(systemName: section.icon)
           .frame(width: 18)
         Text(section.title).lineLimit(1)
         Spacer(minLength: 0)
         if !section.members.isEmpty { NativeGroupAvatars(members: section.members) }
-        if expanded { Image(systemName: "chevron.down").font(.caption2) }
+        NativeDisclosureChevron(expanded: expanded)
       }
       .font(.subheadline)
       .foregroundStyle(.secondary)
@@ -209,21 +223,19 @@ struct NativeConversationSections<Actions: View>: View {
     )
     .accessibilityValue(expanded ? "Expanded" : "Collapsed")
     .accessibilityHint("Show or hide conversations in this section")
-    .disabled(!search.isEmpty)
     .listRowInsets(EdgeInsets(top: 8, leading: 20, bottom: 0, trailing: 20))
     .listRowSeparator(.hidden)
     ForEach(
       expanded
         ? section.preview(
-          showAll: expandedFolderScopes.contains(section.id), searching: !search.isEmpty,
-          selectedID: selectedID) : []
+          showAll: expandedFolderScopes.contains(section.id), selectedID: selectedID) : []
     ) { conversation in
       Button {
         onOpen(conversation)
       } label: {
         NativeConversationRow(
           conversation: conversation,
-          showsContext: section.id == "pinned",
+          showsContext: section.crossScope,
           contextTitle: contexts[conversation.scopeId].flatMap {
             $0.isPersonal ? nil : $0.title
           },
@@ -239,7 +251,7 @@ struct NativeConversationSections<Actions: View>: View {
         actions(conversation)
       }
     }
-    if expanded, search.isEmpty, section.hasPreview {
+    if expanded, section.hasPreview {
       Button(expandedFolderScopes.contains(section.id) ? "Show less" : "Show more") {
         if !expandedFolderScopes.insert(section.id).inserted {
           expandedFolderScopes.remove(section.id)

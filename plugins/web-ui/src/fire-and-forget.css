@@ -1,0 +1,124 @@
+.main {
+  transition: opacity 140ms ease;
+}
+.main.quick-fire-behind {
+  opacity: 0.4;
+}
+.dark .main.quick-fire-behind {
+  opacity: 0.5;
+}
+.main.quick-fire-behind .empty-stack {
+  visibility: hidden;
+}
+.quick-fire {
+  position: fixed;
+  z-index: 1000;
+  box-sizing: border-box;
+  transform-origin: left center;
+  animation: quick-fire-in 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.quick-fire .composer-wrap {
+  width: 100%;
+  margin: 0;
+  box-shadow: var(--chat-surface-shadow);
+}
+.quick-fire .slash-popover {
+  top: calc(100% + 8px);
+  bottom: auto;
+}
+.quick-fire-note {
+  width: fit-content;
+  margin: 8px 0 0 12px;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--muted);
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+@keyframes quick-fire-in {
+  from {
+    opacity: 0;
+    transform: translateX(-6px) scale(0.98);
+  }
+}
+.fire-hint .icon {
+  display: inline-block;
+  margin-right: 4px;
+  vertical-align: -2px;
+}
+.fire-hint strong {
+  margin-right: 3px;
+  font-weight: 550;
+  color: var(--foreground);
+}
+.fire-mark {
+  display: inline-flex;
+  color: var(--muted-foreground);
+  opacity: 0.7;
+}
+.send-btn.fire-btn {
+  animation: send-cock 260ms cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+.fire-sent {
+  position: fixed;
+  z-index: 1000;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--popover, var(--background));
+  color: var(--foreground);
+  font-size: var(--font-12-5);
+  font-weight: 500;
+  white-space: nowrap;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.08);
+  pointer-events: none;
+  animation: fire-sent 2s ease-out both;
+}
+.dark .fire-sent {
+  border-color: color-mix(in srgb, var(--foreground) 16%, transparent);
+}
+.fire-sent .icon {
+  color: var(--muted-foreground);
+}
+.fire-sent.above {
+  translate: -100% -100%;
+}
+.fire-sent.beside {
+  translate: 0 -50%;
+}
+@keyframes fire-sent {
+  0% {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  10%,
+  75% {
+    opacity: 1;
+    transform: none;
+  }
+  100% {
+    opacity: 0;
+    transform: none;
+  }
+}
+@keyframes send-cock {
+  0% {
+    transform: scale(0.86);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .send-btn.fire-btn,
+  .quick-fire {
+    animation: none;
+  }
+  .main {
+    transition: none;
+  }
+}

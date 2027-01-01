@@ -2,8 +2,9 @@ import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { createTurnSandboxes, type TurnSandboxContext } from "../src/core/orchestrator/sandboxes.ts";
 import type { ProvisionOptions, Sandbox, SandboxHandle, TeardownOptions } from "../src/sandbox/sandbox.ts";
+import { personalScope } from "../src/types.ts";
 
-const OWN = "personal:alice";
+const OWN = personalScope("alice");
 
 function fixture(
   over: {
@@ -13,12 +14,14 @@ function fixture(
     botActor?: true;
     external?: true;
     defaultOwners?: string[];
+    reviewGate?: true;
+    gateFails?: true;
   } = {},
 ) {
   const provisions: Array<ProvisionOptions | undefined> = [];
+  const installs: string[] = [];
   const teardowns: Array<[string, TeardownOptions]> = [];
   const tornDown: SandboxHandle[] = [];
-  const removed: Array<[string, string]> = [];
   const failNext: Array<Error> = [];
   const gates: Array<Promise<void>> = [];
   const teardownGates: Array<Promise<void>> = [];
@@ -45,17 +48,21 @@ function fixture(
       await teardownGates.shift();
       if (over.teardownFails?.includes(handle.id)) throw new Error(`teardown failed: ${handle.id}`);
     },
-    async removeDir(handle, dir) {
-      removed.push([handle.id, dir]);
-    },
+    async removeDir() {},
     async listDir() {
       return [];
     },
-    async removeDirAndList() {
-      return [];
+    async run(handle: SandboxHandle) {
+      installs.push(handle.id);
+      return {
+        stdout: "",
+        stderr: over.gateFails ? "read-only home" : "",
+        code: over.gateFails ? 1 : 0,
+        timedOut: false,
+      };
     },
   };
-  const holdFailures = new Set<string>();
+  const setupFailures = new Set<string>();
   const errors: Array<{ code: string; message: string }> = [];
   let liveLookups = 0;
   const resource = (id: string, ownerScopeId = OWN) => ({
@@ -71,11 +78,11 @@ function fixture(
       return resource(id);
     },
     get: async (id: string) => resource(id),
-    notePersonUse: mock.fn(async (id: string) => resource(id)),
+    notePersonUse: mock.fn(async (id: string) => {
+      if (setupFailures.delete(id)) throw new Error(`setup failed: ${id}`);
+      return resource(id);
+    }),
     resolve: async () => resource(`box-${++n}`, over.defaultOwners?.shift()),
-    hold: async (id: string) => {
-      if (holdFailures.delete(id)) throw new Error(`hold failed: ${id}`);
-    },
     release: async () => {
       if (over.holdKeepsWarm instanceof Error) throw over.holdKeepsWarm;
       return over.holdKeepsWarm ?? false;
@@ -114,28 +121,27 @@ function fixture(
     scopeId: OWN,
     memoryScopeId: OWN,
     transferId: "t",
-    turnSessionDir: "turn/s",
-    turnFilesDir: "turn/s/t",
-    connectorEnv: {},
+    turnSessionKey: "s",
+    connectorEnv: over.reviewGate ? { AGENT_API_TOKEN: "turn", AUTO_PILOT_REVIEW_TOKEN: "review" } : {},
     egressTokenForPolicy: async () => undefined,
     openResourceAccess: true,
     visibleSkillsForTurn: async () => [],
+    reviewGate: over.reviewGate === true,
   } as unknown as TurnSandboxContext);
   const released = () => Object.fromEntries(teardowns);
-  const clearedTurnFiles = () => removed.filter(([, dir]) => dir === "turn/s/t").map(([id]) => id);
   return {
     turn,
     resource,
     notePersonUse: sandboxResources.notePersonUse,
     provisions,
+    installs,
     teardowns,
     tornDown,
     released,
-    clearedTurnFiles,
     failNext,
     gates,
     teardownGates,
-    holdFailures,
+    setupFailures,
     errors,
     liveLookups: () => liveLookups,
   };
@@ -150,16 +156,12 @@ test("each computer a turn touched is released exactly once, the default box wit
   await f.turn.reclaimBox();
   assert.deepEqual(f.teardowns.map(([id]) => id).sort(), [scoped.id, "other"].sort());
   assert.ok(f.teardowns.every(([, opts]) => !opts.keepWarm && !opts.homeUnchanged));
-  assert.deepEqual(f.clearedTurnFiles().sort(), [scoped.id, "other"].sort());
   assert.equal(f.liveLookups(), 1);
 });
 
 test("an eagerly warmed default box the turn never used is released as unchanged", async () => {
   const f = fixture();
-  f.notePersonUse.mock.mockImplementation(async (id: string) => {
-    assert.deepEqual(f.clearedTurnFiles(), []);
-    return f.resource(id);
-  });
+  f.notePersonUse.mock.mockImplementation(async (id: string) => f.resource(id));
   const box = await f.turn.provision(true);
   await f.turn.reclaimBox();
   assert.deepEqual(f.released(), { [box.id]: { homeUnchanged: true } });
@@ -233,11 +235,11 @@ test("a computer whose setup fails mid-turn is still released, and the next call
   const f = fixture();
   f.failNext.push(new Error("provider down"));
   await assert.rejects(f.turn.provision(), /provider down/);
-  f.holdFailures.add("box-2");
-  await assert.rejects(f.turn.provision(), /hold failed: box-2/);
+  f.setupFailures.add("box-2");
+  await assert.rejects(f.turn.provision(), /setup failed: box-2/);
   const box = await f.turn.provision();
-  f.holdFailures.add("job-box");
-  await assert.rejects(f.turn.provisionResource("job-box"), /hold failed: job-box/);
+  f.setupFailures.add("job-box");
+  await assert.rejects(f.turn.provisionResource("job-box"), /setup failed: job-box/);
   await f.turn.provisionResource("job-box");
   await f.turn.reclaimBox();
   assert.deepEqual(f.teardowns.map(([id]) => id).sort(), ["box-2", box.id, "job-box"].sort());
@@ -294,19 +296,6 @@ test("a computer opened while reclaim is tearing down another is released too", 
   tearing.resolve();
   await reclaim;
   assert.deepEqual(Object.keys(f.released()).sort(), ["job-box", "other"]);
-});
-
-test("another scope's computer is released without touching this turn's files", async () => {
-  const f = fixture();
-  await f.turn.provisionResource({
-    resource: { id: "theirs", ownerScopeId: "personal:bob" } as never,
-    crossScope: true,
-    egress: undefined as never,
-    commandPolicy: null,
-  });
-  await f.turn.reclaimBox();
-  assert.deepEqual(Object.keys(f.released()), ["theirs"]);
-  assert.deepEqual(f.clearedTurnFiles(), []);
 });
 
 test("a failed release does not stop the others, and only scratch failures fail the turn", async () => {
@@ -383,4 +372,34 @@ test("concurrent opens of a background job's own computer share one provision", 
   ]);
   assert.equal(a, b);
   assert.equal(f.provisions.length, 1);
+});
+
+test("with the review gate on, every computer a turn opens gets the gate, and one that cannot take it does not open", async () => {
+  const f = fixture({ reviewGate: true });
+  const shared = { resource: f.resource("shared", "channel:elsewhere"), crossScope: true };
+  const opened = [
+    await f.turn.provision(),
+    await f.turn.provisionResource("other"),
+    await f.turn.provisionScratch(),
+    await f.turn.provisionResource(shared as never),
+  ];
+  assert.deepEqual(
+    f.installs,
+    opened.map((handle) => handle.id),
+  );
+  assert.deepEqual(
+    f.provisions.map((opts) => [opts?.env?.GIT_CONFIG_VALUE_0, opts?.env?.AUTO_PILOT_REVIEW_TOKEN]),
+    opened.map(() => ["~/.auto-pilot/hooks", "review"]),
+  );
+  assert.equal(f.provisions.at(-1)?.env?.AGENT_API_TOKEN, undefined);
+
+  const off = fixture();
+  await off.turn.provision();
+  await off.turn.provisionScratch();
+  assert.deepEqual(off.installs, []);
+  assert.ok(off.provisions.every((opts) => !opts?.env?.GIT_CONFIG_COUNT));
+
+  const broken = fixture({ reviewGate: true, gateFails: true });
+  await assert.rejects(broken.turn.provision(), (error: Error) => error.message.includes("read-only home"));
+  await assert.rejects(broken.turn.provisionScratch(), (error: Error) => error.message.includes("read-only home"));
 });

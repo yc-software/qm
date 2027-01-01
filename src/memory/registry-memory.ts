@@ -1,20 +1,15 @@
 import { perTenant } from "../tenants/cache.ts";
 import type { Item } from "../sessions/items.ts";
-import { SCOPE_KINDS } from "../types.ts";
+import { SCOPE_KINDS, type ScopeId } from "../types.ts";
 import { reportFailure } from "../util/errors.ts";
 import { publicFetch, type AddressFetch } from "../util/network.ts";
 import { disclosedMemory, type MemoryDisclosure } from "./disclosure.ts";
-import type { MemoryService } from "./memory-service.ts";
+import { readMemoryNotebook, type MemoryService } from "./memory-service.ts";
 import type { MemoryProviderConfig } from "./provider-config.ts";
 import { createMemoryProviders, logMemoryProviderError } from "./provider-factory.ts";
 import { MemoryProviderDisabled } from "./provider-outcome.ts";
-import { createRoutedMemoryService, type MemoryProviderRoute } from "./provider-router.ts";
-import {
-  readRegistry,
-  resolveMemoryRegistry,
-  type DisabledRegistryRoute,
-  type MemoryRegistryStore,
-} from "./registry.ts";
+import { brainRefused, createRoutedMemoryService, type MemoryProviderRoute } from "./provider-router.ts";
+import { readRegistry, type DisabledRegistryRoute, type MemoryRegistryStore } from "./registry.ts";
 
 const NOTEBOOK_ROUTE: MemoryProviderRoute = {
   provider: "default",
@@ -48,10 +43,10 @@ const alongside = async <T>(served: Promise<T>, disabled: Promise<unknown>[]): P
 export function createRegistryMemoryService(opts: {
   defaultMemory: MemoryService;
   overlay?: MemoryProviderConfig;
-  registry: Pick<MemoryRegistryStore, "current" | "overlayIds" | "key">;
+  registry: Pick<MemoryRegistryStore, "current" | "resolve">;
   sessionItems?: (sessionId: string) => Promise<Item[]>;
   registryFetch?: AddressFetch;
-  onError?: (error: unknown, provider: string, operation: "recall" | "query" | "capture") => void;
+  onError?: (error: unknown, provider: string, operation: "recall" | "query" | "capture" | "forget" | "lookup") => void;
 }): MemoryService {
   const overlayProviders = createMemoryProviders(opts.overlay?.providers ?? [], opts);
   const onError = opts.onError ?? logMemoryProviderError;
@@ -70,7 +65,7 @@ export function createRegistryMemoryService(opts: {
     if (version === slot.snapshot.version) return slot.snapshot;
     try {
       const registry = readRegistry(record);
-      const { config, disabled } = resolveMemoryRegistry(registry, opts.registry);
+      const { config, disabled } = await opts.registry.resolve(registry);
       slot.snapshot = {
         version,
         disabled: disabled.filter(({ code }) => code !== "id_taken").map(disabledRoute),
@@ -88,7 +83,7 @@ export function createRegistryMemoryService(opts: {
     return slot.snapshot;
   }
 
-  function view(accesses: readonly MemoryDisclosure[] = []): MemoryService {
+  function view(accesses: readonly MemoryDisclosure[] = [], fixed?: Snapshot): MemoryService {
     const views = new WeakMap<MemoryService, MemoryService>();
     const disclose = (service: MemoryService): MemoryService => {
       if (!accesses.length) return service;
@@ -98,11 +93,12 @@ export function createRegistryMemoryService(opts: {
       return disclosed;
     };
     const serve = async (): Promise<Snapshot> => {
-      const { service, disabled } = await current();
+      const { service, disabled } = fixed ?? (await current());
       return { service: disclose(service), disabled: disabled.map(disclose) };
     };
     return {
-      withDisclosure: (next) => view([...accesses, next]),
+      withDisclosure: (next) => view([...accesses, next], fixed),
+      snapshot: async () => view(accesses, fixed ?? (await current())),
       async recall(scopeId, context) {
         const { service, disabled } = await serve();
         return alongside(
@@ -117,6 +113,12 @@ export function createRegistryMemoryService(opts: {
           disabled.map((route) => route.query(scopeId, q, limit, context)),
         );
       },
+      async allowsAutomaticNotebookCapture(scopes) {
+        const { service } = await serve();
+        return service.allowsAutomaticNotebookCapture
+          ? service.allowsAutomaticNotebookCapture(scopes)
+          : new Set(scopes);
+      },
       async capture(scopeId, facts, at, by, context) {
         const { service, disabled } = await serve();
         return alongside(
@@ -125,16 +127,28 @@ export function createRegistryMemoryService(opts: {
         );
       },
       read: async (scopeId) => (await serve()).service.read(scopeId),
-      facts: async (scopeId) => (await (await serve()).service.facts?.(scopeId)) ?? [],
+      readNotebook: async (scopeId, hint) => readMemoryNotebook((await serve()).service, scopeId, hint),
+      brains: async (scopeIds, reader) => (await (await serve()).service.brains?.(scopeIds, reader)) ?? [],
+      async lookup(scopeId, tool, args, by, context) {
+        const { service } = await serve();
+        if (!service.lookup) throw brainRefused("No brain is connected to this conversation.");
+        return service.lookup(scopeId, tool, args, by, context);
+      },
+      ...(opts.defaultMemory.facts || Object.values(overlayProviders).some((provider) => provider.facts)
+        ? { facts: async (scopeId: ScopeId) => (await (await serve()).service.facts?.(scopeId)) ?? [] }
+        : {}),
+      ...(overlayOnly.roomNotes
+        ? { roomNotes: (input, context) => disclose(overlayOnly).roomNotes!(input, context) }
+        : {}),
       async edit(scopeId, edits, by, context) {
         const { service } = await serve();
         if (!service.edit) throw new Error(`memory for ${scopeId} is not directly editable`);
         await service.edit(scopeId, edits, by, context);
       },
-      async delete(scopeId, ids, by) {
+      async delete(scopeId, ids, by, context) {
         const { service } = await serve();
         if (!service.delete) throw new Error(`memory for ${scopeId} is not directly editable`);
-        await service.delete(scopeId, ids, by);
+        await service.delete(scopeId, ids, by, context);
       },
       metadata: async () => (await (await serve()).service.metadata?.()) ?? new Map(),
     };

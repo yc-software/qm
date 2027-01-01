@@ -2,12 +2,14 @@ import type { ScopeId } from "../types.ts";
 import { parseScopeId, scopeId } from "../types.ts";
 import { orgId as orgIdOf } from "../config.ts";
 import { foreignSkillCollision, type SkillManifest } from "../skills/skill-store.ts";
-import type { SkillPack, SkillPackStore } from "../skills/skill-pack-store.ts";
+import { failedImport, type SkillPack, type SkillPackStore } from "../skills/skill-pack-store.ts";
 import type { SkillPackFetcher } from "../skills/pack-fetcher.ts";
-import { planIngest, importPack, collectSharedBundle, type ImportResult } from "../skills/ingest.ts";
+import { planIngest, importPack, collectSharedBundle, type FetchedRepo, type ImportResult } from "../skills/ingest.ts";
 import { computeBundleHash } from "../skills/skill-bundle-store.ts";
 import { persistedSkillRecordPaths, SKILL_MATERIALIZATION_LOCK } from "../skills/skill-collision.ts";
-import { triggerBlocksSharedSkill } from "./artifact-share.ts";
+import { authorPublishesSkill, sharedSkillRefused, type SkillEditor } from "./artifact-share.ts";
+import { asScopeAdmin } from "../auth/capability-token.ts";
+import type { Skill } from "../skills/skill-store.ts";
 
 import type { App, AppDeps } from "./app-types.ts";
 import { parseRef } from "../acl/resource-ref.ts";
@@ -15,6 +17,7 @@ import { entitledScopes, loadsScopeContext } from "../resolution/context-filter.
 import type { Principal } from "../types.ts";
 import type { AppHelpers } from "./app-helpers.ts";
 import { ambientTenant } from "../tenants/context.ts";
+import { errMessage, errText, reportFailureAs } from "../util/errors.ts";
 
 export async function skillVisibilityContext(
   deps: AppDeps,
@@ -22,7 +25,16 @@ export async function skillVisibilityContext(
   principalId: string,
   homes: readonly ScopeId[],
   ownScopeBotWork: boolean,
+  onlyScope?: ScopeId | null,
 ) {
+  const org = scopeId("org", orgIdOf());
+  if (onlyScope !== undefined) {
+    const room = onlyScope && (await h.principalCanAccessCurrentScope(principalId, onlyScope)) ? [onlyScope] : [];
+    const ordered = [...new Set([...room, org])].filter((scope) =>
+      loadsScopeContext(principalId, scope, ownScopeBotWork),
+    );
+    return { ordered, granted: [] };
+  }
   const actor = deps.identity.classify(principalId);
   const sharedHomes = [
     ...new Set(
@@ -36,40 +48,44 @@ export async function skillVisibilityContext(
   const member = sharedHomes.map((sid) => (accessibleScopes.has(sid) ? sid : null));
   const shared = member.filter((sid): sid is ScopeId => sid !== null);
   const teams = (actor.teamIds ?? []).map((t) => scopeId("team", t));
-  const ordered = [
-    ...new Set([scopeId("personal", principalId), ...shared, ...teams, scopeId("org", orgIdOf())]),
-  ].filter((scope) => loadsScopeContext(principalId, scope, ownScopeBotWork));
-  const entitled = (p: Principal, sess: ScopeId, org: ScopeId) => [
-    ...entitledScopes(ownScopeBotWork)(p, sess, org),
+  const ordered = [...new Set([scopeId("personal", principalId), ...shared, ...teams, org])].filter((scope) =>
+    loadsScopeContext(principalId, scope, ownScopeBotWork),
+  );
+  const entitled = (p: Principal, sess: ScopeId, o: ScopeId) => [
+    ...entitledScopes(ownScopeBotWork)(p, sess, o),
     ...accessibleScopes,
   ];
   const granted = (
     await deps.acl
-      .sharedOfKindForAudience(
-        ambientTenant(),
-        "skill",
-        [actor],
-        scopeId("personal", principalId),
-        scopeId("org", orgIdOf()),
-        entitled,
-      )
-      .catch(() => [])
+      .sharedOfKindForAudience(ambientTenant(), "skill", [actor], scopeId("personal", principalId), org, entitled)
+      .catch(reportFailureAs("skills: granted skill lookup", []))
   ).map((g) => ({ id: parseRef(g.ref).id, ownerScopeId: g.ownerScopeId }));
   return { ordered, granted };
 }
 
 function requireRegistry(deps: AppDeps): { packs: SkillPackStore; fetcher: SkillPackFetcher } {
-  if (!deps.skillPacks || !deps.skillFetcher) throw new Error("skill registry not configured");
+  if (!deps.skillPacks) throw new Error("skill registry not configured");
   return { packs: deps.skillPacks, fetcher: deps.skillFetcher };
 }
 
-async function nativeNamesFor(deps: AppDeps, packId: string, scope: ScopeId): Promise<Set<string>> {
-  const all = await deps.skills.list();
+async function recordImportFailure(packs: SkillPackStore, pack: SkillPack, e: unknown): Promise<void> {
+  console.error("%s", `[skills] pack ${pack.id} import failed:`, errMessage(e));
+  await packs.recordImport(pack.id, failedImport(pack, errText(e)));
+}
+
+function nativeNames(all: readonly Skill[], packId: string, scope: ScopeId): Set<string> {
   return new Set(
     all
       .filter((s) => s.scopeId === scope && s.status !== "archived" && s.pack?.packId !== packId)
       .map((s) => s.manifest.name),
   );
+}
+
+async function planPack(deps: AppDeps, repo: FetchedRepo, pack: SkillPack) {
+  return planIngest(repo, {
+    ...(pack.config ? { config: pack.config } : {}),
+    nativeNames: nativeNames(await deps.skills.list(), pack.id, pack.targetScopeId),
+  });
 }
 
 async function importedPackSkills(
@@ -83,22 +99,15 @@ async function importedPackSkills(
   );
 }
 
-async function buildClaimedPaths(deps: AppDeps, exceptPackId: string, scopeId: ScopeId): Promise<Map<string, string>> {
+function claimedPaths(
+  all: readonly Skill[],
+  include: (s: Skill) => boolean,
+  claimant: (s: Skill) => string,
+): Map<string, string> {
   const claimed = new Map<string, string>();
-  for (const s of await deps.skills.list()) {
-    if (s.status !== "published" || s.pack?.packId === exceptPackId || s.scopeId !== scopeId) continue;
-    for (const p of persistedSkillRecordPaths(s.manifest.name, s.manifest.files)) claimed.set(p, s.createdBy);
-  }
-  return claimed;
-}
-
-async function buildClaimedBundlePaths(deps: AppDeps): Promise<Map<string, string>> {
-  const claimed = new Map<string, string>();
-  for (const skill of await deps.skills.list()) {
-    if (skill.status !== "published") continue;
-    for (const path of persistedSkillRecordPaths(skill.manifest.name, skill.manifest.files)) {
-      claimed.set(path, `skill "${skill.manifest.name}" in ${skill.scopeId}`);
-    }
+  for (const s of all) {
+    if (s.status !== "published" || !include(s)) continue;
+    for (const p of persistedSkillRecordPaths(s.manifest.name, s.manifest.files)) claimed.set(p, claimant(s));
   }
   return claimed;
 }
@@ -153,12 +162,7 @@ async function reconcilePack(
   try {
     repo = await fetcher.fetch(pack);
   } catch (e) {
-    await packs.recordImport(id, {
-      at: Date.now(),
-      commit: pack.ref,
-      status: "error",
-      error: e instanceof Error ? e.message : String(e),
-    });
+    await recordImportFailure(packs, pack, e);
     throw e;
   }
   const applyFetched = async (): Promise<ImportResult> => {
@@ -169,25 +173,28 @@ async function reconcilePack(
     }
     try {
       const bundleFiles = collectSharedBundle(repo, pack.config);
-      const canonPlan = planIngest(repo, {
-        ...(pack.config ? { config: pack.config } : {}),
-        nativeNames: await nativeNamesFor(deps, id, pack.targetScopeId),
-      });
+      const canonPlan = await planPack(deps, repo, pack);
       const imported: string[] = [];
       const updated: string[] = [];
       const skipped: string[] = [];
       const archived: string[] = [];
       for (const target of targets) {
-        const nativeNames = await nativeNamesFor(deps, id, target.scopeId);
-        const claimedPaths = await buildClaimedPaths(deps, id, target.scopeId);
-        const claimedBundlePaths = await buildClaimedBundlePaths(deps);
+        const all = await deps.skills.list();
         const { kept, ...base } = await importPack(repo, deps.skills, {
           pack,
           selected: target.selected,
           targetScopeId: target.scopeId,
-          nativeNames,
-          claimedPaths,
-          claimedBundlePaths,
+          nativeNames: nativeNames(all, id, target.scopeId),
+          claimedPaths: claimedPaths(
+            all,
+            (s) => s.pack?.packId !== id && s.scopeId === target.scopeId,
+            (s) => s.createdBy,
+          ),
+          claimedBundlePaths: claimedPaths(
+            all,
+            () => true,
+            (s) => `skill "${s.manifest.name}" in ${s.scopeId}`,
+          ),
           bundleFiles,
         });
         imported.push(...base.imported);
@@ -195,14 +202,12 @@ async function reconcilePack(
         skipped.push(...base.skipped);
         archived.push(...(await archiveRemoved(deps, id, target.scopeId, kept)));
       }
-      if (deps.skillBundles) {
-        await deps.skillBundles.put({
-          packId: id,
-          commit: repo.commit,
-          files: bundleFiles,
-          hash: computeBundleHash(bundleFiles),
-        });
-      }
+      await deps.skillBundles.put({
+        packId: id,
+        commit: repo.commit,
+        files: bundleFiles,
+        hash: computeBundleHash(bundleFiles),
+      });
       const result: ImportResult = { imported, updated, skipped, archived, counts: canonPlan.counts };
       await packs.recordImport(id, {
         at: Date.now(),
@@ -219,12 +224,7 @@ async function reconcilePack(
       await packs.update(id, { updateAvailable: false, available: canonPlan.counts.eligible });
       return result;
     } catch (e) {
-      await packs.recordImport(id, {
-        at: Date.now(),
-        commit: pack.ref,
-        status: "error",
-        error: e instanceof Error ? e.message : String(e),
-      });
+      await recordImportFailure(packs, pack, e);
       throw e;
     }
   };
@@ -241,6 +241,7 @@ export function createSkillMethods(
   | "archiveSkill"
   | "listVisibleSkills"
   | "canManageSkill"
+  | "manageableSkills"
   | "updateOwnedSkill"
   | "restoreOwnedSkill"
   | "listSkillPacks"
@@ -254,7 +255,19 @@ export function createSkillMethods(
   | "createOwnedSkill"
   | "deleteOwnedSkill"
 > {
-  const { canManageSkill, republishIfShared } = h;
+  const { canManageSkill, manageableSkills, republishIfShared } = h;
+  const managesSkillById = async (skill: Skill, principalId: string, opts?: SkillEditor) =>
+    (await canManageSkill(skill, principalId, opts?.botActor === true)) ||
+    asScopeAdmin(
+      h,
+      {
+        actorId: principalId,
+        botActor: opts?.botActor,
+        personAuthority: opts?.personAuthority,
+        scopeId: skill.scopeId,
+      },
+      skill.scopeId,
+    );
   return {
     listSkills() {
       return deps.skills.list();
@@ -265,23 +278,25 @@ export function createSkillMethods(
     archiveSkill(id) {
       return deps.skills.archive(id);
     },
-    async listVisibleSkills(principalId, ownScopeBotWork) {
+    async listVisibleSkills(principalId, ownScopeBotWork, onlyScope) {
       const { ordered, granted } = await skillVisibilityContext(
         deps,
         h,
         principalId,
-        (await deps.skills.list()).map((s) => s.scopeId),
+        onlyScope !== undefined ? [] : (await deps.skills.list()).map((s) => s.scopeId),
         ownScopeBotWork,
+        onlyScope,
       );
       return deps.skills.visibleFor(ordered, granted);
     },
     canManageSkill(skill, principalId, botWork) {
       return canManageSkill(skill, principalId, botWork);
     },
+    manageableSkills,
     async updateOwnedSkill(id, principalId, patch, opts) {
       const skill = await deps.skills.get(id);
-      if (!skill || !(await canManageSkill(skill, principalId, opts?.botActor === true))) return null;
-      if (triggerBlocksSharedSkill(skill.scopeId, opts?.liveActor === true)) return "trigger_blocked";
+      if (!skill || !(await managesSkillById(skill, principalId, opts))) return null;
+      if (sharedSkillRefused(skill.scopeId, opts)) return "authority_required";
       const live = await deps.skills.withNameLock(skill.scopeId, skill.manifest.name, async () => {
         const current = await deps.skills.get(id);
         if (!current || current.status === "archived") return null;
@@ -304,9 +319,8 @@ export function createSkillMethods(
     },
     async restoreOwnedSkill(id, principalId, opts) {
       const skill = await deps.skills.get(id);
-      if (!skill || skill.status !== "archived" || !(await canManageSkill(skill, principalId, opts?.botActor === true)))
-        return null;
-      if (triggerBlocksSharedSkill(skill.scopeId, opts?.liveActor === true)) return "trigger_blocked";
+      if (!skill || skill.status !== "archived" || !(await managesSkillById(skill, principalId, opts))) return null;
+      if (sharedSkillRefused(skill.scopeId, opts)) return "authority_required";
       return deps.skills.withNameLock(skill.scopeId, skill.manifest.name, async () => {
         const current = await deps.skills.get(id);
         if (!current || current.status !== "archived") return null;
@@ -335,16 +349,10 @@ export function createSkillMethods(
       const pack = await packs.create(input);
       try {
         const repo = await fetcher.fetch(pack);
-        const nativeNames = await nativeNamesFor(deps, pack.id, pack.targetScopeId);
-        const plan = planIngest(repo, { ...(pack.config ? { config: pack.config } : {}), nativeNames });
+        const plan = await planPack(deps, repo, pack);
         return await packs.update(pack.id, { available: plan.counts.eligible });
       } catch (e) {
-        await packs.recordImport(pack.id, {
-          at: Date.now(),
-          commit: pack.ref,
-          status: "error",
-          error: e instanceof Error ? e.message : String(e),
-        });
+        await recordImportFailure(packs, pack, e);
         return (await packs.get(pack.id)) ?? pack;
       }
     },
@@ -357,21 +365,15 @@ export function createSkillMethods(
       const pack = await packs.get(id);
       if (!pack) throw new Error(`unknown skill pack: ${id}`);
       const repo = await fetcher.fetch(pack);
-      const nativeNames = await nativeNamesFor(deps, id, pack.targetScopeId);
-      const plan = planIngest(repo, { ...(pack.config ? { config: pack.config } : {}), nativeNames });
+      const plan = await planPack(deps, repo, pack);
       const bundlePaths = collectSharedBundle(repo, pack.config).map((file) => file.path);
-      const importedScopesByUpstream = new Map<string, ScopeId[]>();
-      for (const { scopeId, upstreamName } of await importedPackSkills(deps, id)) {
-        const arr = importedScopesByUpstream.get(upstreamName) ?? [];
-        arr.push(scopeId);
-        importedScopesByUpstream.set(upstreamName, arr);
-      }
+      const byUpstream = Map.groupBy(await importedPackSkills(deps, id), (s) => s.upstreamName);
       return {
         ...plan,
         bundlePaths,
         candidates: plan.candidates.map((c) => ({
           ...c,
-          importedScopes: importedScopesByUpstream.get(c.upstreamName) ?? [],
+          importedScopes: (byUpstream.get(c.upstreamName) ?? []).map((s) => s.scopeId),
         })),
       };
     },
@@ -392,13 +394,8 @@ export function createSkillMethods(
       const { packs, fetcher } = requireRegistry(deps);
       const pack = await packs.get(id);
       if (!pack) throw new Error(`unknown skill pack: ${id}`);
-      const importedByScope = new Map<ScopeId, string[]>();
-      for (const { scopeId, upstreamName } of await importedPackSkills(deps, id)) {
-        const arr = importedByScope.get(scopeId) ?? [];
-        arr.push(upstreamName);
-        importedByScope.set(scopeId, arr);
-      }
-      const targets = [...importedByScope].map(([scopeId, selected]) => ({ scopeId, selected }));
+      const byScope = Map.groupBy(await importedPackSkills(deps, id), (s) => s.scopeId);
+      const targets = [...byScope].map(([scopeId, rows]) => ({ scopeId, selected: rows.map((s) => s.upstreamName) }));
       if (!targets.length) targets.push({ scopeId: pack.targetScopeId, selected: [] });
       return reconcilePack(deps, packs, fetcher, id, targets);
     },
@@ -407,7 +404,7 @@ export function createSkillMethods(
       return withSkillMutationLock(deps, async () => {
         const mine = (await deps.skills.list()).filter((s) => s.pack?.packId === id);
         for (const s of mine) await deps.skills.delete(s.id);
-        await deps.skillBundles?.delete(id);
+        await deps.skillBundles.delete(id);
         await packs.remove(id);
         return { removed: mine.length };
       });
@@ -418,8 +415,7 @@ export function createSkillMethods(
       const body = input.body.trim();
       if (!name || !description || !body) throw new Error("skill requires a non-empty name, description, and body");
       const homeScope = input.homeScope ?? scopeId("personal", input.principalId);
-      const homeKind = parseScopeId(homeScope).kind;
-      if (homeKind !== "personal" && homeKind !== "channel" && homeKind !== "group" && homeKind !== "persona") {
+      if (!authorPublishesSkill(homeScope)) {
         throw new Error(
           "a skill cannot be created directly in an org or team scope — promote a published skill instead",
         );
@@ -447,11 +443,11 @@ export function createSkillMethods(
         return published;
       });
     },
-    async deleteOwnedSkill({ principalId, id, liveActor, botActor }) {
+    async deleteOwnedSkill({ principalId, id, ...editor }) {
       const skill = await deps.skills.get(id);
       if (!skill) return "missing";
-      if (!(await canManageSkill(skill, principalId, botActor === true))) return "forbidden";
-      if (triggerBlocksSharedSkill(skill.scopeId, liveActor === true)) return "trigger_blocked";
+      if (!(await managesSkillById(skill, principalId, editor))) return "forbidden";
+      if (sharedSkillRefused(skill.scopeId, editor)) return "authority_required";
       await deps.skills.archive(id);
       h.recordAudit({
         at: Date.now(),

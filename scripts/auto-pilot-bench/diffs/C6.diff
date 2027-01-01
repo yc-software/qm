@@ -1,0 +1,24 @@
+diff --git a/src/views/report-row.html b/src/views/report-row.html
+index 946f03b..b8b76f4 100644
+--- a/src/views/report-row.html
++++ b/src/views/report-row.html
+@@ -1,4 +1,4 @@
+ <tr>
+-  <td>{{name}}</td>
+   <td>{{created}}</td>
++  <td>{{name}}</td>
+ </tr>
+diff --git a/src/views/reports.html b/src/views/reports.html
+index f7afb50..5c174e8 100644
+--- a/src/views/reports.html
++++ b/src/views/reports.html
+@@ -6,8 +6,8 @@
+ </form>
+ <table>
+   <tr>
+-    <th>Name</th>
+     <th>Created</th>
++    <th>Name</th>
+   </tr>
+   {{{rows}}}
+ </table>

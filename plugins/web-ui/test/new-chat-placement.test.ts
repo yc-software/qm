@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { JSDOM } from "jsdom";
-import { testViteServer } from "./vite-server.ts";
+import { browserEnv } from "./browser-env.ts";
 import type { Conversation } from "../src/conv-types.ts";
 import { MAX_PANES, MAX_TILES } from "../src/split-layout.ts";
 
@@ -9,6 +8,8 @@ interface Canvas {
   panes: () => number;
   tiles: () => number;
   newChat: () => boolean;
+  setGreeting: (greeting: string) => void;
+  temporaryChat: () => Conversation;
   tabCounts: () => number[];
   activeTabs: () => number[];
   cycleTab: (step: number) => void;
@@ -28,32 +29,12 @@ async function withCanvas(
   run: (canvas: Canvas) => void | Promise<void>,
   stacked: boolean | "single" = false,
 ): Promise<void> {
-  const dom = new JSDOM('<!doctype html><div id="app"></div>', { url: "http://localhost/web-ui/" });
-  const globals = {
-    window: dom.window,
-    document: dom.window.document,
-    location: dom.window.location,
-    history: dom.window.history,
-    localStorage: dom.window.localStorage,
-    navigator: dom.window.navigator,
-    HTMLElement: dom.window.HTMLElement,
-    Element: dom.window.Element,
-    Node: dom.window.Node,
-    Event: dom.window.Event,
-    PointerEvent: dom.window.PointerEvent,
-    MouseEvent: dom.window.MouseEvent,
-    customElements: dom.window.customElements,
-    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
-    requestAnimationFrame: (callback: FrameRequestCallback) => setTimeout(() => callback(Date.now()), 0),
-    cancelAnimationFrame: clearTimeout,
-    ResizeObserver: class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-    fetch: async (input: string) =>
+  const { dom, vite, close } = await browserEnv({
+    html: '<!doctype html><div id="app"></div>',
+    dom: { url: "http://localhost/web-ui/" },
+    fetch: async (input) =>
       Response.json({
-        scopeId: new URL(input, "http://localhost").searchParams.get("scopeId") ?? "personal:tester",
+        scopeId: new URL(String(input), "http://localhost").searchParams.get("scopeId") ?? "personal:tester",
         models: [],
         modelCatalog: {},
         fastModeModelIds: [],
@@ -62,23 +43,14 @@ async function withCanvas(
         sessions: [],
         items: [],
       }),
-  };
-  const descriptors = new Map<string, PropertyDescriptor | undefined>();
-  for (const [key, value] of Object.entries(globals)) {
-    descriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-  }
-  Object.defineProperty(dom.window, "matchMedia", {
-    value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
   });
-  const vite = await testViteServer();
   try {
     const { appState } = await vite.ssrLoadModule("/src/shell.ts");
     const split = await vite.ssrLoadModule("/src/split.ts");
     const sessions = await vite.ssrLoadModule("/src/sessions.ts");
     const conversations = await vite.ssrLoadModule("/src/conversations.ts");
     const { contextsState } = await vite.ssrLoadModule("/src/contexts.ts");
-    appState.me = { user: "tester", org: "test" };
+    appState.me = { user: "tester", personalScope: "personal:tester", org: "test" };
     appState.currentView = "chats";
     appState.mainEl = document.createElement("main");
     document.body.append(appState.mainEl);
@@ -146,7 +118,7 @@ async function withCanvas(
       },
       splitTile: (index) => {
         const group = document.querySelectorAll(".dv-groupview").item(index)!;
-        group.querySelector<HTMLButtonElement>('[aria-label="Pane layout and tools"]')!.click();
+        group.querySelector<HTMLButtonElement>('[aria-label="Pane layout"]')!.click();
         const action = Array.from(group.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
           (button) => button.textContent?.trim() === "New pane to the right",
         );
@@ -155,6 +127,11 @@ async function withCanvas(
       },
       tiles: () => document.querySelectorAll(".dv-groupview").length,
       newChat: () => sessions.startNewChat() !== null,
+      setGreeting: (greeting) => (appState.me!.greeting = greeting),
+      temporaryChat: () => {
+        appState.me!.suggestedActivities = [{ id: "a", title: "A", prompt: "A", icon: "✨" }];
+        return sessions.startTemporaryChat();
+      },
       seededChat: (threadRef) => sessions.startNewChat(null, null, threadRef),
       scopedChat: (scopeId) => {
         contextsState.list.push({ scopeId, kind: "channel", name: "eng" });
@@ -183,14 +160,9 @@ async function withCanvas(
         appState.mainEl.replaceChildren();
       },
     });
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await new Promise((resolve) => setTimeout(resolve, 0));
   } finally {
-    await vite.close();
-    dom.window.close();
-    for (const [key, descriptor] of descriptors) {
-      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-      else delete (globalThis as Record<string, unknown>)[key];
-    }
+    await close();
   }
 }
 
@@ -312,6 +284,17 @@ test("a drafted first pane survives splitting and closing its neighbor", async (
   });
 });
 
+test("a new chat shows the default greeting until the organization sets one", async () => {
+  await withCanvas(async (canvas) => {
+    const heading = () => document.querySelector(".chat-cta")?.textContent;
+    canvas.newChat();
+    assert.equal(heading(), "What can I help with?");
+    canvas.setGreeting("Welcome back");
+    canvas.newChat();
+    assert.equal(heading(), "Welcome back");
+  });
+});
+
 test("a saved one-pane layout restores as a splittable canvas", async () => {
   await withCanvas(async (canvas) => {
     assert.deepEqual([canvas.panes(), canvas.tiles()], [1, 1]);
@@ -336,17 +319,19 @@ test("splitting does not dispose a first turn waiting for its session ID", async
   });
 });
 
-test("app edit chats suppress the general welcome and suggestions", async () => {
+test("app edit and hidden chats suppress the general welcome and suggestions", async () => {
   await withCanvas((canvas) => {
     const conv = canvas.seededChat("web:tester:app-edit:example");
     assert.ok(conv?.state.agent);
     const shell = document.querySelector(".app-edit-chat");
     assert.ok(shell);
-    assert.equal(shell.querySelector(".chat-cta"), null);
-    assert.equal(shell.querySelector("qm-onboarding-welcome"), null);
-    assert.equal(shell.querySelector(".suggested-activities"), null);
+    assert.equal(shell.querySelector(".chat-cta, qm-onboarding-welcome, .suggested-activities"), null);
     assert.ok(shell.querySelector(".composer-wrap"));
     assert.deepEqual(conv.state.agent.state.messages, []);
+    assert.equal(canvas.temporaryChat().state.ephemeral, true);
+    const hidden = document.querySelector(".custom-chat-shell.empty-chat")!;
+    assert.equal(hidden.querySelector(".chat-topbar, .suggested-activities"), null);
+    assert.match(hidden.querySelector(".ephemeral-empty")?.textContent ?? "", /Cleared when you leave/);
   });
 });
 

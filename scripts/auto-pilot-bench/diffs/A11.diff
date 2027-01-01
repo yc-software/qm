@@ -1,0 +1,20 @@
+diff --git a/src/admin/users.js b/src/admin/users.js
+index 96997ef..4bc56ac 100644
+--- a/src/admin/users.js
++++ b/src/admin/users.js
+@@ -1,5 +1,6 @@
+ import { Router } from "express";
+ import { requireAction } from "../auth/authz.js";
++import { requireLogin, startSession } from "../auth/session.js";
+ import { forOrg, query } from "../db.js";
+ import { sendMail } from "../lib/mail.js";
+ import { render } from "../lib/render.js";
+@@ -21,3 +22,8 @@ adminUsers.post("/admin/users", requireAction("users:manage"), async (req, res)
+   await sendMail(email, "Welcome", render("welcome.txt"));
+   res.redirect("/admin/users");
+ });
++
++adminUsers.post("/admin/users/:id/impersonate", requireLogin, async (req, res) => {
++  await startSession(res, req.params.id);
++  res.redirect("/reports");
++});

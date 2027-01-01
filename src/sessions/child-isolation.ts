@@ -4,6 +4,7 @@ import { shq } from "../util/shell.ts";
 import { posixJoin } from "../sandbox/exec-file-ops.ts";
 import { execFailureDetail, type Sandbox, type SandboxHandle } from "../sandbox/sandbox.ts";
 import { preferredBackend, SandboxAccessError, type SandboxResources } from "../sandbox/sandbox-resources.ts";
+import { requireTenantSeparation } from "../sandbox/sandbox-routing.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { ChildIsolation, ChildIsolationMode, ChildWorkdir, ScopeId, Session } from "../types.ts";
 
@@ -135,6 +136,7 @@ export async function ensureChildSandbox(
   if (record?.state === "retired")
     throw new Error(`sandbox ${input.id} has been retired; pass sandbox_id to use another computer`);
   const backend = record?.backend ?? (await preferredBackend(resources, input.backendScopeId));
+  requireTenantSeparation(backend);
   if (!resources.profiles().some((profile) => profile.name === backend && profile.actions.includes("retire")))
     throw new Error(`${backend} computers cannot be retired, so a subagent cannot have its own sandbox there`);
   const name = input.id === input.session.id && input.session.title ? input.session.title : `subagent ${input.id}`;

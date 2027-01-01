@@ -12,7 +12,8 @@ import { createDeployService } from "../src/deploy/deploy-service.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { portalSession } from "../src/deploy/viewer-session.ts";
-import { deriveKey, seal } from "../plugins/portal/src/session.ts";
+import { seal } from "../plugins/chassis/src/sealed.ts";
+import { deriveKey } from "../plugins/portal/src/session.ts";
 import { scopeId } from "../src/types.ts";
 import { deployRef, encodeRef } from "../src/acl/resource-ref.ts";
 import type { FeatureFlagStore } from "../src/feature-flags.ts";
@@ -28,6 +29,8 @@ import { loadTenantSettings } from "../src/tenants/settings.ts";
 import { TEST_APP_HANDLE } from "./support/app-handle.ts";
 import { ownerUrl, TEST_TENANT } from "./support/test-tenant.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
+import { orgId } from "../src/config.ts";
+import { testCore } from "./support/build-app.ts";
 
 const externalSharingOn = { enabled: async () => true } as unknown as FeatureFlagStore;
 
@@ -36,10 +39,10 @@ const guest = "guest@partner.test";
 const key = deriveKey(secret, "portal.session.v1");
 function token(appOnly: unknown = true) {
   const now = Math.floor(Date.now() / 1000);
-  return seal({ k: "session", sub: guest, org: "acme", iat: now, exp: now + 3600, appOnly }, key);
+  return seal({ k: "session", sub: guest, org: orgId(), iat: now, exp: now + 3600, appOnly }, key);
 }
 test("gateway parser keeps app-only authority and rejects malformed signed markers", () => {
-  assert.deepEqual(portalSession(`portal_session=${token()}`, secret), { sub: guest, appOnly: true });
+  assert.deepEqual(portalSession(`portal_session=${token()}`, secret), { sub: guest, kind: "guest" });
   for (const marker of ["false", null, 0, {}])
     assert.equal(portalSession(`portal_session=${token(marker)}`, secret), null);
 });
@@ -105,6 +108,7 @@ test("app-only gateway checks exact current personal read grants without inherit
     throw new Error("app-only must not consult inherited permission");
   };
   const server = createApiServer(app, {
+    ...testCore(),
     featureFlags: externalSharingOn,
     identity,
     signingSecret: secret,
@@ -191,7 +195,7 @@ test("app-only gateway checks exact current personal read grants without inherit
     assert.equal((await get("renamed")).status, 200, "same immutable app retains its grant after rename");
     await app.archiveApp(shared.id);
     assert.equal((await get("renamed")).status, 404, "archived app cannot be reached even with its grant");
-    await app.setAppPublic("shared", true, { createdBy: "owner@example.test" });
+    await app.setAppPublic("shared", true, { createdBy: "owner@example.test", signOff: async () => true });
     const publicVisit = await get("shared");
     assert.equal(publicVisit.status, 200);
     assert.equal(JSON.parse(publicVisit.body)["x-portal-identity"], undefined, "public link access remains anonymous");

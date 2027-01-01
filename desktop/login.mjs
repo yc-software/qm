@@ -1,11 +1,12 @@
 import { createHash, randomBytes } from "node:crypto";
 
-export function createLogin(instance, now = Date.now(), loginUrl) {
+export function createLogin(instance, now = Date.now(), loginUrl, company) {
   const verifier = randomBytes(32).toString("base64url");
   const state = randomBytes(32).toString("base64url");
   const url = new URL("/auth/desktop", instance);
   url.searchParams.set("challenge", createHash("sha256").update(verifier).digest("base64url"));
   url.searchParams.set("state", state);
+  if (company) url.searchParams.set("company", company);
   let destination = url;
   if (loginUrl) {
     const login = new URL(loginUrl);
@@ -35,6 +36,8 @@ export function loginCallback(value, pending, now = Date.now()) {
       url.password ||
       url.port ||
       url.hash ||
+      url.searchParams.getAll("iss").length !== 1 ||
+      url.searchParams.get("iss") !== new URL(pending.instance).origin ||
       url.searchParams.getAll("state").length !== 1 ||
       url.searchParams.getAll("code").length !== 1 ||
       url.searchParams.get("state") !== pending.state ||

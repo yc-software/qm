@@ -4,17 +4,19 @@ import type { SessionStore } from "../sessions/session-store.ts";
 import { parseScopeId, type ScopeId, type Session, type TurnOrigin } from "../types.ts";
 
 export async function startSession(
-  app: Pick<App, "turn" | "forkSession" | "spawnSession" | "discardSession">,
+  app: Pick<App, "turn" | "forkSession" | "spawnSession" | "discardSession" | "personas">,
   sessions: Pick<SessionStore, "get" | "updateTitle">,
   actorId: string,
   input: {
     scopeId: ScopeId;
     forkOf?: string;
     text?: string;
+    reportTo?: string;
     title?: string;
     origin?: TurnOrigin;
     sessionSenderId?: string;
     delegatingRunId?: string;
+    personaId?: string;
   },
 ): Promise<{ session: Session; refused?: string } | { error: string }> {
   const out = input.forkOf
@@ -22,9 +24,22 @@ export async function startSession(
     : await app.spawnSession(actorId, { scopeId: input.scopeId, ...(input.title ? { title: input.title } : {}) });
   if (!out) return { error: "cannot start a session in this context" };
   if (input.forkOf && input.title) await sessions.updateTitle(out.session.id, input.title);
+  if (input.personaId) {
+    const assigned = app.personas
+      ? await app.personas.assign(actorId, out.session, input.personaId)
+      : { status: "bots unavailable on this deployment" };
+    if (assigned.status !== "ok") {
+      await app.discardSession(out.session.id, actorId);
+      return {
+        error: `cannot start a session with bot ${input.personaId}: ${"message" in assigned ? assigned.message : assigned.status.replace("_", " ")}`,
+      };
+    }
+  }
   const current = async () => (await sessions.get(out.session.id)) ?? out.session;
   if (!input.text) return { session: await current() };
   const scope = parseScopeId(out.session.scopeId);
+  const origin = input.origin && sessionTurnOrigin(input.origin, input.text);
+  if (origin?.kind === "automation") delete origin.destination;
   const turn = await app.turn({
     surface: "web",
     actor: { externalId: actorId },
@@ -35,7 +50,8 @@ export async function startSession(
       ...(out.session.channelName ? { channelName: out.session.channelName } : {}),
     },
     text: input.text,
-    ...(input.origin ? { origin: sessionTurnOrigin(input.origin, input.text) } : {}),
+    ...(input.reportTo ? { reportTo: input.reportTo } : {}),
+    ...(origin ? { origin } : {}),
     ...(input.sessionSenderId ? { sessionSenderId: input.sessionSenderId } : {}),
     ...(input.delegatingRunId ? { delegatingRunId: input.delegatingRunId } : {}),
     spawned: true,

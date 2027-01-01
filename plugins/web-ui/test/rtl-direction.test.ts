@@ -2,19 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { JSDOM } from "jsdom";
 
-test("search group headers select direction from the authored session title", async () => {
-  const dom = new JSDOM('<!doctype html><main id="host"></main>');
-  Object.defineProperty(globalThis, "document", { configurable: true, value: dom.window.document });
-  const [{ render }, { searchGroup }] = await Promise.all([import("lit"), import("../src/search-group.ts")]);
-  const host = dom.window.document.querySelector<HTMLElement>("#host")!;
-  render(searchGroup("مراجعة الإطلاق", false, "Today"), host);
-  const title = host.querySelector<HTMLElement>(".chat-search-group > b")!;
-  assert.equal(title.textContent, "مراجعة الإطلاق");
-  assert.equal(title.dir, "auto");
-  assert.equal(host.querySelector(".chat-search-group")!.getAttribute("dir"), null);
-  dom.window.close();
-});
-
 test("fork origin isolates the authored title from its fixed label", async () => {
   const dom = new JSDOM('<main id="host"></main>');
   Object.defineProperty(globalThis, "document", { configurable: true, value: dom.window.document });

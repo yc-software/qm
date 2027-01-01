@@ -1,15 +1,17 @@
 import { z } from "zod";
 import type { OutgoingAttachment } from "../../types.ts";
-import { errMessage } from "../../util/errors.ts";
+import { errMessage, httpFailure } from "../../util/errors.ts";
 import { publicFetch, type AddressFetch } from "../../util/network.ts";
 import {
+  attachmentList,
+  logAttachmentFailure,
   processInboundFiles,
   readOutgoingFiles,
   responseBytes,
   type BlobSource,
   type ProcessedInbound,
 } from "../attachments.ts";
-import type { GenericChatClient } from "./client.ts";
+import type { GenericChatClient, GenericChatNativeFile } from "./client.ts";
 import { genericChatMessageIdSchema, type GenericChatFile, type GenericChatRef } from "./protocol.ts";
 
 export interface GenericChatUploads {
@@ -18,7 +20,7 @@ export interface GenericChatUploads {
   storageFetch?: AddressFetch;
 }
 
-const TRANSFER_TIMEOUT_MS = 300_000;
+export const GENERIC_CHAT_TRANSFER_TIMEOUT_MS = 300_000;
 const UPLOAD_FAILED = "I couldn't attach the file(s). Try again in a moment.";
 
 const storageUrl = z.string().startsWith("https://");
@@ -31,16 +33,18 @@ const uploadSchema = z.object({
 async function fetchGenericChatFile(
   client: GenericChatClient,
   account: string,
-  fileId: string,
+  file: GenericChatFile,
   send: AddressFetch = publicFetch,
 ): Promise<Uint8Array> {
-  const { url } = downloadSchema.parse(await client.call(account, "/agent_app/files/url", { file_id: fileId }));
-  return responseBytes(await send(url, { signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS) }));
+  if (client.downloadFile) return client.downloadFile(account, file);
+  if (!client.fileUrl) throw new Error("This surface cannot download attachments");
+  const { url } = downloadSchema.parse(await client.fileUrl(account, { file_id: file.id }));
+  return responseBytes(await send(url, { signal: AbortSignal.timeout(GENERIC_CHAT_TRANSFER_TIMEOUT_MS) }));
 }
 
 export function stageGenericChatFiles(
   client: GenericChatClient,
-  account: string,
+  where: Pick<GenericChatRef, "account" | "chat">,
   files: readonly GenericChatFile[],
   stage: (bytes: Uint8Array) => Promise<{ blobId: string }>,
   author?: string,
@@ -48,14 +52,15 @@ export function stageGenericChatFiles(
 ): Promise<ProcessedInbound> {
   return processInboundFiles(
     files.map((f) => ({
+      source: f,
       id: f.id,
       name: f.name,
       mimetype: f.content_type,
       ...(f.size_bytes === undefined ? {} : { size: f.size_bytes }),
     })),
-    (f) => fetchGenericChatFile(client, account, f.id, send),
+    (f) => fetchGenericChatFile(client, where.account, f.source, send),
     stage,
-    () => author,
+    { where: { surface: "generic-chat", ...where }, resolveAuthor: () => author },
   );
 }
 
@@ -66,9 +71,11 @@ async function uploadFiles(
 ): Promise<string[]> {
   const send = deps.storageFetch ?? publicFetch;
   const fileIds: string[] = [];
+  const { upload: uploadTo } = deps.client;
+  if (!uploadTo) throw new Error(`${deps.client.surface} can't carry file attachments`);
   for (const { name, mimetype, file } of await readOutgoingFiles(attachments, deps.blobs)) {
     const { file_id, upload } = uploadSchema.parse(
-      await deps.client.call(where.account, "/agent_app/files/upload", {
+      await uploadTo(where.account, {
         chat_id: where.chat,
         name,
         content_type: mimetype,
@@ -81,9 +88,9 @@ async function uploadFiles(
     const res = await send(upload.url, {
       method: "POST",
       body: form,
-      signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
+      signal: AbortSignal.timeout(GENERIC_CHAT_TRANSFER_TIMEOUT_MS),
     });
-    if (!res.ok) throw new Error(`generic-chat file storage refused ${name}: HTTP ${res.status}`);
+    if (!res.ok) throw new Error(`generic-chat file storage refused ${name}: ${await httpFailure(res)}`);
     fileIds.push(file_id);
   }
   return fileIds;
@@ -93,11 +100,16 @@ export async function uploadGenericChatFiles(
   deps: GenericChatUploads,
   where: Pick<GenericChatRef, "account" | "chat">,
   attachments: readonly OutgoingAttachment[],
-): Promise<{ fileIds?: string[]; failureNote?: string }> {
+): Promise<{ fileIds?: string[]; files?: GenericChatNativeFile[]; failureNote?: string }> {
   try {
+    if (deps.client.nativeFiles) return { files: await readOutgoingFiles(attachments, deps.blobs) };
     return { fileIds: await uploadFiles(deps, where, attachments) };
   } catch (e) {
-    console.error(`[generic-chat] file upload failed in chat ${where.chat}: ${errMessage(e)}`);
+    logAttachmentFailure(
+      "upload failed",
+      { surface: "generic-chat", ...where },
+      `files=${attachmentList(attachments)} reason=${errMessage(e)}`,
+    );
     return { failureNote: UPLOAD_FAILED };
   }
 }

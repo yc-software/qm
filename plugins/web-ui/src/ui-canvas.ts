@@ -1,6 +1,8 @@
 import { html, nothing, render } from "lit";
 import { ChevronDown, ChevronUp, Pin, PinOff, X } from "lucide";
-import { api, ApiError, withBase, type CoreSession, type SessionStateEvent } from "./core-bridge.ts";
+import { type CoreSession, type SessionStateEvent, sleep } from "./core-bridge.ts";
+import { api, ApiError, withBase } from "./core-fetch.ts";
+import { isLinkedRootConversation } from "./session-list.ts";
 import type { ConvCtx, Conversation } from "./conv-types.ts";
 import { appState } from "./shell-state.ts";
 import { icon } from "./icons.ts";
@@ -344,9 +346,15 @@ async function sendFromCanvas(panel: Panel, text: string): Promise<boolean> {
   const agent = chat.state.agent;
   if (panel.lifetime.signal.aborted || !agent || chat.state.sessionId !== panel.sessionId || !text.trim()) return false;
   const message = SENT_PREFIX + text.trim();
-  if (agent.state.isStreaming) return (await chat.signalLiveRun("steer", message)).ok;
+  if (agent.state.isStreaming && !isLinkedRootConversation(chat.state.forkSession))
+    return (await chat.signalLiveRun("steer", message)).ok;
   if (composer.state.draft || composer.state.attachments.length) return false;
-  await composer.sendSuggestedPrompt(message, agent);
+  if (agent.state.isStreaming) {
+    if (!composer.readyToSend()) return false;
+    await composer.submit(message);
+  } else {
+    await composer.sendSuggestedPrompt(message, agent);
+  }
   return true;
 }
 
@@ -374,11 +382,9 @@ async function observeOnce(
   conversations: Conversation[],
   sessions: CoreSession[],
 ): Promise<void> {
-  if (document.visibilityState !== "visible") await new Promise((r) => setTimeout(r, HIDDEN_TAB_DELAY_MS));
+  if (document.visibilityState !== "visible") await sleep(HIDDEN_TAB_DELAY_MS);
   await navigator.locks.request(`qm-observe:${signal.callId}`, { ifAvailable: true }, (lock) =>
-    lock
-      ? answerObserve(signal, conversations, sessions).then(() => new Promise((r) => setTimeout(r, OBSERVE_WINDOW_MS)))
-      : undefined,
+    lock ? answerObserve(signal, conversations, sessions).then(() => sleep(OBSERVE_WINDOW_MS)) : undefined,
   );
 }
 
@@ -462,9 +468,7 @@ export function fitSnapshot(
     if (value === undefined) continue;
     truncated.push(field);
     if (typeof value === "string" && field !== "screenshot") {
-      out[field] = value.slice(0, Math.max(0, value.length - over));
-      while (byteLength({ ...out, truncated }) > budget && (out[field] as string).length)
-        out[field] = (out[field] as string).slice(0, Math.floor((out[field] as string).length * 0.9));
+      out[field] = value.slice(0, Math.max(0, value.length - over)).toWellFormed();
     } else delete out[field];
   }
   return truncated.length ? { ...out, truncated } : out;

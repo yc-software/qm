@@ -43,8 +43,8 @@ export function turnTools(kit: ToolKit) {
       reason: Type.Optional(Type.String({ description: "Short phrase for the audit log." })),
     }),
     async execute(callId, params) {
+      await recordCall(callId, { tool: "finish_silently", ...(params.reason ? { reason: params.reason } : {}) });
       if (!ref.replyOptional && !surfaceTools) {
-        await recordCall(callId, { tool: "finish_silently", ...(params.reason ? { reason: params.reason } : {}) });
         return recordResult(
           callId,
           { tool: "finish_silently", noop: "reply_required" },
@@ -56,7 +56,6 @@ export function turnTools(kit: ToolKit) {
       }
       ref.silentRequested = true;
       try {
-        await recordCall(callId, { tool: "finish_silently", ...(params.reason ? { reason: params.reason } : {}) });
         return await recordResult(
           callId,
           { tool: "finish_silently", silent: true },
@@ -74,12 +73,12 @@ export function turnTools(kit: ToolKit) {
     label: "context",
     description:
       "Shrink model context to recent entries, the saved summary if it fits, and goal state (stored history is untouched). The unfinished request then resumes; do not repeat completed actions. Call it alone after other tools finish.",
-    parameters: Type.Object({ action: Type.Literal("compact"), mode: Type.Literal("recent") }),
-    async execute(callId, params) {
-      await recordCall(callId, { tool: "context", ...params });
+    parameters: Type.Object({}),
+    async execute(callId) {
+      await recordCall(callId, { tool: "context" });
       const result = await recordCoreAuthoredResult(
         callId,
-        { tool: "context", ...params, ok: true },
+        { tool: "context", ok: true },
         {
           ...text("Recent-context recovery requested. Continue from recorded results after the context is reduced."),
           terminate: true,
@@ -94,7 +93,7 @@ export function turnTools(kit: ToolKit) {
     name: "runtime",
     label: "runtime",
     description:
-      "Inspect or change your model, effort and fast mode. get: active runtime and choices, with the account each model bills. set: change it (omitted settings kept). A change stops this runtime and resumes the task on the new one, so call it alone after other tools finish. lifetime task (default) covers this request or cron fire; scope also sets the scope default. Changes need a live user, except task changes in a cron fire, and are refused while a goal is open. Check here before claiming you cannot switch.",
+      "Inspect or change your model, effort and fast mode. get: active runtime and choices, with the account each model bills. set: change it (omitted settings kept). A change stops this runtime and resumes the task on the new one, so call it alone after other tools finish. lifetime task (default) covers this request or cron fire; scope also sets the scope default. Changes need the authority of the person this turn acts for, and are refused while a goal is open. Check here before claiming you cannot switch.",
     parameters: Type.Object({
       action: Type.Union([Type.Literal("get"), Type.Literal("set")]),
       model: Type.Optional(Type.String({ description: "Model ID or exact display name from get." })),
@@ -105,7 +104,9 @@ export function turnTools(kit: ToolKit) {
         }),
       ),
       fastMode: Type.Optional(Type.Boolean()),
-      lifetime: Type.Optional(Type.Union([Type.Literal("task"), Type.Literal("scope")])),
+      lifetime: opts?.ephemeral
+        ? Type.Optional(Type.Literal("task"))
+        : Type.Optional(Type.Union([Type.Literal("task"), Type.Literal("scope")])),
     }),
     async execute(callId, params) {
       const request = params as RuntimeRequest;
@@ -120,10 +121,15 @@ export function turnTools(kit: ToolKit) {
           true,
         );
       }
+      const runtimeReq =
+        opts?.ephemeral && request.action === "set" ? { ...request, lifetime: "task" as const } : request;
       const result =
         opts?.readOnly && request.action !== "get"
           ? { ok: false as const, error: "read_only" }
-          : ((await ref.current?.runtime?.(request, ref.abortSignal)) ?? { ok: false, error: "runtime_unavailable" });
+          : ((await ref.current?.runtime?.(runtimeReq, ref.abortSignal)) ?? {
+              ok: false,
+              error: "runtime_unavailable",
+            });
       const handoff = result.ok ? result.handoff : undefined;
       const ret = await recordCoreAuthoredResult(
         callId,
@@ -176,5 +182,29 @@ export function turnTools(kit: ToolKit) {
     },
   });
 
-  return { attach, finishSilently, context, runtime, withdrawApproval };
+  const editSideChatSource = defineTool({
+    name: "edit_source_message",
+    label: "edit_source_message",
+    description:
+      "Edit the reply this side chat was opened on, in the parent conversation, by replacing one exact passage. Everyone in the parent sees the edited reply in place, with earlier versions kept. Only when the person asks for the change.",
+    parameters: Type.Object({
+      old_text: Type.String({ description: "Exact text from the reply; must appear exactly once." }),
+      new_text: Type.String({ description: "Replacement text; empty removes old_text." }),
+    }),
+    async execute(callId, params) {
+      await recordCall(callId, { tool: "edit_source_message", old_text: params.old_text, new_text: params.new_text });
+      const edit = ref.current?.editSideChatSource;
+      const result = edit
+        ? await edit(params.old_text, params.new_text)
+        : { ok: false, message: "Only a side chat can edit the message it was opened on." };
+      return recordResult(
+        callId,
+        { tool: "edit_source_message", ok: result.ok },
+        text(result.ok ? `[edited] ${result.message}` : `[not edited] ${result.message}`),
+        !result.ok,
+      );
+    },
+  });
+
+  return { attach, finishSilently, context, runtime, withdrawApproval, editSideChatSource };
 }

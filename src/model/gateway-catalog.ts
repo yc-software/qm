@@ -10,6 +10,7 @@ const TTL_MS = 5 * 60_000;
 const RETRY_MS = 30_000;
 const STALE_MS = 15 * 60_000;
 const UNRELIABLE_OUTPUT_LIMIT_FALLBACK = 65_536;
+const REASONING_LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 function transientFailure(error: unknown): boolean {
   const status = (error as { status?: unknown } | null)?.status;
@@ -32,10 +33,15 @@ function tokens(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
 
-function price(value: unknown): number | undefined {
+function perMillionTokens(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 && Number.isFinite(value * 1_000_000)
     ? value * 1_000_000
     : undefined;
+}
+
+function advertisedThinkingLevels(value: unknown): GatewayModel["thinkingLevelMap"] {
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  return Object.fromEntries(REASONING_LEVELS.map((level) => [level, value.includes(level) ? level : null]));
 }
 
 function parseModel(value: unknown, allowed: Set<string>, baseUrl: string): GatewayModel | EmbeddingModel | undefined {
@@ -53,8 +59,8 @@ function parseModel(value: unknown, allowed: Set<string>, baseUrl: string): Gate
   if (info.mode !== "chat" || info.supports_function_calling !== true) return undefined;
   const contextWindow = tokens(info.max_input_tokens);
   const reportedMaxTokens = tokens(info.max_output_tokens);
-  const input = price(info.input_cost_per_token);
-  const output = price(info.output_cost_per_token);
+  const input = perMillionTokens(info.input_cost_per_token);
+  const output = perMillionTokens(info.output_cost_per_token);
   if (!contextWindow || !reportedMaxTokens || input === undefined || output === undefined) return undefined;
   const maxTokens =
     reportedMaxTokens < contextWindow
@@ -62,6 +68,7 @@ function parseModel(value: unknown, allowed: Set<string>, baseUrl: string): Gate
       : Math.min(UNRELIABLE_OUTPUT_LIMIT_FALLBACK, Math.floor(contextWindow / 2));
   if (maxTokens < 1) return undefined;
   const providers = Array.isArray(info.providers) ? info.providers : [];
+  const [upstreamProvider, ...otherProviders] = new Set(providers);
   const anthropic = providers.length > 0 && providers.every((provider) => provider === "anthropic");
   const openai = providers.length > 0 && providers.every((provider) => provider === "openai" || provider === "azure");
   const pdf =
@@ -70,6 +77,10 @@ function parseModel(value: unknown, allowed: Set<string>, baseUrl: string): Gate
   let api: GatewayModel["api"] = "openai-completions";
   if (anthropic) api = "anthropic-messages";
   else if (openai) api = "openai-responses";
+  const reasoning = info.supports_reasoning === true;
+  const adaptive = anthropic && info.supports_adaptive_thinking === true;
+  const thinkingLevelMap =
+    reasoning && (!anthropic || adaptive) ? advertisedThinkingLevels(info.supported_reasoning_efforts) : undefined;
   let documentInput: GatewayModel["documentInput"];
   if (openai) documentInput = "files";
   else if (pdf) documentInput = "pdf";
@@ -79,24 +90,26 @@ function parseModel(value: unknown, allowed: Set<string>, baseUrl: string): Gate
     id: GATEWAY_MODEL_PREFIX + info.model_group,
     name: info.model_group,
     provider: GATEWAY_PROVIDER,
+    ...(typeof upstreamProvider === "string" && !otherProviders.length ? { upstreamProvider } : {}),
     api,
     baseUrl: anthropic ? gatewayRoot(baseUrl) : baseUrl,
-    reasoning: (anthropic || openai) && info.supports_reasoning === true,
+    reasoning,
+    ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
     input: info.supports_vision === true ? ["text", "image"] : ["text"],
     contextWindow,
     maxTokens,
     cost: {
       input,
       output,
-      cacheRead: price(info.cache_read_input_token_cost) ?? input,
-      cacheWrite: price(info.cache_creation_input_token_cost) ?? input,
+      cacheRead: perMillionTokens(info.cache_read_input_token_cost) ?? input,
+      cacheWrite: perMillionTokens(info.cache_creation_input_token_cost) ?? input,
     },
     compat: {
       supportsDeveloperRole: false,
       supportsStore: false,
       supportsStrictMode: false,
       supportsStrictTools: false,
-      forceAdaptiveThinking: anthropic && info.supports_adaptive_thinking === true,
+      forceAdaptiveThinking: adaptive,
       supportsLongCacheRetention: false,
       supportsReasoningEffort:
         Array.isArray(info.supported_openai_params) && info.supported_openai_params.includes("reasoning_effort"),

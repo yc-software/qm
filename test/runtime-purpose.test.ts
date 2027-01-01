@@ -5,13 +5,15 @@ import { resolveRuntimeChoice } from "../src/agent/runtime-choice.ts";
 import { createRuntimeService } from "../src/agent/runtime-control.ts";
 import { recoveredRuntime } from "../src/agent/runtime-recovery.ts";
 import { turnModelOptions } from "../src/agent/runtime-choice.ts";
+import { runtimeConfigBody, validateRuntimeChoice } from "../src/api/runtime-config.ts";
 import type { RuntimeChoice } from "../src/agent/agent.ts";
 import { randomUUID } from "node:crypto";
 import { storedItem } from "../src/sessions/items.ts";
 import { testConfigStore, testMap } from "./support/test-database.ts";
+import { personalScope } from "../src/types.ts";
 
 const ORG = "org:default-org";
-const SCOPE = "personal:alice";
+const SCOPE = personalScope("alice");
 const fallback: RuntimeChoice = { modelId: "claude-opus-5" };
 const category: RuntimeChoice = { modelId: "gpt-6-astra", effortLevel: "low", fastMode: true };
 
@@ -30,13 +32,13 @@ test("unset categories preserve legacy conversation, child, and cron behavior", 
     await resolveRuntimeChoice(config, ORG, SCOPE, fallback, undefined, undefined, "cron"),
     await resolveRuntimeChoice(config, ORG, SCOPE, fallback, { effortLevel: "xhigh", fastMode: false }),
   );
-  assert.deepEqual(turnModelOptions({ triggered: true }), { thinkingLevel: "xhigh", fastMode: false });
+  assert.deepEqual(turnModelOptions({ automated: true }), { thinkingLevel: "xhigh", fastMode: false });
 });
 
 test("cron and loop entry points defer legacy injections until runtime resolution", () => {
   for (const surface of ["cron", "loop"]) {
-    assert.deepEqual(turnModelOptions({ triggered: true, surface }), {});
-    assert.deepEqual(turnModelOptions({ triggered: true, surface, thinkingLevel: "low", fastMode: false }), {
+    assert.deepEqual(turnModelOptions({ automated: true, surface }), {});
+    assert.deepEqual(turnModelOptions({ automated: true, surface, thinkingLevel: "low", fastMode: false }), {
       thinkingLevel: "low",
       fastMode: false,
     });
@@ -126,6 +128,19 @@ test("configured purpose fails closed for unapproved or incompatible merged choi
       await resolveRuntimeChoice(config, ORG, SCOPE, fallback, { modelId: "claude-sonnet-5" }, undefined, "cron"),
     /fast mode is not supported/,
   );
+  await config.setPurposeRuntime("cron", { modelId: "claude-opus-4-8", fastMode: true });
+  const saved = await resolveRuntimeChoice(config, ORG, SCOPE, fallback, undefined, undefined, "cron");
+  assert.deepEqual(saved, { modelId: "claude-opus-4-8", fastMode: false });
+  await config.setPurposeRuntime("cron", { modelId: "claude-haiku-4-5", effortLevel: "xhigh" });
+  for (const requested of [undefined, { effortLevel: "max" }])
+    assert.deepEqual(await resolveRuntimeChoice(config, ORG, SCOPE, fallback, requested, undefined, "cron"), {
+      modelId: "claude-haiku-4-5",
+      effortLevel: "high",
+    });
+  assert.equal(validateRuntimeChoice({ modelId: "claude-haiku-4-5", effortLevel: "max" }), "effort_not_supported");
+  await config.setRuntimeSelection(SCOPE, { modelId: "claude-haiku-4-5", effortLevel: "max" });
+  const body = await runtimeConfigBody({ deps: { config, baseModelDefault: "claude-opus-5" } }, SCOPE);
+  assert.equal(body.effective.effortLevel, "high");
   await assert.rejects(
     async () =>
       await resolveRuntimeChoice(config, ORG, SCOPE, fallback, { modelId: "no-such-model" }, undefined, "cron"),
@@ -142,21 +157,21 @@ test("runtime get uses job execution defaults, and handoffs survive retries", as
       authorizesCapabilityScope: async () => true,
     },
   );
-  const claims = { actorId: "alice", scopeId: SCOPE, exp: Date.now() + 60_000, triggered: true } as const;
+  const claims = { actorId: "alice", scopeId: SCOPE, personAuthority: true, exp: Date.now() + 60_000 } as const;
   const explicit = { fastMode: false };
-  const get = await service(claims, fallback, { action: "get" }, undefined, false, undefined, true, "cron", explicit);
+  const get = await service(
+    claims,
+    fallback,
+    { action: "get" },
+    { cronFire: true, purpose: "cron", defaults: explicit },
+  );
   assert.ok(get.ok);
   assert.deepEqual(get.effective, { ...category, ...explicit });
   const handoff = await service(
     claims,
     { ...category, ...explicit },
     { action: "set", model: "gpt-6-sol" },
-    undefined,
-    false,
-    undefined,
-    true,
-    "cron",
-    explicit,
+    { cronFire: true, purpose: "cron", defaults: explicit },
   );
   assert.ok(handoff.ok && handoff.handoff);
   const run = randomUUID();
@@ -189,15 +204,7 @@ test("explicit choices outside the conversation picker stay restricted for confi
     { config, baseModelDefault: fallback.modelId },
     { authorizesCapabilityScope: async () => true },
   );
-  const claims = { actorId: "alice", scopeId: SCOPE, exp: Date.now() + 60_000, triggered: true } as const;
-  const denied = await service(
-    claims,
-    category,
-    { action: "set", model: "gpt-6-sol" },
-    undefined,
-    false,
-    undefined,
-    true,
-  );
+  const claims = { actorId: "alice", scopeId: SCOPE, exp: Date.now() + 60_000 } as const;
+  const denied = await service(claims, category, { action: "set", model: "gpt-6-sol" }, { cronFire: true });
   assert.equal(denied.ok, false);
 });

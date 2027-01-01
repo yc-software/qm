@@ -69,7 +69,7 @@ export async function loadContextModel(scopeId: string, onChange: () => void): P
   if (seq !== loadSeq) return;
   contextModelState.loading = false;
   if (!config) {
-    contextModelState.notice = "Couldn't load this project's model.";
+    contextModelState.notice = "Couldn't load the model.";
     contextModelState.noticeKind = "error";
   }
   redraw();
@@ -162,7 +162,7 @@ function contextPicker(scopeId: string) {
   );
   return createModelPicker<void>({
     host: () => document.querySelector<HTMLElement>(".context-model"),
-    redraw,
+    redraw: () => redraw(),
     scopeKey: () => scopeId,
     state: pickerState,
     presets: {

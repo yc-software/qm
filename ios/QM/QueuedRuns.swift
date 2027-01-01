@@ -37,6 +37,7 @@ private struct QueueMutationResponse: Decodable {
   let withdrawn: Bool?
   let accepted: Bool?
   let replayed: Bool?
+  let reason: String?
 }
 
 @MainActor
@@ -199,7 +200,10 @@ final class QueuedInputsModel {
         switch action {
         case .edit: confirmed = response.edited == true
         case .withdraw: confirmed = response.withdrawn == true
-        case .steer: confirmed = response.accepted == true || response.replayed == true
+        case .steer:
+          confirmed =
+            response.accepted == true || response.replayed == true
+            || response.reason == "queued_started"
         }
         guard confirmed else {
           throw QMError.message(
@@ -230,6 +234,7 @@ final class QueuedInputsModel {
 @MainActor
 struct QueuedRunsView: View {
   let model: QueuedInputsModel
+  let allowsSteering: Bool
 
   private var waiting: [QueuedInput] {
     model.inputs.filter { input in !model.steering.contains { $0.runId == input.runId } }
@@ -245,8 +250,7 @@ struct QueuedRunsView: View {
             rows
           }
         }
-        .background(QMTheme.surface, in: RoundedRectangle(cornerRadius: 16))
-        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(QMTheme.border, lineWidth: 1) }
+        .composerStripChrome()
         .padding(.bottom, 10)
       }
       if model.retrying {
@@ -309,18 +313,20 @@ struct QueuedRunsView: View {
     if model.mutatingRunID == input.runId {
       NativeWave().accessibilityLabel("Updating queue").padding(.trailing, 8)
     } else {
-      Button {
-        model.steer(input)
-      } label: {
-        Label("Steer", systemImage: "arrow.turn.down.right")
-          .font(.footnote.weight(.semibold))
-          .foregroundStyle(QMTheme.paper)
-          .padding(.horizontal, 12).frame(minHeight: 32)
-          .background(QMTheme.ink.opacity(model.activeRunID == nil ? 0.25 : 1), in: Capsule())
-          .frame(minHeight: 44)
+      if allowsSteering {
+        Button {
+          model.steer(input)
+        } label: {
+          Label("Steer", systemImage: "arrow.turn.down.right")
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(QMTheme.paper)
+            .padding(.horizontal, 12).frame(minHeight: 32)
+            .background(QMTheme.ink.opacity(model.activeRunID == nil ? 0.25 : 1), in: Capsule())
+            .frame(minHeight: 44)
+        }
+        .disabled(model.activeRunID == nil || model.mutating || model.retrying)
+        .accessibilityHint("Send this queued message to the running task now")
       }
-      .disabled(model.activeRunID == nil || model.mutating || model.retrying)
-      .accessibilityHint("Send this queued message to the running task now")
       Menu {
         Button("Edit", systemImage: "pencil") { model.edit = QueuedInputEdit(input) }
         Button("Remove", systemImage: "trash", role: .destructive) { model.withdraw(input) }

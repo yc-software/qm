@@ -1,12 +1,19 @@
 import Foundation
+import Observation
+import XCTest
 import os
+
+@testable import QM
+
+private func sse(_ value: String, name: String = "run") -> String {
+  #"data: {"type":"CUSTOM","name":""# + name + #"","value":"# + value + "}\n\n"
+}
 
 struct ChatStubLog: Sendable {
   var received: [String: Int] = [:]
   var loaded: [String: Int] = [:]
   var stopped: [String: Int] = [:]
   var parkedTicks: [String: Int] = [:]
-  var bodies: [String: [String]] = [:]
 }
 
 final class ChatReconciliationProtocol: URLProtocol, @unchecked Sendable {
@@ -121,17 +128,13 @@ final class ChatReconciliationProtocol: URLProtocol, @unchecked Sendable {
   }
 
   private static let doneEvent =
-    "data: {\"type\":\"CUSTOM\",\"name\":\"run\",\"value\":{\"partial\":\"Answer\",\"status\":\"done\",\"result\":{\"status\":\"ok\",\"reply\":\"Answer\"}}}\n\n"
+    sse(#"{"partial":"Answer","status":"done","result":{"status":"ok","reply":"Answer"}}"#)
   private static let refusedEvent =
-    "data: {\"type\":\"CUSTOM\",\"name\":\"run\",\"value\":{\"status\":\"done\",\"result\":{\"status\":\"refused\",\"reason\":\"Ask an admin for access.\"}}}\n\n"
+    sse(#"{"status":"done","result":{"status":"refused","reason":"Ask an admin for access."}}"#)
   private static let stoppedEvent =
-    "data: {\"type\":\"CUSTOM\",\"name\":\"run\",\"value\":{\"status\":\"done\",\"result\":{\"status\":\"ok\",\"reply\":\"(stopped)\",\"stopped\":true}}}\n\n"
+    sse(#"{"status":"done","result":{"status":"ok","reply":"(stopped)","stopped":true}}"#)
   private static let questionEntry =
     #"{"seq":1,"createdAt":1,"kind":"UserMessage","turnId":"run","text":"Question","body":{"speakerId":"alice"}}"#
-
-  private static let swarmRoot = #"{"id":"root","depth":0,"state":"ready"}"#
-  private static let swarmWorkers =
-    #"{"id":"worker-one","parentId":"root","depth":1,"state":"ready"},{"id":"worker-two","parentId":"root","depth":1,"state":"ready","control":"paused"},{"id":"worker-three","parentId":"worker-two","depth":2,"state":"reserved"}"#
 
   private static func session(host: String) -> String {
     let fork =
@@ -155,49 +158,9 @@ final class ChatReconciliationProtocol: URLProtocol, @unchecked Sendable {
     return reply
   }
 
-  private static func parityReply(host: String, path: String, method: String) -> Reply? {
-    if path.hasPrefix("/api/keychain/approvals/") {
-      return Reply(
-        body: host.hasPrefix("credential-pending")
-          ? #"{"ask":{"status":"pending"}}"# : #"{"ask":{"status":"approved"}}"#)
-    }
-    switch path {
-    case "/api/approvals/approval": return Reply(body: #"{"status":"ok","reply":"Done"}"#)
-    case "/api/sessions/chat/goal/cancel":
-      if host.hasPrefix("goal-busy") {
-        return Reply(status: 409, body: #"{"error":"busy","message":"Still finishing a reply."}"#)
-      }
-      if host.hasPrefix("goal-gone") {
-        return Reply(status: 409, body: #"{"error":"no_open_goal"}"#)
-      }
-      return Reply(body: #"{"cancelled":true}"#)
-    case "/api/sessions/chat/swarm":
-      if method == "POST" {
-        if host.hasPrefix("swarm-refused") {
-          return Reply(status: 400, body: #"{"error":"stopped workers cannot be resumed"}"#)
-        }
-        return Reply(
-          body: #"{"member":{"id":"worker-one","depth":1,"state":"ready","control":"paused"}}"#,
-          held: host.hasPrefix("swarm-held"))
-      }
-      if host.hasPrefix("swarm-missing") {
-        return Reply(status: 400, body: #"{"error":"swarm not found"}"#)
-      }
-      let peers = host.hasPrefix("swarm-empty") ? swarmRoot : swarmRoot + "," + swarmWorkers
-      return Reply(body: #"{"id":"root","self":"# + swarmRoot + #","peers":["# + peers + "]}")
-    case "/api/sessions/chat/detach": return Reply(body: #"{"detached":true}"#)
-    case "/api/sessions/row": return Reply(body: #"{"session":"# + session(host: host) + "}")
-    case "/api/suggested-activities/dismiss":
-      return Reply(
-        body: host.hasPrefix("dismiss-refused") ? #"{"dismissed":false}"# : #"{"dismissed":true}"#)
-    default: return nil
-    }
-  }
-
   private static func reply(
-    host: String, path: String, count: Int, url: URL, method: String, body: String?
+    host: String, path: String, count: Int, url: URL, body: String?
   ) -> Reply {
-    if let reply = parityReply(host: host, path: path, method: method) { return reply }
     if path == "/api/runs/run", host.hasPrefix("lifecycle-terminal-activity") {
       let activity =
         host.hasPrefix("lifecycle-terminal-activity-empty")
@@ -213,14 +176,7 @@ final class ChatReconciliationProtocol: URLProtocol, @unchecked Sendable {
       switch path {
       case "/api/runs/active": activeRunReply(host: host, count: count)
       case "/api/turn": turnReply(host: host, body: body)
-      case "/api/runs/run/signal":
-        if host.hasPrefix("stop-ended") {
-          Reply(status: 409, body: #"{"accepted":false,"reason":"terminal"}"#)
-        } else if host.hasPrefix("stop-ignored") {
-          Reply(status: 409, body: #"{"accepted":false,"reason":"signals_unavailable"}"#)
-        } else {
-          Reply(body: #"{"accepted":true}"#)
-        }
+      case "/api/runs/run/signal": Reply(body: #"{"accepted":true}"#)
       case "/api/runs/run/events": eventsReply(host: host, count: count)
       case "/api/runs/run":
         if host.hasPrefix("lifecycle-terminal-lookup-race")
@@ -247,7 +203,7 @@ final class ChatReconciliationProtocol: URLProtocol, @unchecked Sendable {
     if host.hasPrefix("reconnect-stall") {
       if path.hasSuffix("/events") {
         reply.body =
-          "data: {\"type\":\"CUSTOM\",\"name\":\"run\",\"value\":{\"partial\":\"Old\",\"status\":\"running\"}}\n\n"
+          sse(#"{"partial":"Old","status":"running"}"#)
       } else if path == "/api/runs/run" {
         reply.status = 200
         reply.body = #"{"status":"running","partial":"Newer recovered text"}"#
@@ -316,24 +272,32 @@ final class ChatReconciliationProtocol: URLProtocol, @unchecked Sendable {
     if host.hasPrefix("reconnect-stall"), count > 1 { reply.held = true }
     if host.hasPrefix("posted-finish") || host.hasPrefix("posted-lag") {
       reply.body =
-        "data: {\"type\":\"CUSTOM\",\"name\":\"run\",\"value\":{\"partial\":\"Answer\",\"status\":\"done\",\"activity\":[{\"seq\":4,\"createdAt\":4,\"kind\":\"ToolCall\",\"callId\":\"after\",\"tool\":\"execute\",\"body\":{}},{\"seq\":5,\"createdAt\":5,\"kind\":\"ToolResult\",\"callId\":\"after\",\"body\":{\"ok\":true}}],\"result\":{\"status\":\"ok\",\"reply\":\"Answer\"}}}\n\n"
+        sse(
+          #"{"partial":"Answer","status":"done","activity":[{"seq":4,"createdAt":4,"kind":"ToolCall","callId":"after","tool":"execute","body":{}},{"seq":5,"createdAt":5,"kind":"ToolResult","callId":"after","body":{"ok":true}}],"result":{"status":"ok","reply":"Answer"}}"#
+        )
     }
     if host.hasPrefix("posted-active") {
       reply.body =
-        "data: {\"type\":\"CUSTOM\",\"name\":\"run\",\"value\":{\"partial\":\"Answer\",\"status\":\"running\"}}\n\n"
+        sse(#"{"partial":"Answer","status":"running"}"#)
     }
     if host.hasPrefix("steered-live") {
       reply.held = count == 1
       reply.body =
-        "data: {\"type\":\"CUSTOM\",\"name\":\"run\",\"value\":{\"status\":\"running\",\"activity\":[{\"seq\":2,\"createdAt\":2,\"kind\":\"SteeringMessage\",\"turnId\":\"run\",\"externalId\":\"queued-steer:web:test:chat:queued\",\"text\":\"Change course\",\"body\":{}}]}}\n\n"
+        sse(
+          #"{"status":"running","activity":[{"seq":2,"createdAt":2,"kind":"SteeringMessage","turnId":"run","externalId":"queued-steer:web:test:chat:queued","text":"Change course","body":{}}]}"#
+        )
     }
     if host.hasPrefix("activity-lag") {
       reply.body =
-        "data: {\"type\":\"CUSTOM\",\"name\":\"run\",\"value\":{\"partial\":\"Answer\",\"status\":\"done\",\"activity\":[{\"seq\":2,\"createdAt\":2,\"kind\":\"Reasoning\",\"text\":\"Working through it.\",\"body\":{}}],\"result\":{\"status\":\"ok\",\"reply\":\"Answer\"}}}\n\n"
+        sse(
+          #"{"partial":"Answer","status":"done","activity":[{"seq":2,"createdAt":2,"kind":"Reasoning","text":"Working through it.","body":{}}],"result":{"status":"ok","reply":"Answer"}}"#
+        )
     }
     if host.hasPrefix("phase-finish-held") {
       reply.body =
-        "data: {\"type\":\"CUSTOM\",\"name\":\"run\",\"value\":{\"status\":\"done\",\"activity\":[{\"seq\":2,\"createdAt\":2,\"kind\":\"AgentMessage\",\"variant\":\"narration\",\"text\":\"First update\",\"body\":{}},{\"seq\":3,\"createdAt\":3,\"kind\":\"Reasoning\",\"text\":\"Finishing\",\"body\":{}},{\"seq\":3,\"createdAt\":4,\"marker\":\"text_start\",\"streamOffset\":14}],\"result\":{\"status\":\"ok\",\"reply\":\"Answer\"}}}\n\n"
+        sse(
+          #"{"status":"done","activity":[{"seq":2,"createdAt":2,"kind":"AgentMessage","variant":"narration","text":"First update","body":{}},{"seq":3,"createdAt":3,"kind":"Reasoning","text":"Finishing","body":{}},{"seq":3,"createdAt":4,"marker":"text_start","streamOffset":14}],"result":{"status":"ok","reply":"Answer"}}"#
+        )
     }
     return reply
   }
@@ -436,12 +400,14 @@ final class ChatReconciliationProtocol: URLProtocol, @unchecked Sendable {
     if host.hasPrefix("lifecycle-reasoning-deltas"), path == "/api/runs/run/events" {
       client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
       load(
-        "data: {\"type\":\"CUSTOM\",\"name\":\"run\",\"value\":{\"status\":\"running\",\"attempt\":1,\"reasoning\":[{\"step\":\"step\",\"index\":0,\"text\":\"First thought\"}]}}\n\n",
+        sse(
+          #"{"status":"running","attempt":1,"reasoning":[{"step":"step","index":0,"text":"First thought"}]}"#
+        ),
         key: key, finish: false)
       Self.hold("\(key)#\(count)") { [self] in
         let delta = String(repeating: " More reasoning arrives.", count: 30)
         load(
-          "data: {\"type\":\"CUSTOM\",\"name\":\"reasoning\",\"value\":{\"step\":\"step\",\"index\":0,\"offset\":13,\"delta\":\"\(delta)\"}}\n\n",
+          sse(#"{"step":"step","index":0,"offset":13,"delta":"\#(delta)"}"#, name: "reasoning"),
           key: key, finish: false)
       }
       return true
@@ -453,14 +419,17 @@ final class ChatReconciliationProtocol: URLProtocol, @unchecked Sendable {
         ? #"{"status":"running","attempt":1,"partial":"Already visible"}"#
         : #"{"status":"running","attempt":1,"reasoning":[{"step":"resumed","index":0,"text":"Continuing after resume"}]}"#
       load(
-        "data: {\"type\":\"CUSTOM\",\"name\":\"run\",\"value\":\(snapshot)}\n\n", key: key,
+        sse(snapshot), key: key,
         finish: false)
       return true
     }
     if host.hasPrefix("reply-complete"), path == "/api/runs/run/events" {
       client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
       load(
-        "data: {\"type\":\"CUSTOM\",\"name\":\"run\",\"value\":{\"partial\":\"Continuing\",\"status\":\"running\",\"replyComplete\":true,\"result\":null}}\n\ndata: {\"type\":\"CUSTOM\",\"name\":\"reasoning\",\"value\":{\"step\":\"next\",\"index\":0,\"offset\":0,\"delta\":\"Checking another issue\"}}\n\n",
+        sse(#"{"partial":"Continuing","status":"running","replyComplete":true,"result":null}"#)
+          + sse(
+            #"{"step":"next","index":0,"offset":0,"delta":"Checking another issue"}"#,
+            name: "reasoning"),
         key: key, finish: false)
       Self.hold("\(key)#\(count)") { [self] in
         load(Self.doneEvent, key: key, finish: true)
@@ -477,7 +446,7 @@ final class ChatReconciliationProtocol: URLProtocol, @unchecked Sendable {
         ? #","activity":[{"seq":2,"createdAt":2,"kind":"ToolCall","callId":"check","tool":"execute","body":{}}]"#
         : ""
       load(
-        "data: {\"type\":\"CUSTOM\",\"name\":\"run\",\"value\":{\"partial\":\"\(partial)\",\"status\":\"running\",\"attempt\":1,\"result\":null\(activity)}}\n\n",
+        sse(#"{"partial":"\#(partial)","status":"running","attempt":1,"result":null\#(activity)}"#),
         key: key, finish: false)
       if host.hasPrefix("lifecycle-background") || host.hasPrefix("lifecycle-terminal-lookup-race"),
         count == 1
@@ -491,19 +460,19 @@ final class ChatReconciliationProtocol: URLProtocol, @unchecked Sendable {
     if host.hasPrefix("active-failure"), path == "/api/runs/run/events" {
       client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
       load(
-        "data: {\"type\":\"CUSTOM\",\"name\":\"run\",\"value\":{\"partial\":\"Still writing\",\"status\":\"running\"}}\n\n",
+        sse(#"{"partial":"Still writing","status":"running"}"#),
         key: key, finish: false)
       return true
     }
     guard host.hasPrefix("stream-burst"), path.hasSuffix("/events") else { return false }
     client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
     let burst = (0..<200).map {
-      "data: {\"type\":\"CUSTOM\",\"name\":\"delta\",\"value\":{\"offset\":\($0),\"delta\":\"x\"}}\n\n"
+      sse(#"{"offset":\#($0),"delta":"x"}"#, name: "delta")
     }.joined()
     load(burst, key: key, finish: false)
     Self.hold("\(key)#\(count)") { [self] in
       load(
-        "data: {\"type\":\"CUSTOM\",\"name\":\"run\",\"value\":{\"status\":\"done\",\"result\":{\"status\":\"ok\",\"reply\":\"Complete\"}}}\n\n",
+        sse(#"{"status":"done","result":{"status":"ok","reply":"Complete"}}"#),
         key: key, finish: true)
     }
     return true
@@ -520,12 +489,10 @@ final class ChatReconciliationProtocol: URLProtocol, @unchecked Sendable {
     let body = sent.isEmpty ? nil : String(decoding: sent, as: UTF8.self)
     let count = Self.record { registry in
       registry.log.received[key, default: 0] += 1
-      if let body { registry.log.bodies[key, default: []].append(body) }
       return registry.log.received[key]!
     }
     let reply = Self.reply(
-      host: host, path: path, count: count, url: url, method: request.httpMethod ?? "GET",
-      body: body)
+      host: host, path: path, count: count, url: url, body: body)
     let response = HTTPURLResponse(
       url: url, statusCode: reply.status, httpVersion: nil,
       headerFields: ["Content-Type": reply.contentType])!
@@ -547,5 +514,159 @@ final class ChatReconciliationProtocol: URLProtocol, @unchecked Sendable {
     isStopped.withLock { $0 = true }
     let key = request.url!.host! + request.url!.path(percentEncoded: true)
     Self.record { $0.log.stopped[key, default: 0] += 1 }
+  }
+}
+
+struct Arrival {
+  let arrive: @Sendable () -> Void
+  private let stream: AsyncStream<Bool>
+  private let finish: @Sendable () -> Void
+
+  init() {
+    let (stream, continuation) = AsyncStream<Bool>.makeStream()
+    let timer = Task {
+      try await Task.sleep(for: .seconds(5))
+      continuation.yield(false)
+    }
+    continuation.onTermination = { _ in timer.cancel() }
+    self.stream = stream
+    arrive = { continuation.yield(true) }
+    finish = { continuation.finish() }
+  }
+
+  func wait() async -> Bool {
+    defer { finish() }
+    for await arrived in stream { return arrived }
+    return false
+  }
+}
+
+@MainActor
+final class ModelWatch {
+  private var condition: (@MainActor () -> Bool)?
+  private let then: @Sendable () -> Void
+
+  init(_ condition: @escaping @MainActor () -> Bool, then: @escaping @Sendable () -> Void) {
+    self.condition = condition
+    self.then = then
+    check()
+  }
+
+  func stop() { condition = nil }
+
+  private func check() {
+    guard let condition else { return }
+    let met = withObservationTracking {
+      condition()
+    } onChange: {
+      Task { @MainActor in self.check() }
+    }
+    if met {
+      stop()
+      then()
+    }
+  }
+}
+
+@MainActor @Observable
+final class PublishProbe {
+  var chat: ChatModel?
+  var armed = false
+  var wroteAfterTick = false
+
+  func heldTickReturned() {
+    guard let chat else { return }
+    withObservationTracking {
+      _ = chat.partial
+    } onChange: {
+      MainActor.assumeIsolated {
+        if self.armed { self.wroteAfterTick = true }
+      }
+    }
+    armed = true
+    Task { @MainActor in armed = false }
+  }
+}
+
+@MainActor
+class ChatStubTestCase: XCTestCase {
+  func chat(
+    _ prefix: String, probe: PublishProbe? = nil, goal: Conversation.Goal? = nil
+  ) throws -> ChatModel {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [ChatReconciliationProtocol.self]
+    let client = APIClient(
+      baseURL: URL(string: "https://\(prefix)-\(UUID().uuidString).example.test")!,
+      configuration: configuration)
+    try client.saveSession("test")
+    let conversation = Conversation(
+      id: "chat", scopeId: "personal:test", threadRef: "web:test:chat", surface: "web",
+      canContinue: true, goal: goal)
+    let chat: ChatModel
+    if let probe {
+      let clock = client.baseURL.host!
+      chat = ChatModel(
+        conversation: conversation, client: client, user: "test", knownSession: true,
+        publishTick: {
+          if try await ChatReconciliationProtocol.publishTick(clock) { probe.heldTickReturned() }
+        })
+      probe.chat = chat
+    } else {
+      chat = ChatModel(conversation: conversation, client: client, user: "test", knownSession: true)
+    }
+    addTeardownBlock { @MainActor in
+      chat.pause()
+      chat.client.signOut()
+    }
+    return chat
+  }
+
+  func queuedInputs(for chat: ChatModel) -> QueuedInputsModel {
+    QueuedInputsModel(
+      client: chat.client, threadRef: chat.conversation.threadRef,
+      scopeID: chat.conversation.scopeId
+    ) { await chat.reconcileActivity($0) }
+  }
+
+  func decodeItems(_ json: String) throws -> [Item] {
+    try JSONDecoder().decode([Item].self, from: Data(json.utf8))
+  }
+
+  func key(_ chat: ChatModel, _ path: String) -> String {
+    chat.client.baseURL.host! + path
+  }
+
+  func release(_ chat: ChatModel, _ path: String, _ count: Int) {
+    ChatReconciliationProtocol.release("\(key(chat, path))#\(count)")
+  }
+
+  func stub(
+    _ condition: @escaping @Sendable (ChatStubLog) -> Bool, file: StaticString = #filePath,
+    line: UInt = #line
+  ) async {
+    let arrival = Arrival()
+    let id = ChatReconciliationProtocol.wait(until: condition, then: arrival.arrive)
+    let arrived = await arrival.wait()
+    ChatReconciliationProtocol.stopWaiting(id)
+    XCTAssertTrue(arrived, "The stub never reached the expected state", file: file, line: line)
+  }
+
+  func until(
+    _ condition: @escaping @MainActor () -> Bool, file: StaticString = #filePath,
+    line: UInt = #line
+  ) async {
+    let arrival = Arrival()
+    let watch = ModelWatch(condition, then: arrival.arrive)
+    let arrived = await arrival.wait()
+    watch.stop()
+    XCTAssertTrue(arrived, "The chat never reached the expected state", file: file, line: line)
+  }
+
+  func watch(_ check: @escaping @MainActor () -> Void) -> ModelWatch {
+    ModelWatch(
+      {
+        check()
+        return false
+      }, then: {})
   }
 }

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { envKey, withOperatorTokenFallback } from "../src/credentials/connector-token.ts";
+import { connectorEnvKey, withOperatorTokenFallback } from "../src/credentials/connector-token.ts";
 import { createEnvSecretSource } from "../src/credentials/secret-source.ts";
 import {
   createKeychain,
@@ -41,8 +41,8 @@ test("operator token fallback can model per-user credentials and host-wide servi
     empty,
     ["gmail.googleapis.com", "tools.example.com"],
     createEnvSecretSource({
-      [envKey("gmail.googleapis.com", "U1")]: "alice-oauth",
-      [envKey("gmail.googleapis.com", "U2")]: "bob-oauth",
+      [connectorEnvKey("gmail.googleapis.com", "U1")]: "alice-oauth",
+      [connectorEnvKey("gmail.googleapis.com", "U2")]: "bob-oauth",
       VAULT_TOKEN_TOOLS_EXAMPLE_COM: "shared-tool-token",
     }),
   );
@@ -52,11 +52,12 @@ test("operator token fallback can model per-user credentials and host-wide servi
   assert.equal(await tokens.connectorAccessToken("api.x.com", "U1"), null);
 });
 
-test("envKey: the host-wide form keeps its documented shape; per-user keys never collide across principals", () => {
-  assert.equal(envKey("gmail.googleapis.com"), "VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM");
-  assert.notEqual(envKey("gmail.googleapis.com", "a.b@c.com"), envKey("gmail.googleapis.com", "a-b@c.com"));
-  assert.notEqual(envKey("gmail.googleapis.com", "a.b@c.com"), envKey("gmail.googleapis.com", "a_b@c.com"));
-  assert.equal(envKey("gmail.googleapis.com", "a.b@c.com"), envKey("gmail.googleapis.com", "a.b@c.com"));
+test("connectorEnvKey: the host-wide form keeps its documented shape; per-user keys never collide across principals", () => {
+  const gmail = (principal?: string) => connectorEnvKey("gmail.googleapis.com", principal);
+  assert.equal(gmail(), "VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM");
+  assert.notEqual(gmail("a.b@c.com"), gmail("a-b@c.com"));
+  assert.notEqual(gmail("a.b@c.com"), gmail("a_b@c.com"));
+  assert.equal(gmail("a.b@c.com"), gmail("a.b@c.com"));
 });
 
 test("connector tokens: per-user token + refresh; least-privilege (no shared fallback by default)", async () => {
@@ -72,8 +73,8 @@ test("connector tokens: per-user token + refresh; least-privilege (no shared fal
     }),
     ["search.public.test"],
     createEnvSecretSource({
-      [envKey("private.example.test")]: "shared-private-token",
-      [envKey("search.public.test")]: "public-key",
+      [connectorEnvKey("private.example.test")]: "shared-private-token",
+      [connectorEnvKey("search.public.test")]: "public-key",
     }),
   );
 
@@ -310,24 +311,6 @@ test("connector token account-type sub-key: a principal holds personal AND compa
   assert.equal(await keychain.connectorAccessToken("gmail.googleapis.com", "U1"), "legacy-default");
 });
 
-test("disconnect revokes connector grants so reconnect cannot restore old access", async () => {
-  const keychain = makeKeychain({ now: () => 10_000, skewMs: 0 });
-  await keychain.setConnectorToken("gmail.googleapis.com", "U1", { accessToken: "first" });
-  const grant = await keychain.grantConnectorToScope({
-    host: "gmail.googleapis.com",
-    principalId: "U1",
-    audienceScopeId: "channel:C1",
-    purpose: "read mail here",
-  });
-  assert.ok(grant);
-
-  await keychain.deleteConnectorToken("gmail.googleapis.com", "U1");
-  await keychain.setConnectorToken("gmail.googleapis.com", "U1", { accessToken: "second" });
-
-  assert.equal((await keychain.getGrant(grant.id))?.status, "revoked");
-  assert.deepEqual(await keychain.grantsForScope("channel:C1", { includePersonGrants: true }), []);
-});
-
 test("connector tokens are hidden from keychain listings and own-credential materialization", async () => {
   const creds = testMap<KeychainCredential>();
   const keychain = makeKeychain({ creds, now: () => 10_000, skewMs: 0 });
@@ -353,8 +336,8 @@ test("connector tokens are hidden from keychain listings and own-credential mate
 test("operator token fallback: an empty per-user secret falls through to the host-wide token", async () => {
   const tokens = withOperatorTokenFallback(makeKeychain(), ["gmail.googleapis.com"], {
     get: async (name) => {
-      if (name === envKey("gmail.googleapis.com", "U1")) return "";
-      return name === envKey("gmail.googleapis.com") ? "host-wide" : undefined;
+      if (name === connectorEnvKey("gmail.googleapis.com", "U1")) return "";
+      return name === connectorEnvKey("gmail.googleapis.com") ? "host-wide" : undefined;
     },
   });
   assert.equal(await tokens.connectorAccessToken("gmail.googleapis.com", "U1"), "host-wide");

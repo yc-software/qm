@@ -4,6 +4,22 @@ import type { AdminPage } from "./sections.ts";
 import { pageHeader, card, table, stacked, subline, matches } from "./shared.ts";
 import { userHref } from "./user-detail.ts";
 
+const mono = (primary: unknown, secondary: unknown) => ({ node: stacked(primary, secondary), cls: "mono" });
+const muted = (text: string) => ({ node: subline(text) });
+const expiry = (ts: number) =>
+  !ts ? "No expiry" : (ts <= Date.now() ? "Expired " : "Expires ") + formatMessageTime(ts);
+const grantStatus = (g: any) =>
+  g.expiresAt && g.expiresAt <= Date.now() && g.status === "active" ? "expired" : g.status || "unknown";
+
+const section = (
+  filter: string,
+  [title, note, none]: string[],
+  headers: string[],
+  items: any[],
+  text: (item: any) => unknown[],
+  cells: (item: any) => unknown[],
+) => card(title, note, table(headers, items.filter((item) => matches(filter, ...text(item))).map(cells), none));
+
 export function keychain(page: AdminPage, d: any) {
   const tabs = [
     { label: "Users", href: page.href("users") },
@@ -28,12 +44,6 @@ export function keychain(page: AdminPage, d: any) {
     const c = credentials.find((c: any) => c.id === id);
     return c ? c.service + (c.accountLabel ? " - " + c.accountLabel : "") : id;
   };
-  const mono = (primary: unknown, secondary: unknown) => ({ node: stacked(primary, secondary), cls: "mono" });
-  const muted = (text: string) => ({ node: subline(text) });
-  const expiry = (ts: number) =>
-    !ts ? "No expiry" : (ts <= Date.now() ? "Expired " : "Expires ") + formatMessageTime(ts);
-  const rows = (items: any[], text: (item: any) => unknown[], cells: (item: any) => unknown[]) =>
-    items.filter((item) => matches(filter, ...text(item))).map(cells);
   function draw() {
     render(
       html`${pageHeader({
@@ -46,120 +56,108 @@ export function keychain(page: AdminPage, d: any) {
           },
         })}
         <div class="list-root">
-          ${card(
-            "People",
-            "Everyone on the Users roster, plus anyone named in admin grants, keychain records, grants, or asks.",
-            table(
-              ["Person", "Keychain", "Active grants", "Pending asks"],
-              rows(
-                people,
-                (p) => [p.principalId, p.displayName || ""],
-                (p) => [
-                  {
-                    node: html`<a href=${userHref(page, p)}
-                      >${stacked(p.displayName || p.principalId, p.displayName ? p.principalId : "")}</a
-                    >`,
-                    cls: "mono",
-                  },
-                  ...[p.credentialCount, p.activeGrantCount, p.pendingAskCount].map((n) => ({
-                    text: String(n || 0),
-                    cls: "num",
-                  })),
-                ],
-              ),
+          ${section(
+            filter,
+            [
+              "People",
+              "Everyone on the Users roster, plus anyone named in admin grants, keychain records, grants, or asks.",
               "No people match.",
-            ),
-          )}${card(
-            "Credentials",
-            "Metadata only. Secret material and encrypted values are never returned to admin.",
-            table(
-              ["Owner", "Credential", "Delivery", "Account", "Expiry"],
-              rows(
-                credentials,
-                (c) => [
-                  c.ownerId,
-                  personName(c.ownerId),
-                  c.service,
-                  c.kind,
-                  c.envKey,
-                  c.accountLabel,
-                  c.host,
-                  ...(c.targets || []),
-                ],
-                (c) => [
-                  mono(personName(c.ownerId), c.ownerId),
-                  mono(c.service, c.id),
-                  muted([c.kind || "unknown", c.envKey, ...(c.targets || []).slice(0, 2)].filter(Boolean).join(" · ")),
-                  c.accountLabel || c.host || "-",
-                  { text: expiry(c.expiresAt), cls: "num" },
-                ],
-              ),
+            ],
+            ["Person", "Keychain", "Active grants", "Pending asks"],
+            people,
+            (p) => [p.principalId, p.displayName || ""],
+            (p) => [
+              {
+                node: html`<a href=${userHref(page, p)}
+                  >${stacked(p.displayName || p.principalId, p.displayName ? p.principalId : "")}</a
+                >`,
+                cls: "mono",
+              },
+              ...[p.credentialCount, p.activeGrantCount, p.pendingAskCount].map((n) => ({
+                text: String(n || 0),
+                cls: "num",
+              })),
+            ],
+          )}${section(
+            filter,
+            [
+              "Credentials",
+              "Metadata only. Secret material and encrypted values are never returned to admin.",
               "No keychain credentials match.",
-            ),
-          )}${card(
-            "Grants",
-            "Purpose-bound keychain grants from an owner to an audience scope.",
-            table(
-              ["Owner", "Credential", "Audience", "Mode", "Status", "Purpose"],
-              rows(
-                grants,
-                (g) => [
-                  g.ownerId,
-                  personName(g.ownerId),
-                  g.audienceScopeId,
-                  g.mode,
-                  g.status,
-                  g.purpose,
-                  credName(g.credentialId),
-                ],
-                (g) => [
-                  mono(personName(g.ownerId), g.ownerId),
-                  mono(credName(g.credentialId), g.credentialId),
-                  { text: g.audienceScopeId, cls: "mono" },
-                  muted(g.mode || "unknown"),
-                  muted(
-                    g.expiresAt && g.expiresAt <= Date.now() && g.status === "active"
-                      ? "expired"
-                      : g.status || "unknown",
-                  ),
-                  {
-                    node: stacked(
-                      g.purpose || "-",
-                      (g.usedBy && "used by " + g.usedBy) || (g.askId && "ask " + g.askId) || "",
-                    ),
-                  },
-                ],
-              ),
+            ],
+            ["Owner", "Credential", "Delivery", "Account", "Expiry"],
+            credentials,
+            (c) => [
+              c.ownerId,
+              personName(c.ownerId),
+              c.service,
+              c.kind,
+              c.envKey,
+              c.accountLabel,
+              c.host,
+              ...(c.targets || []),
+            ],
+            (c) => [
+              mono(personName(c.ownerId), c.ownerId),
+              mono(c.service, c.id),
+              muted([c.kind || "unknown", c.envKey, ...(c.targets || []).slice(0, 2)].filter(Boolean).join(" · ")),
+              c.accountLabel || c.host || "-",
+              { text: expiry(c.expiresAt), cls: "num" },
+            ],
+          )}${section(
+            filter,
+            [
+              "Grants",
+              "Purpose-bound keychain grants from an owner to an audience scope.",
               "No keychain grants match.",
-            ),
-          )}${card(
-            "Asks",
-            "Outstanding and resolved cross-conversation consent requests.",
-            table(
-              ["Owner", "Requester", "Credential", "Scope", "Status", "Purpose"],
-              rows(
-                asks,
-                (a) => [
-                  a.ownerId,
-                  personName(a.ownerId),
-                  a.requesterId,
-                  personName(a.requesterId),
-                  a.requesterScopeId,
-                  a.status,
-                  a.purpose,
-                  credName(a.credentialId),
-                ],
-                (a) => [
-                  mono(personName(a.ownerId), a.ownerId),
-                  mono(personName(a.requesterId), a.requesterId),
-                  mono(credName(a.credentialId), a.credentialId),
-                  { text: a.requesterScopeId, cls: "mono" },
-                  muted(a.status || "unknown"),
-                  { node: stacked(a.purpose || "-", a.expiresAt ? expiry(a.expiresAt) : "") },
-                ],
-              ),
-              "No keychain asks match.",
-            ),
+            ],
+            ["Owner", "Credential", "Audience", "Mode", "Status", "Purpose"],
+            grants,
+            (g) => [
+              g.ownerId,
+              personName(g.ownerId),
+              g.audienceScopeId,
+              g.mode,
+              g.status,
+              g.purpose,
+              credName(g.credentialId),
+            ],
+            (g) => [
+              mono(personName(g.ownerId), g.ownerId),
+              mono(credName(g.credentialId), g.credentialId),
+              { text: g.audienceScopeId, cls: "mono" },
+              muted(g.mode || "unknown"),
+              muted(grantStatus(g)),
+              {
+                node: stacked(
+                  g.purpose || "-",
+                  (g.usedBy && "used by " + g.usedBy) || (g.askId && "ask " + g.askId) || "",
+                ),
+              },
+            ],
+          )}${section(
+            filter,
+            ["Asks", "Outstanding and resolved cross-conversation consent requests.", "No keychain asks match."],
+            ["Owner", "Requester", "Credential", "Scope", "Status", "Purpose"],
+            asks,
+            (a) => [
+              a.ownerId,
+              personName(a.ownerId),
+              a.requesterId,
+              personName(a.requesterId),
+              a.requesterScopeId,
+              a.status,
+              a.purpose,
+              credName(a.credentialId),
+            ],
+            (a) => [
+              mono(personName(a.ownerId), a.ownerId),
+              mono(personName(a.requesterId), a.requesterId),
+              mono(credName(a.credentialId), a.credentialId),
+              { text: a.requesterScopeId, cls: "mono" },
+              muted(a.status || "unknown"),
+              { node: stacked(a.purpose || "-", a.expiresAt ? expiry(a.expiresAt) : "") },
+            ],
           )}
         </div>`,
       page.host,

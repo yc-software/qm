@@ -1,0 +1,4 @@
+{
+  "labels": { "local": "On this Mac · Whisper", "openai": "OpenAI · GPT Transcribe" },
+  "unavailable": "OpenAI transcription is unavailable. Choose another transcription model."
+}

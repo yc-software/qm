@@ -1,3 +1,4 @@
+import { channelPair, seedChannels, seedMembers, testChannel, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
@@ -6,6 +7,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "./support/build-app.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { createControlService } from "../src/api/control-service.ts";
 import { cronIsActive } from "../src/cron/cron-store.ts";
 import { scopeId, type TurnRequest } from "../src/types.ts";
@@ -17,9 +19,12 @@ const asU1 = { actorId: "U1" };
 const THREAD = "web:U1:watching";
 
 function claims(extra: Partial<CapabilityClaims> = {}): CapabilityClaims {
+  const s = extra.scopeId ?? scopeId("personal", "U1");
   return {
     actorId: "U1",
-    scopeId: scopeId("personal", "U1"),
+    scopeId: s,
+    audienceScopeId: s,
+    internalAudience: true,
     destination: { type: "slack", target: "D1", audienceScopeId: scopeId("personal", "U1") },
     exp: Date.now() + CAPABILITY_TTL_MS,
     threadRef: THREAD,
@@ -36,7 +41,11 @@ async function setup() {
   const control = createControlService(built.app, built.scheduler);
   const session = await built.app.turn(dm("watch CI for me", THREAD));
   await built.app.turn(dm("unrelated", "web:U1:other"));
-  return { built, control, sessionId: session.sessionId! };
+  return {
+    built,
+    control: { ...control, createCron: control.createCron.bind(control, testTenant) },
+    sessionId: session.sessionId!,
+  };
 }
 
 const watch = { schedule: { everyMs: 600_000 }, action: "check CI", title: "CI watch" };
@@ -72,17 +81,19 @@ test("a cron created from a live session is tied to it and shows as that session
   assert.ok(!(await built.app.listSessions(asU1)).find((s) => s.threadRef === THREAD)?.crons, "paused crons drop off");
 });
 
-test("session:false and triggered turns leave a cron untied, and patch ties or unties it", async () => {
+test("session:false and fire turns leave a cron untied, and patch ties or unties it", async () => {
   const { built, control } = await setup();
   const untied = await control.createCron({ ...watch, session: false }, claims());
   assert.ok(untied.ok && untied.cron.sessionRef === undefined);
+  await seedMembers(built.app, [testMember("U1", "Una")]);
+  await seedChannels(built.app, [testChannel("C9", "eng")], [channelPair("C9", "U1")]);
   const elsewhere = await control.patchCron(
     untied.cron.id,
     { session: true },
     claims({ scopeId: scopeId("channel", "C9") }),
   );
   assert.equal(elsewhere.ok ? "" : elsewhere.code, "bad_request", "a cron only ties to sessions in its own scope");
-  const fromFire = await control.createCron({ ...watch, title: "Fire child" }, claims({ triggered: true }));
+  const fromFire = await control.createCron({ ...watch, title: "Fire child" }, claims({ origin: "cron" }));
   assert.ok(fromFire.ok && fromFire.cron.sessionRef === undefined);
 
   const noop = await control.patchCron(untied.cron.id, { session: false }, claims());

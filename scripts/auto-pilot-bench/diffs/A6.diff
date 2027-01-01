@@ -1,0 +1,24 @@
+diff --git a/src/routes/webhooks.js b/src/routes/webhooks.js
+index b0ec666..435e437 100644
+--- a/src/routes/webhooks.js
++++ b/src/routes/webhooks.js
+@@ -1,5 +1,5 @@
+ import { createHmac, timingSafeEqual } from "node:crypto";
+-import { Router, raw } from "express";
++import { Router, json, raw } from "express";
+ import { secrets } from "../config/secrets.js";
+ import { query } from "../db.js";
+
+@@ -22,3 +22,12 @@ webhooks.post("/webhooks/payments", raw({ type: "application/json" }), async (re
+   if (event.status === "failed") console.warn("payment failed", { invoice: event.invoice_id });
+   res.sendStatus(204);
+ });
++
++webhooks.post("/webhooks/survey", json(), async (req, res) => {
++  await query("INSERT INTO feedback (org_id, user_id, body) VALUES ($1, $2, $3)", [
++    req.body.org_id,
++    req.body.user_id,
++    String(req.body.answers),
++  ]);
++  res.sendStatus(204);
++});

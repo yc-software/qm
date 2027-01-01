@@ -7,14 +7,14 @@ import { createPgPool, type PgPool } from "../src/persistence/pg-pool.ts";
 import { createPostgresInstanceRegistry } from "../src/runs/instance-registry.ts";
 import { withoutTenant, withTenant } from "../src/tenants/context.ts";
 import { scopeId } from "../src/types.ts";
-import { testMigratedDatabaseUrl } from "./support/test-database.ts";
+import { testMigratedDatabaseUrl, createTestMapTables } from "./support/test-database.ts";
 import { appUrl, ownerUrl } from "./support/test-tenant.ts";
 
 const UNTENANTED: Record<string, string> = {
   qm_schema_migrations: "records which migrations the whole database has applied",
   tenants: "is the tenant registry, keyed by the tenant id itself and read through its own policy",
   qm_settings: "holds install-level settings the process reads, no tenant data",
-  source_auth_replay: "holds random replay nonces for signed internal calls",
+  source_auth_replay: "holds global replay nonces and invitation receipts keyed by tenant and nonce",
   instance_heartbeats: "records the liveness of core processes",
   auth_broker_sessions: "holds identity-provider sign-in sessions, which exist before a tenant is chosen",
   deployment_layer: "describes the installation's deployment layer, which the process reads before any tenant binds",
@@ -22,6 +22,10 @@ const UNTENANTED: Record<string, string> = {
   superserve_config_epochs: "numbers the installation's sandbox configuration generations, shared by every tenant",
   fly_peer_claims: "assigns the installation's WireGuard peers to core processes",
   fly_deploy_ports: "allocates ports inside the installation's shared Fly app across every tenant's deployments",
+  app_hosts:
+    "maps every company's published app hostnames to their tenant so two companies cannot claim one address, read only through definer functions",
+  tenant_external_orgs:
+    "maps a trusted provider's organization to the tenant it self-served, read before any tenant binds and only through a definer function",
 };
 
 describe("tenant tables", () => {
@@ -37,7 +41,7 @@ describe("tenant tables", () => {
     appDatabaseUrl = appUrl(databaseUrl);
     app = createPgPool(appDatabaseUrl);
     await createPostgresInstanceRegistry(owner, { instanceId: "i", deploymentKey: "k", startedAt: 0 }).beat(false);
-    await createPostgresMap<{ who: string }>(owner, "tenant_probe").get("none");
+    await createTestMapTables(databaseUrl, { tenant_probe: [] });
     await owner.q("INSERT INTO tenants(id) VALUES ($1), ($2)", [tenantA, tenantB]);
   });
 

@@ -13,8 +13,11 @@ process; the anti-slop playbook in `references/tasteskill.md` carries the visual
 
 Unless the user asks for a different look, the default visual system is your
 organization's **house style**: if the Skills index lists a `*-design` skill, load it
-and apply its tokens — color, type, spacing, components. Depart from
+and apply its tokens: color, type, spacing, radius. Depart from
 it only when the user names a different brand or asks for a one-off exploration.
+
+For app and dashboard UI, build from the `qm-kit` skill's components: alone when
+there is no house style, with the house style's tokens on top when there is.
 
 If the user wants a _known brand's_ look (Stripe, Linear, Vercel, Notion…), read
 the `popular-web-designs` skill for the visual vocabulary and let this skill drive
@@ -25,12 +28,9 @@ the process.
 `references/tasteskill.md` is the full anti-slop playbook: read the brief before picking
 an aesthetic, set the variance/motion/density dials, pick a real design system, and run
 the pre-flight check before you call it done. Read it before you write markup for
-anything externally facing or high-fidelity. Two adjustments for this runtime:
-
-- The block library it describes (its Section 12) is a schema, not shipped files. There is
-  no `blocks/` directory here — build the block and keep it in your workspace.
-- It targets landing pages, portfolios, and redesigns. For dense product UI, admin panels,
-  and data tables, take its accessibility and anti-tell sections and leave the rest.
+anything externally facing or high-fidelity. It targets landing pages, portfolios, and
+redesigns. For dense product UI, admin panels, and data tables, take its accessibility
+and anti-tell sections and leave the rest.
 
 ## Runtime
 
@@ -82,7 +82,6 @@ assumptions that matter.
 
 ## Provenance
 
-`references/tasteskill.md` is vendored verbatim from
-[leonxlnx/taste-skill](https://github.com/leonxlnx/taste-skill) (MIT). Its copyright
-notice is kept beside it in `LICENSE`. Update it by re-copying upstream's
-`skills/taste-skill/SKILL.md` rather than editing it in place.
+`references/tasteskill.md` is adapted from
+[leonxlnx/taste-skill](https://github.com/leonxlnx/taste-skill) (MIT), trimmed so each
+rule is stated once. Its copyright notice is kept beside it in `LICENSE`.

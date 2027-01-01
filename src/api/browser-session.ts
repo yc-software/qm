@@ -1,6 +1,8 @@
 import type { IncomingMessage } from "node:http";
 import { deriveKey, impersonationFor, openSession, readCookie } from "../../plugins/portal/src/session.ts";
 import { originOf, sameOriginRequest } from "../../plugins/chassis/src/http.ts";
+import { openPersonalToken } from "../auth/personal-token.ts";
+import { personalTokenOf } from "../../plugins/chassis/src/personal-token.ts";
 import type { PortalIdentity } from "../auth/portal-identity.ts";
 import { isStrongSigningSecret, MIN_SIGNING_SECRET_LENGTH } from "../auth/source-auth.ts";
 import { orgId } from "../config.ts";
@@ -15,32 +17,45 @@ import { activePrincipal } from "./routes/shared.ts";
 import type { Tenant } from "../tenants/context.ts";
 
 export const API_ALIASES: ReadonlyMap<string, string> = new Map([
+  ["GET /api/personal-tokens", "/v1/personal-tokens"],
+  ["POST /api/personal-tokens", "/v1/personal-tokens"],
+  ["DELETE /api/personal-tokens/:id", "/v1/personal-tokens/:id"],
   ["GET /api/sessions", "/v1/sessions"],
   ["GET /api/sessions/row", "/v1/sessions/row"],
+  ["GET /api/sessions/tails", "/v1/sessions/tails"],
   ["GET /api/sessions/:id/children", "/v1/sessions/:id/children"],
   ["GET /api/sessions/:id/side-chats", "/v1/sessions/:id/side-chats"],
   ["GET /api/sessions/:id/approvals", "/v1/sessions/:id/approvals"],
   ["GET /api/sessions/:id/background", "/v1/sessions/:id/background"],
   ["GET /api/sessions/:id/background/:pid/output", "/v1/sessions/:id/background/:pid/output"],
   ["GET /api/sessions/:id/items/:seq", "/v1/sessions/:id/items/:seq"],
+  ["GET /api/sessions/:id/participants", "/v1/sessions/:id/participants"],
+  ["POST /api/sessions/:id/participants", "/v1/sessions/:id/participants"],
+  ["DELETE /api/sessions/:id/participants/:memberId", "/v1/sessions/:id/participants/:memberId"],
   ["GET /api/sessions/:id", "/v1/sessions/:id"],
   ["GET /api/search", "/v1/sessions/search"],
   ["GET /api/resources/search", "/v1/resources/search"],
   ["GET /api/contexts", "/v1/contexts"],
   ["GET /api/scope-resources", "/v1/scope-resources"],
+  ["GET /api/scope-pins", "/v1/scope-pins"],
+  ["PUT /api/scope-pins/:id", "/v1/scope-pins/:id"],
+  ["DELETE /api/scope-pins/:id", "/v1/scope-pins/:id"],
   ["GET /api/personas", "/v1/personas"],
   ["GET /api/personas/:id", "/v1/personas/:id"],
   ["GET /api/personas/:id/versions", "/v1/personas/:id/versions"],
+  ["GET /api/personas/:id/slack", "/v1/personas/:id/slack"],
   ["GET /api/skills", "/v1/skills"],
   ["GET /api/skills/:id", "/v1/skills/:id"],
   ["GET /api/memory", "/v1/memory"],
   ["GET /api/spend", "/v1/spend"],
   ["GET /api/files", "/v1/files"],
+  ["GET /api/files/:id", "/v1/files/:id"],
   ["GET /api/webhooks", "/v1/webhooks"],
   ["GET /api/webhooks/:id/events", "/v1/webhooks/:id/events"],
   ["GET /api/user-model-auth/status", "/v1/user-model-auth/status"],
   ["GET /api/connectors", "/v1/connectors/oauth/status"],
   ["GET /api/directory/channels", "/v1/directory/channels"],
+  ["GET /api/directory/teams", "/v1/directory/teams"],
   ["GET /api/ui-state", "/v1/ui-state"],
   ["GET /api/custom-emoji", "/v1/custom-emoji"],
   ["GET /api/crons/:id/runs", "/v1/crons/:id/runs"],
@@ -58,13 +73,8 @@ export const API_ALIASES: ReadonlyMap<string, string> = new Map([
   ["POST /api/composio/slack/reply", "/v1/composio/slack/reply"],
   ["POST /api/composio/slack/complete", "/v1/composio/slack/complete"],
   ["POST /api/composio/disconnect", "/v1/composio/disconnect"],
-  ["POST /api/projects", "/v1/projects"],
-  ["PATCH /api/projects/:id", "/v1/projects/:id"],
-  ["POST /api/projects/:id/members", "/v1/projects/:id/members"],
-  ["DELETE /api/projects/:id/members/:memberId", "/v1/projects/:id/members/:memberId"],
-  ["PUT /api/projects/:id/slack-channel", "/v1/projects/:id/slack-channel"],
-  ["DELETE /api/projects/:id/slack-channel", "/v1/projects/:id/slack-channel"],
   ["POST /api/personas", "/v1/personas"],
+  ["POST /api/personas/suggest", "/v1/personas/suggest"],
   ["PATCH /api/personas/:id", "/v1/personas/:id"],
   ["DELETE /api/personas/:id", "/v1/personas/:id"],
   ["PUT /api/personas/:id/access", "/v1/personas/:id/access"],
@@ -76,6 +86,7 @@ export const API_ALIASES: ReadonlyMap<string, string> = new Map([
   ["POST /api/sessions/:id/title", "/v1/sessions/:id/title"],
   ["POST /api/sessions/:id/next-prompt", "/v1/sessions/:id/next-prompt"],
   ["POST /api/sessions/:id/detach", "/v1/sessions/:id/detach"],
+  ["POST /api/sessions/:id/clear", "/v1/sessions/:id/clear"],
   ["POST /api/sessions/:id/goal/cancel", "/v1/sessions/:id/goal/cancel"],
   ["POST /api/sessions/:id/goal/resume", "/v1/sessions/:id/goal/resume"],
   ["POST /api/sessions/:id/expand", "/v1/sessions/:id/expand"],
@@ -103,21 +114,47 @@ export const API_ALIASES: ReadonlyMap<string, string> = new Map([
   ["PUT /api/channel-header-pin", "/v1/channel-header-pin"],
   ["POST /api/personas/:id/credentials", "/v1/personas/:id/credentials"],
   ["DELETE /api/personas/:id/credentials/:grantId", "/v1/personas/:id/credentials/:grantId"],
+  ["POST /api/personas/:id/slack/create", "/v1/personas/:id/slack/create"],
+  ["PUT /api/personas/:id/slack", "/v1/personas/:id/slack"],
+  ["DELETE /api/personas/:id/slack", "/v1/personas/:id/slack"],
   ["GET /api/files/by-name/content", "/v1/files/by-name/content"],
   ["GET /api/files/:id/content", "/v1/files/:id/content"],
   ["GET /api/files/:id/content/:name", "/v1/files/:id/content"],
   ["GET /api/playgrounds/:id", "/v1/playgrounds/:id"],
   ["POST /api/turn", "/v1/web/turn"],
+  ["DELETE /api/ephemeral", "/v1/web/ephemeral"],
   ["POST /api/approvals/:requestId", "/v1/web/approvals/:requestId"],
+  ["GET /api/approval-grants", "/v1/web/approval-grants"],
+  ["DELETE /api/approval-grants/:id", "/v1/web/approval-grants/:id"],
   ["POST /api/runs/:id/signal", "/v1/web/runs/:id/signal"],
+  ["POST /api/desktop/calls/:callId/claim", "/v1/web/desktop/calls/:callId/claim"],
+  ["POST /api/desktop/calls/:callId/result", "/v1/web/desktop/calls/:callId/result"],
+  ["GET /api/desktop/download", "/v1/web/desktop/download"],
   ["GET /api/deliveries/events", "/v1/web/events"],
   ["GET /me", "/v1/web/me"],
+  ["PUT /api/push/device", "/v1/web/push/device"],
+  ["DELETE /api/push/device", "/v1/web/push/device"],
+  ["POST /api/push/active", "/v1/web/push/active"],
   ["POST /api/runs/:id/withdraw", "/v1/runs/:id/withdraw"],
   ["GET /api/composio/callback", "/v1/composio/callback"],
   ["GET /api/dictation", "/v1/web/dictation"],
   ["POST /api/dictation", "/v1/web/dictation"],
+  ["GET /api/full-autonomy", "/v1/web/full-autonomy"],
+  ["PUT /api/full-autonomy", "/v1/web/full-autonomy"],
   ["GET /api/voice", "/v1/web/voice"],
+  ["PUT /api/voice", "/v1/web/voice"],
   ["POST /api/voice/sessions", "/v1/web/voice/sessions"],
+  ["POST /api/voice/control", "/v1/web/voice/control"],
+  ["GET /api/meetings", "/v1/web/meetings"],
+  ["POST /api/meetings", "/v1/web/meetings"],
+  ["GET /api/meeting-calendar", "/v1/web/meeting-calendar"],
+  ["GET /api/meeting-agenda", "/v1/web/meeting-agenda"],
+  ["GET /api/shared-meetings", "/v1/web/shared-meetings"],
+  ["POST /api/meetings/:id/speech", "/v1/web/meetings/:id/speech"],
+  ["POST /api/meetings/:id/stop", "/v1/web/meetings/:id/stop"],
+  ["POST /api/meetings/:id/alive", "/v1/web/meetings/:id/alive"],
+  ["GET /api/meetings/:id", "/v1/web/meetings/:id"],
+  ["PUT /api/meetings/:id/notes", "/v1/web/meetings/:id/notes"],
   ["GET /api/ui-canvas/:sessionId", "/v1/ui/canvases/:sessionId"],
   ["GET /api/ui-canvas/:sessionId/script.js", "/v1/ui/canvases/:sessionId/script.js"],
   ["POST /api/ui-canvas/observe/:callId", "/v1/ui/observe/:callId/result"],
@@ -132,6 +169,8 @@ export const API_ALIASES: ReadonlyMap<string, string> = new Map([
   ["GET /api/contexts/:scope/ambient-policy", "/v1/contexts/:scope/ambient-policy"],
   ["PUT /api/contexts/:scope/ambient-policy", "/v1/contexts/:scope/ambient-policy"],
   ["GET /api/directory/resolve", "/v1/directory/resolve"],
+  ["GET /api/directory/suggested", "/v1/directory/suggested"],
+  ["GET /api/scope-labels", "/v1/scope-labels"],
   ["POST /api/suggested-activities", "/v1/suggested-activities"],
   ["POST /api/suggested-activities/dismiss", "/v1/suggested-activities/dismiss"],
   ["POST /api/connectors/:provider/start", "/v1/connectors/oauth/:provider/start"],
@@ -142,18 +181,29 @@ export const API_ALIASES: ReadonlyMap<string, string> = new Map([
   ["DELETE /api/keychain/credentials/:id", "/v1/keychain/credentials/:id"],
   ["GET /api/apps", "/v1/apps"],
   ["GET /api/apps/:id", "/v1/apps/:id"],
-  ["GET /api/apps/:id/share", "/v1/apps/:id/share"],
-  ["POST /api/apps/:id/share", "/v1/apps/:id/share"],
+  ["GET /api/apps/:id/thumbnail", "/v1/apps/:id/thumbnail"],
+  ["GET /api/shares/:type/:id", "/v1/shares/:type/:id"],
+  ["POST /api/shares/:type/:id", "/v1/shares/:type/:id"],
   ["POST /api/apps/:id/display-name", "/v1/apps/:id/display-name"],
+  ["POST /api/apps/:id/icon", "/v1/apps/:id/icon"],
   ["POST /api/apps/:id/name", "/v1/apps/:id/name"],
   ["POST /api/apps/:id/embed-ancestors", "/v1/apps/:id/embed-ancestors"],
   ["POST /api/apps/:id/archive", "/v1/apps/:id/archive"],
   ["POST /api/apps/:id/restore", "/v1/apps/:id/restore"],
+  ["POST /api/seeded-apps/:seed", "/v1/seeded-apps/:seed"],
+  ["GET /api/app-pins", "/v1/app-pins"],
+  ["PUT /api/app-pins", "/v1/app-pins"],
+  ["PUT /api/app-pins/:id", "/v1/app-pins/:id"],
+  ["DELETE /api/app-pins/:id", "/v1/app-pins/:id"],
+  ["GET /api/todos", "/v1/todos"],
+  ["POST /api/todos/:id", "/v1/todos/:id"],
   ["POST /api/webhooks", "/v1/webhooks"],
+  ["POST /api/webhooks/:id/update", "/v1/webhooks/:id/update"],
   ["POST /api/webhooks/:id/disable", "/v1/webhooks/:id/disable"],
   ["POST /api/webhooks/:id/enable", "/v1/webhooks/:id/enable"],
   ["POST /api/blobs", "/v1/web/blobs"],
   ["POST /api/files/upload", "/v1/files/upload"],
+  ["PUT /api/files/:id/content", "/v1/files/:id/content"],
   ["GET /api/inbox", "/v1/inbox"],
   ["POST /api/inbox/selection", "/v1/inbox/selection"],
   ["POST /api/inbox/sent-chat", "/v1/loops/inbox/sent-chat"],
@@ -194,15 +244,15 @@ const aliasMatchers = [...API_ALIASES].map(([key, target]) => {
   return { method, path: compilePath(path), target: target.split("/") };
 });
 
-export function apiAlias(method: string, pathname: string): string | null {
+export function apiAlias(method: string, pathname: string, signedInOnly = false): string | null {
   for (const alias of aliasMatchers) {
     const params: Record<string, string> = {};
-    if (alias.method !== method || !alias.path.test(method, pathname, params)) continue;
+    if (alias.method !== method || !alias.path.test(pathname, params)) continue;
     const target = alias.target
       .map((seg) => (seg.startsWith(":") ? encodeURIComponent(params[seg.slice(1)]!) : seg))
       .join("/");
     const route = findRoute(apiRoutes, method, target)?.route;
-    return route?.browser || route?.auth === "public" ? target : null;
+    return route?.browser || (route?.auth === "public" && !signedInOnly) ? target : null;
   }
   return null;
 }
@@ -227,10 +277,12 @@ export function sessionCookieTenant(req: IncomingMessage, secret: string, maxAge
 
 export function browserSessionTenant(req: IncomingMessage, deps: BrowserLaneDeps): string | undefined {
   if (misconfiguration(deps)) return undefined;
+  if (personalTokenOf(req.headers.authorization) !== null)
+    return openPersonalToken(req.headers.authorization, deps.portalSession!.secret)?.tenant;
   return sessionCookieTenant(req, deps.portalSession!.secret, deps.portalSession!.maxAgeSeconds);
 }
 
-const RELAY_IDENTITY_HEADERS = ["x-admin-actor", "x-as-principal", "x-consent-clicker", "x-drop-owner"];
+const RELAY_IDENTITY_HEADERS = ["x-admin-actor", "x-as-principal"];
 
 interface BrowserRefusal {
   status: 401 | 403 | 503;
@@ -256,14 +308,15 @@ function misconfiguration(deps: BrowserLaneDeps): string | null {
 async function isAdmin(deps: ServerDeps, tenant: Tenant | undefined, principalId: string): Promise<boolean> {
   if (!deps.admin || !(await activePrincipal(deps, principalId))) return false;
   if (!tenant) throw new Error("No tenant is bound to this request");
-  return (await deps.admin.adminStatusOf(tenant, { id: principalId, type: "internal" })).isAdmin;
+  const status = await deps.admin.adminStatusOf(tenant, { id: principalId, type: "internal" });
+  return status.isAdmin && status.role !== "owner";
 }
 
 export async function browserIdentity(
   req: IncomingMessage,
   method: string,
   deps: ServerDeps,
-  embeddable: boolean,
+  route: Pick<Route, "browser" | "personalToken"> | undefined,
   tenant: Tenant | undefined,
 ): Promise<PortalIdentity | BrowserRefusal> {
   const now = Date.now();
@@ -273,6 +326,26 @@ export async function browserIdentity(
     return { status: 503, error: "unavailable", message: "browser sign-in is not configured on this server" };
   }
   const { secret, maxAgeSeconds, apiOrigins } = deps.portalSession!;
+  for (const header of RELAY_IDENTITY_HEADERS) delete req.headers[header];
+  if (personalTokenOf(req.headers.authorization) !== null) {
+    const opened = openPersonalToken(req.headers.authorization, secret);
+    const owner =
+      opened && tenant?.id === opened.tenant ? await deps.personalTokens?.identity(tenant, opened.id) : undefined;
+    if (!owner) return { status: 401, error: "unauthorized", message: "invalid, expired or revoked personal token" };
+    if (!route?.personalToken)
+      return {
+        status: 403,
+        error: "sign_in_required",
+        message: "A personal token can't do this. Sign in to QM instead.",
+      };
+    if (method !== "GET" && (await deps.admin?.adminStatusOf(tenant!, { id: owner.p, type: "internal" }))?.isAdmin)
+      return {
+        status: 403,
+        error: "read_only_token",
+        message: "An admin's personal token can only read sessions. Sign in to QM to send messages.",
+      };
+    return owner;
+  }
   const cookies = req.headers.cookie;
   const session = openSession(
     readCookie(cookies, "portal_session"),
@@ -288,10 +361,11 @@ export async function browserIdentity(
   if (session.appOnly)
     return { status: 403, error: "app_only_session", message: "this sign-in only permits access to shared apps" };
   const listedOrigin =
-    embeddable && typeof req.headers.origin === "string" && apiOrigins?.has(req.headers.origin) === true;
+    route?.browser === "embed" &&
+    typeof req.headers.origin === "string" &&
+    apiOrigins?.has(req.headers.origin) === true;
   if (method !== "GET" && method !== "HEAD" && !listedOrigin && !sameOriginRequest(req, originOf(deps.portalUrl!)))
     return { status: 403, error: "forbidden", message: "cross-origin request refused" };
-  for (const header of RELAY_IDENTITY_HEADERS) delete req.headers[header];
   await deps.identity?.refresh();
   const sub = canonicalPerson(session.sub);
   const foreign = req.headers.origin !== undefined && !sameOriginRequest(req, originOf(deps.portalUrl!));
@@ -306,6 +380,23 @@ export async function browserIdentity(
     ...(!target && session.name ? { n: session.name } : {}),
     exp: session.exp * 1000,
   };
+}
+
+export async function verifyActivePortalIdentity(
+  actor: PortalIdentity,
+  identity: ServerDeps["identity"],
+  forceRefresh = false,
+): Promise<PortalIdentity | null> {
+  if (identity) {
+    const verified = ({ p, imp, authenticatedAs }: PortalIdentity) =>
+      identity.classify(p).type === "internal" &&
+      (!authenticatedAs ||
+        (identity.classify(authenticatedAs).type === "internal" && samePerson(authenticatedAs, imp ?? p)));
+    await identity.refresh(forceRefresh);
+    if (!verified(actor) && !forceRefresh && actor.authenticatedAs) await identity.refresh(true);
+    if (!verified(actor)) return null;
+  }
+  return { ...actor, p: canonicalPerson(actor.p), ...(actor.imp ? { imp: canonicalPerson(actor.imp) } : {}) };
 }
 
 export function withRouteActor(

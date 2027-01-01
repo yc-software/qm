@@ -1,13 +1,15 @@
 import { sessionTurnOrigin } from "../core/turn-origin.ts";
 import { principalDestination } from "../reach/reach.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
-import { deliveryCandidatesFor } from "../core/orchestrator/turn-helpers.ts";
+import { candidateDestinationsFor } from "../core/orchestrator/turn-helpers.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { OrchestratorInput } from "../core/orchestrator/types.ts";
 import type { Principal, Session, SpawnMeta, StopScope } from "../types.ts";
 import type { Run, RunStore } from "../runs/run-store.ts";
 import type { RunSignalStore } from "../runs/run-signal-store.ts";
 import type { SessionStore } from "./session-store.ts";
+import { armedWatches, finalWakeMonitorId, type MonitorStore } from "../monitors/monitor-store.ts";
+import type { HarnessSessions } from "../harness/harness-sessions.ts";
 import type { SessionMailbox, SessionMessage } from "./session-mailbox.ts";
 import { xmlAttrEscape, xmlEscape } from "../util/message-tag.ts";
 import { swallowAs } from "../util/errors.ts";
@@ -15,18 +17,22 @@ import { claimThenBind } from "../tenants/claim.ts";
 import { type Item, proseText } from "./items.ts";
 import {
   ANCESTOR_STOP,
-  assertAudienceCompatible,
+  delegatedAuthorization,
   doesBotWork,
   isSidebarSession,
   isSubagentThreadRef,
   PARENT_INTERRUPT,
+  renderSubagentMessage,
   requiresDelegation,
   runStopped,
+  SESSION_MESSAGE_DEPTH_CAP,
   sparesDescendants,
   storedContext,
   treeSessions,
 } from "./session-syscalls.ts";
-import { snippet } from "../util/text.ts";
+import { snippet } from "../../plugins/chassis/src/text.ts";
+import type { FeatureFlagStore } from "../feature-flags.ts";
+import { botFirstEnabled, isMainChat } from "./main-chat.ts";
 
 const MAIL_ERROR_CAP = 1_000;
 const COMPLETION_WAKE =
@@ -78,21 +84,22 @@ export interface SubagentMailDeps {
   signals?: Pick<RunSignalStore, "pending">;
   deliveries?: Pick<DeliveryStore, "enqueue">;
   mailbox: SessionMailbox;
-  sessions: Pick<
-    SessionStore,
-    "get" | "getByThread" | "latestItemSeq" | "visibleItems" | "childrenOf" | "setSpawnMeta"
-  >;
+  sessions: Pick<SessionStore, "get" | "getByThread" | "visibleItems" | "descendantsOf" | "getMany" | "setSpawnMeta">;
   runs: Pick<RunStore, "enqueue" | "inFlightForThread" | "getByDedupKey" | "withdraw"> & Partial<Pick<RunStore, "get">>;
+  monitors?: Pick<MonitorStore, "ownedBy">;
+  harness?: Pick<HarnessSessions, "list">;
   maxAttempts: number;
   prepareRequest?: (request: OrchestratorInput) => Promise<OrchestratorInput>;
+  featureFlags?: Pick<FeatureFlagStore, "enabled">;
 }
 
-type ParentMailDeps = Pick<SubagentMailDeps, "mailbox" | "runs" | "maxAttempts" | "prepareRequest">;
+type ParentMailDeps = Pick<SubagentMailDeps, "mailbox" | "runs" | "maxAttempts" | "prepareRequest" | "featureFlags"> & {
+  sessions: Pick<SessionStore, "get" | "getByThread">;
+};
 
 interface ParentSource {
   actor: Principal;
   botActor?: boolean;
-  conversation: Pick<OrchestratorInput["conversation"], "audience">;
   runId?: string;
   delegatingRunId?: string;
   peerDepth?: number;
@@ -106,7 +113,7 @@ interface ParentWake {
 
 type ParentMail = Pick<
   SessionMessage,
-  "id" | "text" | "sourceEntrySeq" | "wake" | "senderRunId" | "delegatingRunId" | "resultOf" | "peerDepth"
+  "id" | "text" | "wake" | "senderRunId" | "delegatingRunId" | "resultOf" | "peerDepth" | "fromPerson"
 >;
 
 const messageWake = (id: string, peer = false): ParentWake => ({
@@ -137,8 +144,9 @@ async function delegatingRun(
 }
 
 export async function pendingWork(
-  deps: Pick<SubagentMailDeps, "sessions" | "runs" | "signals" | "mailbox">,
+  deps: Pick<SubagentMailDeps, "sessions" | "runs" | "signals" | "mailbox" | "monitors" | "harness">,
   session: Session,
+  endedWatchId?: string,
 ): Promise<number> {
   const stopped = async (runId: string | undefined) =>
     !!deps.signals && !!deps.runs.get && !!(await runStopped({ get: deps.runs.get }, deps.signals, runId));
@@ -160,7 +168,29 @@ export async function pendingWork(
       : !(await stopped(resultRunId ?? message.senderRunId ?? message.delegatingRunId));
     if (coming) waiting.add(sender.threadRef);
   }
-  return waiting.size;
+  const watches = deps.monitors
+    ? await armedWatches(deps.monitors, session.scopeId, new Set([session.threadRef]), Date.now())
+    : [];
+  const driving =
+    (await deps.harness?.list(session.scopeId))?.filter((s) => s.threadRef === session.threadRef && !s.stopRequested) ??
+    [];
+  return waiting.size + watches.filter((watch) => watch.id !== endedWatchId).length + driving.length;
+}
+
+async function personRunInMainChat(
+  deps: ParentMailDeps,
+  sender: Session,
+  runId: string | undefined,
+  wake: OrchestratorInput,
+): Promise<Run | undefined> {
+  if (!runId || !deps.runs.get || !(await isMainChat(deps.featureFlags, wake.actor.id, sender, sender.personaId)))
+    return undefined;
+  const authority = await delegatedAuthorization(
+    { ...wake, origin: { kind: "human" }, delegatingRunId: runId },
+    { sessions: deps.sessions, runs: { get: deps.runs.get } },
+  );
+  if (authority?.chatReplyRunId !== runId || authority.readOnly) return undefined;
+  return (await deps.runs.get(runId)) ?? undefined;
 }
 
 async function parentTurn(
@@ -220,6 +250,7 @@ async function parentTurn(
     "privateSessionMessage",
     "sessionMessageDepth",
     "delegatingRunId",
+    "continuesRunId",
     "swarm",
     "approval",
     "proactiveOpener",
@@ -238,9 +269,29 @@ async function parentTurn(
     delete request[key];
   if (!originalParent) request.addressed = false;
   if (peer) request.sessionMessageDepth = source.peerDepth;
+  const reportTo = peer
+    ? parent.spawnMeta?.reportTo === child.id &&
+      (await botFirstEnabled(deps.featureFlags, parent.spawnMeta.actor.id)) &&
+      child.id
+    : originalParent && initiatingRun?.request.reportTo;
+  delete request.reportTo;
+  if (reportTo) request.reportTo = reportTo;
   const prepared = deps.prepareRequest ? await deps.prepareRequest(request) : request;
-  assertAudienceCompatible(source, prepared);
-  return { meta, prepared, ...(originalParent && initiatingRun ? { delegatingRunId: initiatingRun.id } : {}) };
+  const personRun =
+    peer && child.personaId === parent.personaId
+      ? await personRunInMainChat(deps, child, source.runId, prepared)
+      : undefined;
+  if (personRun) {
+    prepared.origin = { kind: "human" };
+    if (personRun.request.typedOn) prepared.typedOn = personRun.request.typedOn;
+  }
+  const delegating = personRun ?? (originalParent ? initiatingRun : undefined);
+  return {
+    meta,
+    prepared,
+    fromPerson: personRun?.request.text,
+    ...(delegating ? { delegatingRunId: delegating.id } : {}),
+  };
 }
 
 async function wakeParent(
@@ -289,7 +340,6 @@ async function mailParent(
     senderId: child.id,
     actor: turn.prepared.actor,
     ...(turn.prepared.botActor ? { botActor: true } : {}),
-    audience: turn.prepared.conversation.audience,
     createdAt: Date.now(),
   });
   if (!wake) return "settled";
@@ -297,11 +347,11 @@ async function mailParent(
 }
 
 export async function wakeOwnParent(
-  deps: ParentMailDeps & { sessions: Pick<SessionStore, "get"> },
+  deps: ParentMailDeps,
   senderId: string,
   parent: Session,
   source: ParentSource,
-  mail: Pick<SessionMessage, "id" | "text" | "sourceEntrySeq">,
+  mail: Pick<SessionMessage, "id" | "text">,
 ): Promise<"woken" | "busy" | "settled" | undefined> {
   const sender = await deps.sessions.get(senderId);
   if (!sender || sender.parentSessionId !== parent.id || !isSubagentThreadRef(sender.threadRef)) return undefined;
@@ -320,7 +370,7 @@ export async function wakePeer(
   sender: Session,
   recipient: Session,
   source: ParentSource & { peerDepth: number },
-  mail: Pick<SessionMessage, "id" | "text" | "sourceEntrySeq">,
+  mail: Pick<SessionMessage, "id" | "text">,
 ): Promise<"woken" | "busy" | "settled" | undefined> {
   if (!isPeerMessage(sender, recipient)) return undefined;
   const turn = await parentTurn(deps, sender, recipient, source, mail.text, PEER_DISPLAY);
@@ -328,13 +378,13 @@ export async function wakePeer(
     ...mail,
     wake: true,
     peerDepth: source.peerDepth,
+    ...(turn.fromPerson === undefined ? {} : { fromPerson: turn.fromPerson }),
     ...(source.runId ? { senderRunId: source.runId } : {}),
   };
   return mailParent(deps, sender, recipient, turn, marked, messageWake(mail.id, true));
 }
 
 type UnreadMailDeps = ParentMailDeps & {
-  sessions: Pick<SessionStore, "get" | "getByThread">;
   signals: Pick<RunSignalStore, "pending">;
   advisoryLock: AdvisoryLock;
 };
@@ -383,7 +433,7 @@ async function wakeParentForMail(
             const source = {
               actor: message.actor,
               ...(message.botActor ? { botActor: true } : {}),
-              conversation: { audience: message.audience },
+              ...(message.senderRunId ? { runId: message.senderRunId } : {}),
               ...(message.delegatingRunId ? { delegatingRunId: message.delegatingRunId } : {}),
               ...(peer ? { peerDepth: message.peerDepth ?? 1 } : {}),
             };
@@ -430,15 +480,16 @@ export async function deliverSubagentMail(deps: SubagentMailDeps, run: Run, quie
     for (const id of readers) {
       const items = await deps.sessions.visibleItems(child.id, id, { sinceSeq: firstSeq });
       const seqs = new Set(items.map((item) => item.seq));
-      if (outputSeq !== undefined && outputSeq !== null && !seqs.has(outputSeq))
-        throw new Error("the current parent audience cannot read this child result");
       views.push(items);
       seen.push(seqs);
     }
   const shared = (seq: number): boolean => seen.every((seqs) => seqs.has(seq));
   const resultId = `${RESULT_MAIL}${run.id}`;
   const resent = await deps.mailbox.unread(parent.id, resultId);
-  const waiting = result?.stopped || failed || resent ? 0 : await pendingWork(deps, child);
+  const waiting =
+    result?.stopped || failed || resent
+      ? 0
+      : await pendingWork(deps, child, finalWakeMonitorId(run.request.idempotencyKey));
   const { kind, body } = mailOf(run, failed, quotes ? turnText(views[0] ?? [], shared, run) : undefined, waiting);
   const retired =
     (kind === "final_answer" || kind === "no_reply") &&
@@ -456,7 +507,7 @@ export async function deliverSubagentMail(deps: SubagentMailDeps, run: Run, quie
     ...(result?.stopped && result.stopScope ? { stopScope: result.stopScope } : {}),
   });
   if (result?.attachments?.length && deps.deliveries && !result.stopped) {
-    const delivery = deliveryCandidatesFor(meta, parent.scopeId);
+    const delivery = candidateDestinationsFor(meta, parent.scopeId);
     const candidate = delivery.candidates.find((item) => item.key === delivery.defaultKey);
     const destination =
       candidate ??
@@ -481,7 +532,6 @@ export async function deliverSubagentMail(deps: SubagentMailDeps, run: Run, quie
     id: kind === "in_progress" ? `subagent-progress-${run.id}` : resultId,
     text,
     ...(kind === "in_progress" ? {} : { resultOf: run.id }),
-    ...(outputSeq !== undefined && outputSeq !== null ? { sourceEntrySeq: outputSeq } : {}),
   };
   const wakes =
     !quiet &&
@@ -493,13 +543,61 @@ export async function deliverSubagentMail(deps: SubagentMailDeps, run: Run, quie
   return outcome === "settled";
 }
 
+const REPORTED: Partial<Record<SubagentMailKind, string>> = {
+  final_answer: "",
+  awaiting_input: "Waiting for approval: ",
+  errored: "Failed: ",
+  refused: "Refused: ",
+};
+
+async function deliverReport(deps: SubagentMailDeps, run: Run, quiet: boolean): Promise<boolean> {
+  const mainId = run.request.reportTo;
+  if (!mainId || run.request.privateSessionMessage || run.result?.stopped) return true;
+  const session = await deps.sessions.getByThread(run.sessionId);
+  if (!session?.spawnMeta || session.spawnMeta.reportTo !== mainId) return true;
+  if (!(await botFirstEnabled(deps.featureFlags, session.spawnMeta.actor.id))) return true;
+  const main = await deps.sessions.get(mainId);
+  if (!main) return true;
+  const failed = run.status === "failed" || run.result?.status === "failed";
+  const { kind, body } = mailOf(
+    run,
+    failed,
+    undefined,
+    failed ? 0 : await pendingWork({ ...deps, monitors: undefined }, session),
+  );
+  const lead = REPORTED[kind];
+  if (lead === undefined) return true;
+  const title = session.title?.trim() || session.id;
+  const peerDepth = (run.request.sessionMessageDepth ?? 0) + 1;
+  const wake = { dedupKey: returnWakeKey(run.id), text: COMPLETION_WAKE, displayText: `${title} reported back` };
+  const turn = await parentTurn(
+    deps,
+    session,
+    main,
+    { actor: run.request.actor, peerDepth },
+    wake.text,
+    wake.displayText,
+  );
+  const mail: ParentMail = {
+    id: `${RESULT_MAIL}${run.id}`,
+    text: renderSubagentMessage({ title, sessionId: session.id }, lead + body),
+    resultOf: run.id,
+    peerDepth,
+  };
+  const wakes = !quiet && peerDepth <= SESSION_MESSAGE_DEPTH_CAP;
+  return (await mailParent(deps, session, main, turn, mail, wakes ? wake : undefined)) === "settled";
+}
+
 export async function returnSubagentRun(
   deps: SubagentMailDeps & { runs: Pick<RunStore, "markReturned" | "deferReturn"> },
   run: Run,
   quiet = false,
 ): Promise<void> {
   try {
-    if (await deliverSubagentMail(deps, run, quiet)) await deps.runs.markReturned(run.id);
+    const delivered = isSubagentThreadRef(run.sessionId)
+      ? await deliverSubagentMail(deps, run, quiet)
+      : await deliverReport(deps, run, quiet);
+    if (delivered) await deps.runs.markReturned(run.id);
   } catch (error) {
     await deps.runs.deferReturn(run.id, 60_000);
     throw error;
@@ -508,7 +606,7 @@ export async function returnSubagentRun(
 
 export async function settleTreeWakes(
   deps: SubagentMailDeps & {
-    sessions: Pick<SessionStore, "childrenOf">;
+    sessions: Pick<SessionStore, "descendantsOf" | "getMany">;
     runs: Pick<RunStore, "pendingReturns" | "markReturned" | "deferReturn">;
   },
   root: Session,
@@ -562,7 +660,8 @@ export function mailOf(
   const files = result?.attachments?.map((file) => file.name) ?? [];
   const reply = result?.reply?.trim() || (files.length ? `Produced ${files.join(", ")}.` : "");
   if (waiting) {
-    const note = `Still waiting on ${waiting} subagent${waiting === 1 ? "" : "s"}.`;
+    const plural = waiting === 1 ? "" : "s";
+    const note = `Still waiting on ${waiting} subagent${plural}, watched background job${plural} or Claude Code session${plural}.`;
     return { kind: "in_progress", body: reply ? `${reply}\n\n${note}` : note };
   }
   if (result?.status === "ok" && reply) return { kind: "final_answer", body: reply };

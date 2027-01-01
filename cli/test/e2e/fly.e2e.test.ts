@@ -2,6 +2,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { repoRoot, runCli, tmp, rmDir, writeConfig, fakeFlyEnv, fakeFlyCommands } from "./harness.ts";
+import { S3_ENV } from "../fly-fixture.ts";
 
 const APP_PREFIX = "qm-e2e";
 const ALL_SECRETS = [
@@ -35,7 +36,7 @@ function flyConfig(label: string): string {
     flyOrg: "e2e-org",
     region: "sjc",
     services: ["core", "egress-proxy"],
-    env: { core: { SNAPSHOT_STORE: "s3", TRANSFER_STORE: "s3", S3_BUCKET: "qm-e2e-data", S3_REGION: "auto" } },
+    env: { core: S3_ENV },
   });
 }
 
@@ -64,7 +65,7 @@ test("plan (fly) reports MISSING secrets when none are staged, and changes nothi
   assert.equal(result.code, 0, result.out);
   assert.match(result.out, /target: fly, plan/);
   assert.match(result.out, /MISSING secrets/);
-  assert.match(result.out, /Plan only\. Re-run without --dry-run to deploy\./);
+  assert.match(result.out, /Plan only\. To deploy, run `qm up` \(or `npm run deploy --`\) with the original options/);
   const cmds = fakeFlyCommands(logPath);
   assert.ok(cmds.some((c) => c[0] === "secrets" && c[1] === "list" && c.includes("qm-e2e-core")));
   assert.ok(cmds.some((c) => c[0] === "secrets" && c[1] === "list" && c.includes("qm-e2e-egress-proxy")));
@@ -88,7 +89,7 @@ test("--target fly overrides a docker config's target for one run", () => {
     flyOrg: "e2e-org",
     region: "sjc",
     services: ["core"],
-    env: { core: { SNAPSHOT_STORE: "s3", TRANSFER_STORE: "s3", S3_BUCKET: "qm-e2e-data", S3_REGION: "auto" } },
+    env: { core: S3_ENV },
   });
   const { result } = fly(["plan", "--target", "fly"], cfg, { secrets: [] });
   assert.equal(result.code, 0, result.out);
@@ -133,7 +134,7 @@ test("explicit --build-from overrides a configured imageFrom default", () => {
     region: "sjc",
     imageFrom: "configured-source",
     services: ["core"],
-    env: { core: { SNAPSHOT_STORE: "s3", TRANSFER_STORE: "s3", S3_BUCKET: "qm-e2e-data", S3_REGION: "auto" } },
+    env: { core: S3_ENV },
   });
   const { result } = fly(["plan", "--build-from", repoRoot], cfg, { secrets: [] });
   assert.equal(result.code, 0, result.out);

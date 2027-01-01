@@ -1,12 +1,11 @@
 import { foldPrincipalId, personIds, personKey } from "../directory/person.ts";
-import type { FeatureFlagStore } from "../feature-flags.ts";
+import { removeTeamFlagTargets, type FeatureFlagStore } from "../feature-flags.ts";
 import { createPgPool } from "../persistence/pg-pool.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import type { SharingPosture } from "../resolution/sharing-posture.ts";
 import type { Conversation, Principal, ScopeId } from "../types.ts";
 import { scopeId } from "../types.ts";
 import type { Tenant } from "../tenants/context.ts";
-import { tenantTables } from "../tenants/migrations.ts";
 
 interface Team {
   id: string;
@@ -41,62 +40,20 @@ export interface TeamStore {
   forTurn(tenant: Tenant, scope: ScopeId, principalIds: readonly string[]): Promise<TurnTeam[]>;
   isMember(tenant: Tenant, principalId: string, teamId: string): Promise<boolean>;
   memberTeams(tenant: Tenant, principalId: string, teamIds: readonly string[]): Promise<Set<string>>;
+  memberPrincipalIds(tenant: Tenant, teamIds: readonly string[]): Promise<string[]>;
+  namesByIds(tenant: Tenant, teamIds?: readonly string[]): Promise<Map<string, string>>;
   apply(tenant: Tenant, change: TeamChange, actorId: string): Promise<void>;
 }
 
-const SCHEMA = [
-  `CREATE TABLE IF NOT EXISTS teams(
-    team_id          TEXT    PRIMARY KEY,
-    name             TEXT    NOT NULL,
-    isolated_in_open BOOLEAN NOT NULL DEFAULT FALSE,
-    created_by       TEXT    NOT NULL,
-    created_at       BIGINT  NOT NULL
-  )`,
-  `CREATE TABLE IF NOT EXISTS team_members(
-    team_id      TEXT   NOT NULL REFERENCES teams(team_id) ON DELETE CASCADE,
-    principal_id TEXT   NOT NULL,
-    role         TEXT   NOT NULL CHECK (role IN ('member', 'admin')),
-    added_by     TEXT   NOT NULL,
-    added_at     BIGINT NOT NULL,
-    PRIMARY KEY (team_id, principal_id)
-  )`,
-  `CREATE INDEX IF NOT EXISTS team_members_principal ON team_members (principal_id)`,
-  `CREATE TABLE IF NOT EXISTS team_rooms(
-    team_id  TEXT NOT NULL REFERENCES teams(team_id) ON DELETE CASCADE,
-    scope_id TEXT NOT NULL,
-    PRIMARY KEY (team_id, scope_id)
-  )`,
-  `CREATE INDEX IF NOT EXISTS team_rooms_scope ON team_rooms (scope_id)`,
-];
-
 const keysOf = (id: string) => personIds(id).map(foldPrincipalId);
-const onTeam = (team: TurnTeam, principalId: string) => keysOf(principalId).some((k) => team.present.has(k));
+export const onTeam = (team: TurnTeam, principalId: string) => keysOf(principalId).some((k) => team.present.has(k));
 
 export function createPostgresTeamStore(
   connectionString: string,
   flags: Pick<FeatureFlagStore, "enabled">,
   orgScope: ScopeId,
 ): TeamStore {
-  const pg = createPgPool(connectionString, [
-    { id: "teams/0001", statements: SCHEMA },
-    ...tenantTables(
-      "teams/0002-tenants",
-      [
-        { table: "teams", primaryKey: "team_id" },
-        { table: "team_members", primaryKey: "team_id, principal_id" },
-        { table: "team_rooms", primaryKey: "team_id, scope_id" },
-      ],
-      {
-        references: ["team_members", "team_rooms"].map((table) => ({
-          table,
-          name: `${table}_team_id_fkey`,
-          columns: "team_id",
-          references: "teams(tenant_id, team_id)",
-          onDelete: "CASCADE" as const,
-        })),
-      },
-    ),
-  ]);
+  const pg = createPgPool(connectionString);
   const enabled = () => flags.enabled("team_scopes", orgScope);
   async function memberTeams(tenant: Tenant, principalId: string, teamIds: readonly string[]): Promise<Set<string>> {
     if (!teamIds.length || !(await enabled())) return new Set();
@@ -152,10 +109,32 @@ export function createPostgresTeamStore(
       return (await memberTeams(tenant, principalId, [teamId])).has(teamId);
     },
     memberTeams,
+    async memberPrincipalIds(tenant, teamIds) {
+      if (!teamIds.length || !(await enabled())) return [];
+      const rows = await pg
+        .forTenant(tenant)
+        .q("SELECT DISTINCT principal_id FROM team_members WHERE tenant_id = $1 AND team_id = ANY($2)", [
+          tenant.id,
+          [...new Set(teamIds)],
+        ]);
+      return rows.map((r) => r.principal_id as string);
+    },
+    async namesByIds(tenant, teamIds) {
+      if (teamIds?.length === 0 || !(await enabled())) return new Map();
+      const db = pg.forTenant(tenant);
+      const rows = teamIds
+        ? await db.q("SELECT team_id, name FROM teams WHERE tenant_id = $1 AND team_id = ANY($2)", [
+            tenant.id,
+            [...new Set(teamIds)],
+          ])
+        : await db.q("SELECT team_id, name FROM teams WHERE tenant_id = $1 ORDER BY name, team_id", [tenant.id]);
+      return new Map(rows.map((r) => [r.team_id as string, r.name as string]));
+    },
     async apply(tenant, c, actorId) {
       const now = Date.now();
       await pg.forTenant(tenant).transaction(async (db) => {
         if (c.remove) {
+          await removeTeamFlagTargets(db, tenant, c.id, actorId, now);
           await db.query("DELETE FROM teams WHERE tenant_id = $1 AND team_id = $2", [tenant.id, c.id]);
           return;
         }

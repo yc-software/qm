@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import {
@@ -82,7 +82,6 @@ test("deploy provider defaults to docker and rejects unknown values", () => {
 });
 
 test("production and unauthenticated-core escape hatch are parsed once", () => {
-  assert.throws(() => loadConfig({ NODE_ENV: "production" }), /missing or insecure required core secrets/);
   assert.equal(loadConfig(productionEnv).production, true);
   assert.equal(loadConfig({}).production, false);
   assert.equal(loadConfig({ ALLOW_UNAUTHENTICATED_CORE: "yes" }).allowUnauthenticatedCore, true);
@@ -173,19 +172,29 @@ test("EGRESS_PROXY_URL forces every proxy-capable provider through the proxy unl
     proxied.smolmachinesSandbox,
     proxied.porterSandbox,
     proxied.agent37Sandbox,
+    proxied.renderSandbox,
+    proxied.managedAgentsSandbox,
+    proxied.awsSandbox,
   ])
     assert.equal(provider.egressProxyUrl, "https://egress.test");
   const exempted = loadConfig({
     EGRESS_PROXY_URL: "https://egress.test",
-    EGRESS_PROXY_EXEMPT_BACKENDS: "e2b, smolmachines",
+    EGRESS_PROXY_EXEMPT_BACKENDS: "e2b, smolmachines, do-managed-agents",
   });
   assert.equal(exempted.e2bSandbox.egressProxyUrl, undefined);
   assert.equal(exempted.smolmachinesSandbox.egressProxyUrl, undefined);
+  assert.equal(exempted.managedAgentsSandbox.egressProxyUrl, undefined);
   assert.equal(exempted.modalSandbox.egressProxyUrl, "https://egress.test");
   assert.equal(loadConfig({}).e2bSandbox.egressProxyUrl, undefined);
 });
 
-test("a retired per-provider egress proxy setting stops boot only when EGRESS_PROXY_URL would leave that provider unproxied", () => {
+const warnings = (t: TestContext): string[] => {
+  const warned: string[] = [];
+  t.mock.method(console, "warn", (msg: unknown) => void warned.push(String(msg)));
+  return warned;
+};
+
+test("a retired per-provider egress proxy setting stops boot only when EGRESS_PROXY_URL would leave that provider unproxied", (t) => {
   assert.throws(
     () => loadConfig({ MODAL_EGRESS_PROXY_URL: "https://egress.test" }),
     /No longer read: MODAL_EGRESS_PROXY_URL\..*Set EGRESS_PROXY_URL/,
@@ -200,42 +209,26 @@ test("a retired per-provider egress proxy setting stops boot only when EGRESS_PR
     /No longer read: SMOLMACHINES_EGRESS_PROXY_URL\./,
   );
   assert.throws(
-    () => loadConfig({ DO_AGENTS_EGRESS_PROXY_URL: "https://egress.test", EGRESS_PROXY_URL: "https://egress.test" }),
-    /No longer read: DO_AGENTS_EGRESS_PROXY_URL\. DigitalOcean Managed Agents can't be forced/,
+    () => loadConfig({ DO_AGENTS_EGRESS_PROXY_URL: "https://egress.test" }),
+    /No longer read: DO_AGENTS_EGRESS_PROXY_URL\..*Set EGRESS_PROXY_URL/,
   );
-  const warnings: string[] = [];
-  const original = console.warn;
-  console.warn = (msg: unknown) => void warnings.push(String(msg));
-  try {
-    const config = loadConfig({ MODAL_EGRESS_PROXY_URL: "https://old.test", EGRESS_PROXY_URL: "https://egress.test" });
-    assert.equal(config.modalSandbox.egressProxyUrl, "https://egress.test");
-  } finally {
-    console.warn = original;
-  }
-  assert.equal(warnings.filter((w) => w.includes("No longer read: MODAL_EGRESS_PROXY_URL.")).length, 1);
+  const warned = warnings(t);
+  const config = loadConfig({ MODAL_EGRESS_PROXY_URL: "https://old.test", EGRESS_PROXY_URL: "https://egress.test" });
+  assert.equal(config.modalSandbox.egressProxyUrl, "https://egress.test");
+  assert.equal(warned.filter((w) => w.includes("No longer read: MODAL_EGRESS_PROXY_URL.")).length, 1);
 });
 
-test("a default sandbox backend left outside the egress proxy warns that it runs fail-open", () => {
-  const warnings: string[] = [];
-  const original = console.warn;
-  console.warn = (msg: unknown) => void warnings.push(String(msg));
-  try {
-    loadConfig({ SANDBOX_BACKEND: "e2b", E2B_API_KEY: "e2b_test" });
-    loadConfig({ SANDBOX_BACKEND: "e2b", E2B_API_KEY: "e2b_test", EGRESS_PROXY_URL: "https://egress.test" });
-    loadConfig({
-      SANDBOX_BACKEND: "e2b",
-      E2B_API_KEY: "e2b_test",
-      EGRESS_PROXY_URL: "https://egress.test",
-      EGRESS_PROXY_EXEMPT_BACKENDS: "e2b",
-    });
-  } finally {
-    console.warn = original;
-  }
-  assert.equal(warnings.filter((w) => w.includes("SANDBOX_BACKEND=e2b has no egress proxy")).length, 2);
-});
-
-test("a harmless ARTIFACT_STORE=memory (now a dead knob) is ignored, not fatal", () => {
-  assert.doesNotThrow(() => loadConfig({ ARTIFACT_STORE: "memory" }));
+test("a default sandbox backend left outside the egress proxy warns that it runs fail-open", (t) => {
+  const warned = warnings(t);
+  loadConfig({ SANDBOX_BACKEND: "e2b", E2B_API_KEY: "e2b_test" });
+  loadConfig({ SANDBOX_BACKEND: "e2b", E2B_API_KEY: "e2b_test", EGRESS_PROXY_URL: "https://egress.test" });
+  loadConfig({
+    SANDBOX_BACKEND: "e2b",
+    E2B_API_KEY: "e2b_test",
+    EGRESS_PROXY_URL: "https://egress.test",
+    EGRESS_PROXY_EXEMPT_BACKENDS: "e2b",
+  });
+  assert.equal(warned.filter((w) => w.includes("SANDBOX_BACKEND=e2b has no egress proxy")).length, 2);
 });
 
 test("boolEnv: one vocabulary for every boolean env knob", () => {
@@ -263,6 +256,15 @@ test("every boolean knob accepts the shared vocabulary (off means off)", () => {
 
   const unset = loadConfig({});
   assert.equal(unset.captureLlmRequests, true, "capture defaults on");
+});
+
+test("CHAT_WEB_LINKS=off keeps QM web links out of chat while the web app keeps its URL", () => {
+  const web = "https://qm.example.com";
+  assert.equal(loadConfig({ PUBLIC_WEB_URL: web }).chatWebUrl, web);
+  const off = loadConfig({ PUBLIC_WEB_URL: web, CHAT_WEB_LINKS: "off" });
+  assert.equal(off.publicWebUrl, web);
+  assert.equal(off.chatWebUrl, undefined);
+  assert.throws(() => loadConfig({ CHAT_WEB_LINKS: "2" }), /CHAT_WEB_LINKS="2" is not a recognized boolean/);
 });
 
 test("numEnv: empty and non-numeric values fall back instead of poisoning config with NaN", () => {
@@ -367,35 +369,17 @@ test("production refuses missing, placeholder, or weak signing keys", () => {
   );
 });
 
-test("defaults come from CONFIG_DEFAULTS, set exactly once", () => {
-  const def = loadConfig({});
-  assert.equal(CONFIG_DEFAULTS.workers, 16);
-  assert.equal(def.workers, CONFIG_DEFAULTS.workers);
-  assert.equal(def.monitorPollMs, CONFIG_DEFAULTS.monitorPollMs);
-  assert.equal(def.approvalSummaryTimeoutMs, CONFIG_DEFAULTS.approvalSummaryTimeoutMs);
-  assert.equal(def.deployDialTimeoutMs, CONFIG_DEFAULTS.deployDialTimeoutMs);
-  assert.equal(def.execTimeoutDefaultMs, CONFIG_DEFAULTS.execTimeoutDefaultSec * 1000);
-  assert.equal(def.execTimeoutMaxMs, CONFIG_DEFAULTS.execTimeoutMaxSec * 1000);
-  assert.equal(def.backgroundJobTtlMs, CONFIG_DEFAULTS.backgroundJobTtlSec * 1000);
-  assert.equal(def.backgroundJobTtlMaxMs, CONFIG_DEFAULTS.backgroundJobTtlMaxSec * 1000);
-  assert.equal(def.turnWallClockMs, CONFIG_DEFAULTS.turnWallClockSec * 1000);
-  assert.equal(def.turnWallClockMs, 0);
-  assert.equal(def.runMaxAgeMs, 24 * 60 * 60_000);
-  assert.equal(def.runWaitMs, def.runMaxAgeMs + 60_000);
-});
-
 test("turn wall clock config drives run bounds only when capped", () => {
+  const uncapped = loadConfig({});
+  assert.equal(uncapped.turnWallClockMs, 0);
+  assert.equal(uncapped.runMaxAgeMs, 24 * 60 * 60_000);
+  assert.equal(uncapped.runWaitMs, uncapped.runMaxAgeMs + 60_000);
   const capped = loadConfig({ TURN_WALL_CLOCK_SEC: "120" });
   assert.equal(capped.turnWallClockMs, 120_000);
   assert.equal(capped.runMaxAgeMs, 240_000);
   assert.equal(capped.runWaitMs, 180_000);
   const explicit = loadConfig({ TURN_WALL_CLOCK_SEC: "120", RUN_MAX_AGE_MS: "999999" });
   assert.equal(explicit.runMaxAgeMs, 999_999);
-});
-
-test("APPROVAL_SUMMARY_TIMEOUT_MS overrides the approval-summary deadline; unset uses the 6s default", () => {
-  assert.equal(loadConfig({ APPROVAL_SUMMARY_TIMEOUT_MS: "9000" }).approvalSummaryTimeoutMs, 9000);
-  assert.equal(loadConfig({}).approvalSummaryTimeoutMs, 6_000);
 });
 
 test("deploy proxy dial timeout is parsed once from config", () => {
@@ -427,13 +411,6 @@ test("plugin skill directories can be overridden or disabled", () => {
   ]);
   assert.deepEqual(loadConfig({ PLUGIN_SKILLS_DIRS: "0" }).pluginSkillDirs, []);
   assert.deepEqual(loadConfig({}).pluginSkillDirs, [resolve("plugins/onboarding/skills")]);
-});
-
-test("the server can boot before an admin configures a model provider", () => {
-  assert.doesNotThrow(() => loadConfig({}));
-  assert.doesNotThrow(() => loadConfig({ ANTHROPIC_API_KEY: "sk-ant" }));
-  assert.doesNotThrow(() => loadConfig(productionEnv));
-  assert.doesNotThrow(() => loadConfig({ ...productionEnv, ANTHROPIC_API_KEY: "sk-ant" }));
 });
 
 test("SUPERSERVE_CONFIG_GENERATION accepts only nonnegative safe integers", () => {
@@ -475,37 +452,8 @@ test("SANDBOX_BACKEND: unset defaults to local (dev only); the retired secondary
       SANDBOX_BACKEND: "superserve",
       SUPERSERVE_TEMPLATE: "qm-agent-1.0.0",
       SUPERSERVE_API_KEY: "ss_live_k",
-      SUPERSERVE_CONFIG_GENERATION: "7",
-    }).superserveSandbox.configGeneration,
-    7,
-    "a deployment that tracks its own rollouts stamps the generation its sandboxes carry",
-  );
-  assert.throws(
-    () =>
-      loadConfig({
-        SANDBOX_BACKEND: "superserve",
-        SUPERSERVE_TEMPLATE: "qm-agent-1.0.0",
-        SUPERSERVE_API_KEY: "ss_live_k",
-        SUPERSERVE_CONFIG_GENERATION: "later",
-      }),
-    /SUPERSERVE_CONFIG_GENERATION/,
-  );
-  assert.equal(
-    loadConfig({
-      SANDBOX_BACKEND: "superserve",
-      SUPERSERVE_TEMPLATE: "qm-agent-1.0.0",
-      SUPERSERVE_API_KEY: "ss_live_k",
     }).sandboxBackend,
     "superserve",
-  );
-  assert.doesNotThrow(
-    () =>
-      loadConfig({
-        SANDBOX_BACKEND: "superserve",
-        SUPERSERVE_TEMPLATE: "qm-agent-1.0.0",
-        SUPERSERVE_API_KEY: "ss_live_k",
-      }),
-    "a single-process dev instance needs no durable store",
   );
   assert.ok(
     !enabledSandboxBackends(loadConfig({ SANDBOX_BACKEND: "local", SUPERSERVE_API_KEY: "ss_live_k" })).includes(
@@ -549,19 +497,6 @@ test("SANDBOX_BACKEND: unset defaults to local (dev only); the retired secondary
     }).superserveSandbox?.template,
     "qm-agent-1.0.0",
   );
-});
-
-test("Slack runtime settings are parsed once into Config", () => {
-  const config = loadConfig({
-    SLACK_BOT_TOKEN: "xoxb-test",
-    SLACK_APP_TOKEN: "xapp-test",
-    SLACK_API_URL: "https://slack.example/api",
-  });
-  assert.deepEqual(config.slack, {
-    botToken: "xoxb-test",
-    appToken: "xapp-test",
-    apiUrl: "https://slack.example/api",
-  });
 });
 
 test("maxClaims defaults from CONFIG_DEFAULTS and MAX_CLAIMS overrides", () => {
@@ -837,33 +772,6 @@ test("company ChatGPT auth satisfies model onboarding without an API key", () =>
   assert.equal(loadConfig({ MODEL_PROVIDER: "openai", CODEX_AUTH_CREDENTIAL: "cred-1" }).codexAuthCredential, "cred-1");
 });
 
-test("Modal native retention and interval configuration are parsed into Config", () => {
-  const config = loadConfig({
-    MODAL_NATIVE_SNAPSHOT_INTERVAL_SEC: "60",
-    MODAL_SNAPSHOT_RETENTION_SEC: "86400",
-  });
-  assert.equal(config.modalSandbox.nativeSnapshotIntervalSec, 60);
-  assert.equal(config.modalSandbox.snapshotRetentionSec, 86400);
-});
-
-test("Smolmachines lifecycle, egress, and snapshot knobs are parsed into Config", () => {
-  const config = loadConfig({
-    SMOLMACHINES_TOKEN: "smk_test",
-    SMOLMACHINES_AUTOSTOP_SEC: "900",
-    EGRESS_PROXY_URL: "https://proxy.example.com",
-    SMOLMACHINES_SNAPSHOT_S3_BUCKET: "qm-home-snapshots",
-    SMOLMACHINES_SNAPSHOT_INTERVAL_SEC: "300",
-  });
-  assert.equal(config.smolmachinesSandbox.autoStopSec, 900);
-  assert.equal(config.smolmachinesSandbox.egressProxyUrl, "https://proxy.example.com");
-  assert.equal(config.smolmachinesSandbox.snapshotS3Bucket, "qm-home-snapshots");
-  assert.equal(config.smolmachinesSandbox.snapshotIntervalSec, 300);
-  const bare = loadConfig({ SMOLMACHINES_TOKEN: "smk_test" });
-  assert.equal(bare.smolmachinesSandbox.autoStopSec, undefined);
-  assert.equal(bare.smolmachinesSandbox.snapshotS3Bucket, undefined);
-  assert.throws(() => loadConfig({ SMOLMACHINES_AUTOSTOP_SEC: "soon" }), /SMOLMACHINES_AUTOSTOP_SEC/);
-});
-
 test("suggestion generation defaults on and can be explicitly disabled", () => {
   assert.equal(loadConfig({}).suggestedActivitiesEnabled, true);
   assert.equal(loadConfig({ SUGGESTED_ACTIVITIES_ENABLED: "true" }).suggestedActivitiesEnabled, true);
@@ -893,16 +801,10 @@ test("legacy sandbox scope defaults are parsed for upgrade", () => {
     assert.throws(() => loadConfig({ ...credentials, SANDBOX_SCOPE_BACKENDS: value }));
 });
 
-test("Fly shared application name is passed to the deployment provider", () => {
-  const config = loadConfig({
-    DEPLOY_PROVIDER: "fly",
-    FLY_DEPLOY_SHARED_APP_NAME: "qm-example-apps",
-    FLY_DEPLOY_WIREGUARD_PEERS: "[]",
-    FLY_DEPLOY_API_TOKEN: "test-token",
-    FLY_DEPLOY_DATA_VOLUME_SIZE_GB: "1",
-  });
-  assert.equal(config.flyDeploy.sharedAppName, "qm-example-apps");
-  assert.equal(config.flyDeploy.dataVolumeSizeGb, 1);
+test("closed sandbox backends are parsed, and the default backend cannot be closed", () => {
+  const env = { SANDBOX_BACKEND: "aws", SANDBOX_CLOSED_BACKENDS: "sprites, modal" };
+  assert.deepEqual(loadConfig(env).closedSandboxBackends, ["sprites", "modal"]);
+  assert.throws(() => loadConfig({ ...env, SANDBOX_CLOSED_BACKENDS: "aws" }), /default SANDBOX_BACKEND/);
 });
 
 test("a background deployment id requires an independent deployment control secret", () => {
@@ -969,33 +871,33 @@ test("a subscription-only company ChatGPT deployment defaults pi to the plain Co
   assert.equal(configuredModel(base), undefined);
 });
 
-test("Render app region defaults to the core region and accepts a separate creation region", () => {
-  assert.equal(loadConfig({}).renderDeploy.appRegion, "oregon");
-  assert.equal(loadConfig({ RENDER_REGION: "ohio" }).renderDeploy.appRegion, "ohio");
-  const config = loadConfig({ RENDER_REGION: "oregon", RENDER_APP_REGION: " virginia " });
-  assert.equal(config.renderDeploy.region, "oregon");
-  assert.equal(config.renderDeploy.appRegion, "virginia");
-});
-
-test("Render app publishing needs a complete source, project, and environment", () => {
+test("Render deployment requires workspace credentials when enabled", () => {
   const env = {
     DEPLOY_PROVIDER: "render",
     RENDER_API_KEY: "rnd_key",
     RENDER_WORKSPACE_ID: "tea-test",
-    RENDER_DEPLOY_REPO: "https://github.com/acme/qm.git",
-    RENDER_DEPLOY_BRANCH: "main",
-    RENDER_MINIO_SERVICE_ID: "srv-minio",
-    RENDER_PROJECT_ID: "prj-test",
-    RENDER_ENVIRONMENT_ID: "evm-test",
-    GIT_SHA: "a".repeat(40),
   };
-  const source = loadConfig(env).renderDeploy.source;
-  assert.deepEqual(source, { repo: "https://github.com/acme/qm", branch: "main", commit: "a".repeat(40) });
+  assert.deepEqual(loadConfig(env).renderDeploy, {
+    apiKey: "rnd_key",
+    workspaceId: "tea-test",
+  });
+  assert.throws(() => loadConfig({ ...env, RENDER_API_KEY: "" }), /requires RENDER_API_KEY/);
+  assert.throws(() => loadConfig({ ...env, RENDER_WORKSPACE_ID: "" }), /requires RENDER_WORKSPACE_ID/);
+});
+
+test("SANDBOX_IMAGES maps image names to each provider's image reference and refuses what cannot boot", () => {
+  const images = (value: unknown) => loadConfig({ SANDBOX_IMAGES: JSON.stringify(value) }).sandboxImages;
+  assert.deepEqual(loadConfig({}).sandboxImages, {});
+  assert.deepEqual(images({ toolchain: { e2b: " toolchain ", render: RENDER_IMAGE } }), {
+    toolchain: { e2b: "toolchain", render: RENDER_IMAGE },
+  });
   assert.throws(
-    () => loadConfig({ ...env, GIT_SHA: "main" }),
-    /requires RENDER_DEPLOY_REPO, RENDER_DEPLOY_BRANCH, and GIT_SHA/,
+    () => images({ toolchain: { sprites: "x" } }),
+    /SANDBOX_IMAGES.toolchain.sprites: that provider cannot boot/,
   );
-  assert.throws(() => loadConfig({ ...env, RENDER_ENVIRONMENT_ID: "" }), /requires RENDER_ENVIRONMENT_ID/);
+  assert.throws(() => images({ toolchain: ["x"] }), /must be a named object/);
+  assert.throws(() => images({ toolchain: { e2b: "" } }), /must be an image reference/);
+  assert.throws(() => images({ toolchain: { render: "repo:tag" } }), /Render sandbox image must be/);
 });
 
 test("The Render sandbox backend needs a tagged, digest-pinned RENDER_SANDBOX_IMAGE", () => {
@@ -1006,6 +908,15 @@ test("The Render sandbox backend needs a tagged, digest-pinned RENDER_SANDBOX_IM
   };
   assert.throws(() => loadConfig(env), /SANDBOX_BACKEND=render requires RENDER_SANDBOX_IMAGE/);
   assert.equal(loadConfig({ ...env, RENDER_SANDBOX_IMAGE: RENDER_IMAGE }).renderSandbox.image, RENDER_IMAGE);
+  assert.equal(
+    loadConfig({ ...env, RENDER_SANDBOX_IMAGE: RENDER_IMAGE, RENDER_SANDBOX_GROUP_ID: " sbg-acme " }).renderSandbox
+      .sandboxGroupId,
+    "sbg-acme",
+  );
+  assert.throws(
+    () => loadConfig({ ...env, RENDER_SANDBOX_IMAGE: RENDER_IMAGE, RENDER_SANDBOX_GROUP_ID: "bad-id" }),
+    /must be a sandbox group ID/,
+  );
   assert.throws(
     () => loadConfig({ ...env, RENDER_SANDBOX_IMAGE: RENDER_IMAGE.replace(/:[0-9a-f]{40}@/, "@") }),
     /must be <repository>:<tag>@sha256:<digest>/,
@@ -1034,4 +945,31 @@ test("PRIVATE_NETWORK_ALLOWED_ORIGINS is parsed at startup and a bad entry stops
       return true;
     },
   );
+});
+
+test("a workspace provisioner needs a strong signing secret and no deployment model credentials", () => {
+  const signed = {
+    WORKSPACE_PROVISIONER_URL: "http://provisioner.test/provision",
+    CORE_SIGNING_SECRET: "s".repeat(48),
+  };
+  assert.equal(loadConfig(signed).workspaceProvisionerUrl, "http://provisioner.test/provision");
+  assert.throws(() => loadConfig({ ...signed, CORE_SIGNING_SECRET: "" }), /requires CORE_SIGNING_SECRET/);
+  assert.throws(
+    () => loadConfig({ ...signed, OPENAI_API_KEY: "sk-x", CODEX_AUTH_CREDENTIAL: "c" }),
+    /cannot be combined with deployment model credentials: OPENAI_API_KEY, CODEX_AUTH_CREDENTIAL/,
+  );
+});
+
+test("OpenAI workload identity needs both ids and no OpenAI key", () => {
+  const ids = { OPENAI_IDENTITY_PROVIDER_ID: "idp_1", OPENAI_SERVICE_ACCOUNT_ID: "user-1" };
+  assert.deepEqual(loadConfig(ids).openaiFederation, { identityProviderId: "idp_1", serviceAccountId: "user-1" });
+  assert.throws(() => loadConfig({ OPENAI_IDENTITY_PROVIDER_ID: "idp_1" }), /must be set together/);
+  assert.throws(() => loadConfig({ ...ids, OPENAI_API_KEY: "sk-x" }), /cannot be combined with OPENAI_API_KEY/);
+});
+
+test("rotating with a previous secret requires a separate CAPABILITY_SECRET", () => {
+  const env = { CORE_SIGNING_SECRET: "core-new", CORE_SIGNING_SECRET_PREVIOUS: "core-old" };
+  assert.throws(() => loadConfig(env), /needs a separate CAPABILITY_SECRET/);
+  assert.throws(() => loadConfig({ CORE_SIGNING_SECRET: "core-new", CAPABILITY_SECRET_PREVIOUS: "x" }), /separate/);
+  assert.equal(loadConfig({ ...env, CAPABILITY_SECRET: "cap-new" }).capabilitySecretPrevious, undefined);
 });

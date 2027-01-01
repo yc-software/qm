@@ -16,7 +16,7 @@ import { mintCapabilityToken } from "../src/auth/capability-token.ts";
 import { createInsecureTestServer } from "../src/api/server.ts";
 import type { Config } from "../src/config.ts";
 import type { Session } from "../src/types.ts";
-import { buildApp, serverDeps } from "../src/wiring.ts";
+import { buildApp } from "../src/wiring.ts";
 import { testConfig, TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
 import { settle } from "./support/settle.ts";
 import { anthropicStream, contextHeaders, recordRequests } from "./support/gateway-stream.ts";
@@ -70,7 +70,7 @@ test("a gateway turn carries the session, actor, scope, purpose and origin it wo
   });
 
   assert.equal((await withModelRequestContext(cronContext, () => harness.runTurn(turn()))).reply, "ok");
-  assert.equal(requests.at(-1)!.url, "https://gateway.test/v1/messages");
+  assert.equal(requests.at(-1)!.url, "https://gateway.test/v1/messages?beta=true");
   assert.equal(requests.at(-1)!.headers.get("api-key"), "gateway-key");
   assert.deepEqual(contextHeaders(requests.at(-1)!.headers), { ...cronHeaders, "x-qm-purpose": "turn" });
 
@@ -143,8 +143,8 @@ test("turns on a user's or the org's own provider key send no request context", 
   assert.deepEqual(
     requests.map((request) => [request.url, request.headers.get("x-api-key"), contextHeaders(request.headers)]),
     [
-      ["https://api.anthropic.com/v1/messages", "org-key", {}],
-      ["https://api.anthropic.com/v1/messages", "user-key", {}],
+      ["https://api.anthropic.com/v1/messages?beta=true", "org-key", {}],
+      ["https://api.anthropic.com/v1/messages?beta=true", "user-key", {}],
     ],
   );
 });
@@ -154,7 +154,6 @@ test("every helper call keeps its work's context and names its own purpose", asy
   const harness = createAgent({
     routes: createModelRoutes({ defaultModelId: "claude-haiku-4-5", modelGateway: gateway }),
     titleModelId: "claude-haiku-4-5",
-    judgeModelId: "claude-haiku-4-5",
   });
   const session = { id: "session-cron" } as Session;
   const reportItem = storedItem(
@@ -167,6 +166,7 @@ test("every helper call keeps its work's context and names its own purpose", asy
         session,
         message: "anyone around?",
         recentContext: "",
+        assistant: "QM",
         systemPrompt: "",
         history: [],
         recordModelCall: () => {},
@@ -179,6 +179,7 @@ test("every helper call keeps its work's context and names its own purpose", asy
       }),
     title: () => harness.generateTitle!("User:\nSummarize the nightly report"),
     approval_summary: () => harness.summarizeApproval!("rm -rf build", "deletes files"),
+    cron_edit_summary: () => harness.summarizeCronEdit!("{}"),
     security_screen: () =>
       harness.screenSecurity!({ payload: "[]", signal: AbortSignal.timeout(10_000), recordModelCall: () => {} }),
     judge: () => harness.judge!("Judge the answer.", "answer"),
@@ -197,7 +198,6 @@ test("the goal governor judges with its turn's context", async (t) => {
   const requests = recordRequests(t);
   const pi = createAgent({
     routes: createModelRoutes({ defaultModelId: "claude-haiku-4-5", modelGateway: gateway }),
-    judgeModelId: "claude-haiku-4-5",
   });
   const adapter = {
     ...pi,
@@ -246,7 +246,6 @@ async function gatewayApp(
   const config = testConfig({
     modelId: "claude-haiku-4-5",
     titleModelId: "claude-haiku-4-5",
-    judgeModelId: "claude-haiku-4-5",
     ...overrides,
     modelGateway: { ...(overrides.modelGateway ?? gateway), url },
   });
@@ -315,7 +314,7 @@ test("app turns and their helper calls tell the gateway which session they serve
   await built.app.ingestSurfaceEvents([
     { container: "C2", ts: "1.0", authorId: "U1", text: "did the launch slip?", createdAt: 1 },
   ]);
-  await built.app.judgeAmbientContainer("slack", "C2");
+  await settle(async () => Boolean(sent("ambient_judge")));
   assert.deepEqual(sent("ambient_judge"), { "x-qm-scope": "channel:C2", "x-qm-purpose": "ambient_judge" });
 
   const cron = await built.sessions.getOrCreateByThread("agent:main:cron:nightly", "dm", session.scopeId);
@@ -343,8 +342,8 @@ test("app turns and their helper calls tell the gateway which session they serve
 });
 
 test("API work carries its token's turn, the admin replaying screens, or the memory writer", async (t) => {
-  const { config, built, sent } = await gatewayApp(t);
-  const server = createInsecureTestServer(built.app, serverDeps(config, built));
+  const { built, sent } = await gatewayApp(t);
+  const server = createInsecureTestServer(built.app, built);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;

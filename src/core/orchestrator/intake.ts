@@ -1,3 +1,4 @@
+import { messageSource } from "../../../plugins/chassis/src/client-surface.ts";
 import { randomUUID } from "node:crypto";
 import type { AgentTurnInput, TurnLlmRequestRecord } from "../../agent/agent.ts";
 import { reportFailure } from "../../util/errors.ts";
@@ -5,21 +6,21 @@ import { securityScreenChunks } from "../../security/security-posture.ts";
 import type { AttachmentMeta, Session } from "../../types.ts";
 import type { ArtifactRegistration } from "../attachments.ts";
 import type { DocumentInput } from "../documents.ts";
-import { introducesUser, isSessionTurn, midTurnSessionMessage } from "../turn-origin.ts";
+import { introducesUser, isSessionTurn, midTurnSessionMessage, withMessageId } from "../turn-origin.ts";
 import { cleanVerdict, screenChunks, type ClassifyAs, type InboundScreenTurn } from "./security-screen.ts";
 import type { Orchestrator, OrchestratorDeps, OrchestratorInput } from "./types.ts";
 import { samePerson } from "../../directory/person.ts";
 import { unscreenedNotice } from "../../security/security-posture.ts";
 import type { ConversationKind, IncomingAttachment } from "../../types.ts";
 import {
-  inboundIssueList,
+  attachmentMetadata,
   inboundIssuesNote,
   inboundManifest,
   safeAttachmentName,
   type materializeInbound,
 } from "../attachments.ts";
 import type { TurnOrigin } from "../turn-origin.ts";
-import { senderNote } from "./prompt-blocks.ts";
+import { clientLine, senderNote } from "./prompt-blocks.ts";
 import { isScreenableTextAttachment } from "./turn-helpers.ts";
 import type { Tenant } from "../../tenants/context.ts";
 
@@ -41,10 +42,11 @@ export function senderLine(
   turn: { conversationKind: ConversationKind; ownerId: string },
   speaker: Speaker,
   nameOf: (id: string) => string | undefined,
+  said: string,
 ): string {
   if (speaker.origin.kind === "automation" || speaker.fromSession) return "";
-  if (turn.conversationKind === "dm" && samePerson(speaker.id, turn.ownerId)) return "";
-  return senderNote(speakerName(speaker, nameOf));
+  const named = !!said.trim() && (turn.conversationKind !== "dm" || !samePerson(speaker.id, turn.ownerId));
+  return senderNote(named ? speakerName(speaker, nameOf) : undefined);
 }
 
 function speakerName(speaker: Speaker, nameOf: (id: string) => string | undefined): string {
@@ -64,25 +66,20 @@ type Received = Awaited<ReturnType<typeof materializeInbound>>;
 export function intakeOf(
   received: Received,
   message: IncomingMessage,
-  inboxDir: string,
   posture: { strictReadOnly: boolean; enforceScreen: boolean },
 ) {
   return {
     received,
-    manifest: inboundManifest(received.metas, inboxDir, received.unstaged, message.sharer, received.shortened),
-    issues: inboundIssueList({
-      tooMany: received.tooMany,
-      unavailable: received.unavailable,
-      blocked: received.blocked,
-      surfaceNotes: [
-        ...(message.notes ?? []),
-        ...(posture.strictReadOnly
-          ? (message.attachments ?? []).map(
-              (attachment) => `${safeAttachmentName(attachment.name)} — unavailable in Strict posture`,
-            )
-          : []),
-      ],
-    }),
+    manifest: inboundManifest(received.metas, message.sharer, received.shortened),
+    issues: [
+      ...received.issues,
+      ...(message.notes ?? []).map((note) => note.trim()).filter(Boolean),
+      ...(posture.strictReadOnly
+        ? (message.attachments ?? []).map(
+            (attachment) => `${safeAttachmentName(attachment.name)} — unavailable in Strict posture`,
+          )
+        : []),
+    ],
     unscreened:
       posture.enforceScreen &&
       (received.unscreened.length > 0 || received.metas.some((meta) => !isScreenableTextAttachment(meta.mimetype))),
@@ -128,16 +125,11 @@ export interface SteerTurn {
   session: Session;
   securityPolicy: InboundScreenTurn["resolution"]["securityPolicy"];
   nameOf: (id: string) => string | undefined;
-  speakerLine: (speaker: Speaker) => string;
+  speakerLine: (speaker: Speaker, said: string) => string;
   classifyAs: ClassifyAs;
   recordScreenRequest: (rec: TurnLlmRequestRecord) => Promise<void>;
-  takeIn: (
-    message: IncomingMessage,
-    registration: ArtifactRegistration,
-    inboxDir: string,
-  ) => Promise<ReturnType<typeof intakeOf>>;
+  takeIn: (message: IncomingMessage, registration: ArtifactRegistration) => Promise<ReturnType<typeof intakeOf>>;
   fileRegistration: ArtifactRegistration;
-  turnInboxDir: string;
   ingestDocuments: (
     metas: readonly AttachmentMeta[],
     requestText: string,
@@ -163,7 +155,6 @@ export function createSteerPreparer(turn: SteerTurn): NonNullable<AgentTurnInput
     recordScreenRequest,
     takeIn,
     fileRegistration,
-    turnInboxDir,
     ingestDocuments,
     initialDocuments,
     documentInputs,
@@ -184,15 +175,36 @@ export function createSteerPreparer(turn: SteerTurn): NonNullable<AgentTurnInput
           origin: { kind: "direct" },
           fromSession: false,
         };
+    speaker.origin = withMessageId(speaker.origin, speaker.fromSession);
+    const source = request ? messageSource(request) : undefined;
+    const authorName = samePerson(author, actor.id)
+      ? speaker.name?.trim() || nameOf(author)?.trim()
+      : speakerName(speaker, nameOf);
     const by = {
       author,
-      ...(samePerson(author, actor.id) ? {} : { authorName: speakerName(speaker, nameOf) }),
+      ...(speaker.origin.kind !== "automation" && !speaker.fromSession ? { speakerId: author } : {}),
+      ...(authorName ? { authorName } : {}),
+      ...(source ? { source } : {}),
     };
     let said =
       request?.sessionSenderId && request.text.trim()
         ? midTurnSessionMessage(request.text, request.sessionSenderId === session.parentSessionId)
-        : [text.trim() ? speakerLine(speaker) : "", text].filter(Boolean).join("\n");
-    const screened = [wordsToScreen(said, speaker, actor.id), ...(request?.inboundNotes ?? [])]
+        : [
+            speakerLine(speaker, text),
+            request?.clientSurface
+              ? clientLine({ client: request.clientSurface, desktopName: request.desktopName })
+              : "",
+            text,
+          ]
+            .filter(Boolean)
+            .join("\n");
+    const screened = [
+      wordsToScreen(said, speaker, actor.id),
+      ...(request?.inboundNotes ?? []),
+      ...(request?.attachments?.length
+        ? request.attachments.map((attachment) => attachmentMetadata(attachment, request.actor.displayName))
+        : []),
+    ]
       .filter(Boolean)
       .join("\n\n");
     if (screened) {
@@ -207,7 +219,7 @@ export function createSteerPreparer(turn: SteerTurn): NonNullable<AgentTurnInput
           text: screen
             ? "A mid-turn message was withheld by the security screen."
             : "A mid-turn message was withheld because the security screen could not check it.",
-          author,
+          ...by,
           authorName: speakerName(speaker, nameOf),
           withheld: true,
         };
@@ -245,7 +257,6 @@ export function createSteerPreparer(turn: SteerTurn): NonNullable<AgentTurnInput
         ...(request.inboundNotes ? { notes: request.inboundNotes } : {}),
       },
       { ...fileRegistration, seed: `${fileRegistration.seed}:steer:${randomUUID()}` },
-      `${turnInboxDir}/${randomUUID()}`,
     );
     const steeredDocuments = await ingestDocuments(intake.received.metas, text, initialDocuments);
     documentInputs.documents.push(...steeredDocuments.documents);

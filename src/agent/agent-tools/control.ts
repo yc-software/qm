@@ -1,27 +1,28 @@
-import { adminOperations } from "../../tools/admin.ts";
+import { OWNER_ADMIN_ACTIONS, adminOperations } from "../../tools/admin.ts";
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { splitToScope } from "../../api/artifact-share.ts";
+import { ARTIFACT_NOUN, splitToScope } from "../../api/artifact-share.ts";
 import { errMessage } from "../../util/errors.ts";
+import { replaceUnique } from "../../util/text.ts";
 import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
-import { BOT_MODES } from "../../surface-cache/channel-policy-store.ts";
 import { WEBHOOK_SCHEMES } from "../../webhooks/verifiers.ts";
+import { NeedsApproval } from "../../tools/primitives.ts";
 import { text, type ToolKit } from "./kit.ts";
 import { listOrder, pageOf, previewText } from "./listing.ts";
 
 const WEBHOOK_ACTION_PREVIEW_CHARS = 2000;
 
 export function controlPlaneTools(kit: ToolKit) {
-  const { ref, recordCall, recordResult, unavailable, isUnavailable, resourceTool } = kit;
+  const { ref, recordCall, recordResult, unavailable, isUnavailable, settled, resourceTool } = kit;
   const webhook = defineTool({
     name: "webhook",
     label: "webhook",
     description:
       "Inbound webhooks: a turn runs whenever an external system POSTs to the URL. Confirm with the user before creating one.\n" +
-      "create: `task` (what to do per event; the payload is appended), `verification`, optional `filters` and `destinationKey` (same delivery menu as crons). " +
+      'create: always set `title`, a distinctive 2-5 word label for what the webhook is FOR (e.g. "GitHub PR review"), never the command or a generic word; `task` (what to do per event; the payload is appended), `verification`, optional `filters` and `destinationKey` (same delivery menu as crons). ' +
       "For hmac-sha256 and token (senders that cannot sign) generate a strong random secret; for every other scheme the user supplies the sender's signing secret. " +
       "The result shows the public `url` and `secret` once; relay both verbatim to the user, who must configure the sender before it fires.\n" +
-      "list: 25 per page, secrets elided. update: replace one's task (same URL and secret). disable: pause one.",
+      "list: 25 per page, secrets elided. update: replace one's title, task and/or filters (same URL and secret; `filters: []` removes them). disable: pause one.",
     parameters: Type.Object({
       action: Type.Union([
         Type.Literal("create"),
@@ -30,6 +31,11 @@ export function controlPlaneTools(kit: ToolKit) {
         Type.Literal("disable"),
       ]),
       id: Type.Optional(Type.String({ description: "update/disable: the webhook id." })),
+      title: Type.Optional(
+        Type.String({
+          description: "create/update: the webhook's label.",
+        }),
+      ),
       task: Type.Optional(Type.String({ description: "create/update: what to do on each event." })),
       verification: Type.Optional(
         Type.Object(
@@ -46,11 +52,19 @@ export function controlPlaneTools(kit: ToolKit) {
             path: Type.String({ description: "Dotted path into the payload." }),
             in: Type.Array(Type.String(), { description: "Values that pass." }),
           }),
-          { description: 'create: skip the turn unless the payload matches, e.g. [{path:"action",in:["opened"]}].' },
+          {
+            description:
+              'create/update: skip the turn unless the payload matches, e.g. [{path:"action",in:["opened"]}].',
+          },
         ),
       ),
       destinationKey: Type.Optional(
         Type.String({ description: 'create: a key from the "Where scheduled tasks post" menu.' }),
+      ),
+      persona: Type.Optional(
+        Type.Union([Type.Null(), Type.String()], {
+          description: "create: persona (name, id or persona:<id>) that owns it.",
+        }),
       ),
       limit: Type.Optional(Type.Integer({ minimum: 1, description: "list: page size (default 25, max 100)." })),
       offset: Type.Optional(Type.Integer({ minimum: 0, description: "list: page offset from the previous footer." })),
@@ -59,92 +73,90 @@ export function controlPlaneTools(kit: ToolKit) {
       const tc = ref.current;
       if (!tc) return text("[error] no active tool context");
       await recordCall(callId, { tool: "webhook", action: params.action, ...(params.id ? { id: params.id } : {}) });
-      switch (params.action) {
-        case "create": {
-          if (!params.verification || typeof params.task !== "string") {
+      const id = params.id ?? "";
+      if (!id && (params.action === "disable" || params.action === "update"))
+        return recordResult(
+          callId,
+          { tool: "webhook", error: "id required" },
+          text(`[error] webhook ${params.action} requires \`id\`.`),
+          true,
+        );
+      try {
+        switch (params.action) {
+          case "create": {
+            if (!params.verification || typeof params.task !== "string") {
+              return recordResult(
+                callId,
+                { tool: "webhook", error: "verification and task required" },
+                text(
+                  "[error] webhook create requires `task` (what to do per event) and `verification` ({scheme, secret?}).",
+                ),
+                true,
+              );
+            }
+            const r = await tc.webhookCreate({
+              title: params.title,
+              action: params.task,
+              verification: params.verification,
+              ...(params.filters?.length ? { filters: params.filters } : {}),
+              destinationKey: params.destinationKey,
+              persona: params.persona,
+            });
+            if (isUnavailable(r)) return unavailable(callId, "webhook");
+            if (!r.ok)
+              return recordResult(callId, { tool: "webhook", error: r.code }, text(`[error] ${r.message}`), true);
+
+            const secretLine = `\nSecret (shown once — store it): ${r.secret}`;
+            const tokenUse =
+              r.webhook.verification.scheme === "token"
+                ? "\nThe sender sends the secret as `Authorization: Bearer <secret>`, or adds `?token=<secret>` to the URL if it cannot set headers."
+                : "";
             return recordResult(
               callId,
-              { tool: "webhook", error: "verification and task required" },
+              { tool: "webhook", id: r.webhook.id, url: r.url, secretShown: !!r.secret },
               text(
-                "[error] webhook create requires `task` (what to do per event) and `verification` ({scheme, secret?}).",
+                `Registered webhook ${r.webhook.id}.\nInbound URL (give to the sender verbatim): ${r.url}${secretLine}${tokenUse}\nIt won't fire until the sender is pointed at this URL.`,
               ),
-              true,
             );
           }
-          const r = await tc.webhookCreate({
-            action: params.task,
-            verification: params.verification,
-            ...(params.filters?.length ? { filters: params.filters } : {}),
-            ...(params.destinationKey !== undefined ? { destinationKey: params.destinationKey } : {}),
-          });
-          if (isUnavailable(r)) return unavailable(callId, "webhook");
-          if (!r.ok)
-            return recordResult(callId, { tool: "webhook", error: r.code }, text(`[error] ${r.message}`), true);
-
-          const secretLine = `\nSecret (shown once — store it): ${r.secret}`;
-          const tokenUse =
-            r.webhook.verification.scheme === "token"
-              ? "\nThe sender sends the secret as `Authorization: Bearer <secret>`, or adds `?token=<secret>` to the URL if it cannot set headers."
-              : "";
-          return recordResult(
-            callId,
-            { tool: "webhook", id: r.webhook.id, url: r.url, secretShown: !!r.secret },
-            text(
-              `Registered webhook ${r.webhook.id}.\nInbound URL (give to the sender verbatim): ${r.url}${secretLine}${tokenUse}\nIt won't fire until the sender is pointed at this URL.`,
-            ),
-          );
-        }
-        case "list": {
-          const r = await tc.webhookList();
-          if (isUnavailable(r)) return unavailable(callId, "webhook");
-          if (!r.length)
-            return recordResult(callId, { tool: "webhook", count: 0 }, text("(no webhooks registered here)"));
-          const { page, offset, note } = pageOf([...r].sort(listOrder), params);
-          const lines = page.map(
-            (w) =>
-              `- ${w.id} (${w.verification.scheme}${w.enabled ? "" : ", paused"}): ${previewText(w.action, WEBHOOK_ACTION_PREVIEW_CHARS)}`,
-          );
-          return recordResult(
-            callId,
-            { tool: "webhook", count: r.length, shown: page.length, ...(offset > 0 ? { offset } : {}) },
-            text([...lines, ...(note ? [`(${note})`] : [])].join("\n")),
-          );
-        }
-        case "disable": {
-          const id = typeof params.id === "string" && params.id ? params.id : null;
-          if (!id)
+          case "list": {
+            const r = await tc.webhookList();
+            if (isUnavailable(r)) return unavailable(callId, "webhook");
+            if (!r.length)
+              return recordResult(callId, { tool: "webhook", count: 0 }, text("(no webhooks registered here)"));
+            const { page, offset, note } = pageOf([...r].sort(listOrder), params);
+            const lines = page.map(
+              (w) =>
+                `- ${w.id}${w.title ? ` "${w.title}"` : ""} (${w.verification.scheme}${w.enabled ? "" : ", paused"}): ${previewText(w.action, WEBHOOK_ACTION_PREVIEW_CHARS)}`,
+            );
             return recordResult(
               callId,
-              { tool: "webhook", error: "id required" },
-              text("[error] webhook disable requires `id`."),
-              true,
+              { tool: "webhook", count: r.length, shown: page.length, ...(offset > 0 ? { offset } : {}) },
+              text([...lines, ...(note ? [`(${note})`] : [])].join("\n")),
             );
-          const r = await tc.webhookDisable(id);
-          if (isUnavailable(r)) return unavailable(callId, "webhook");
-          if (!r.ok)
-            return recordResult(callId, { tool: "webhook", error: r.code }, text(`[error] ${r.message}`), true);
-          return recordResult(callId, { tool: "webhook", id, enabled: false }, text(`Disabled webhook ${id}.`));
-        }
-        case "update": {
-          const id = typeof params.id === "string" && params.id ? params.id : null;
-          const task = typeof params.task === "string" ? params.task : "";
-          if (!id)
-            return recordResult(
-              callId,
-              { tool: "webhook", error: "id required" },
-              text("[error] webhook update requires `id` and the new `task`."),
-              true,
+          }
+          case "disable":
+            return settled(callId, "webhook", await tc.webhookDisable(id), () =>
+              recordResult(callId, { tool: "webhook", id, enabled: false }, text(`Disabled webhook ${id}.`)),
             );
-          const r = await tc.webhookUpdate(id, task);
-          if (isUnavailable(r)) return unavailable(callId, "webhook");
-          if (!r.ok)
-            return recordResult(callId, { tool: "webhook", error: r.code }, text(`[error] ${r.message}`), true);
-          return recordResult(
-            callId,
-            { tool: "webhook", id, updated: true },
-            text(`Updated webhook ${id}. The next delivery uses the new task; URL and secret are unchanged.`),
-          );
+          case "update": {
+            const r = await tc.webhookUpdate(id, {
+              ...(params.title !== undefined ? { title: params.title } : {}),
+              ...(params.task !== undefined ? { action: params.task } : {}),
+              ...(params.filters !== undefined ? { filters: params.filters } : {}),
+            });
+            return settled(callId, "webhook", r, () =>
+              recordResult(
+                callId,
+                { tool: "webhook", id, updated: true },
+                text(`Updated webhook ${id}. The next delivery uses the change; URL and secret are unchanged.`),
+              ),
+            );
+          }
         }
+      } catch (e) {
+        if (e instanceof NeedsApproval) return kit.blockOnApproval(callId, e, undefined, { tool: "webhook" });
+        throw e;
       }
     },
   });
@@ -171,17 +183,10 @@ export function controlPlaneTools(kit: ToolKit) {
         }),
       ),
       bots: Type.Optional(
-        Type.Record(
-          Type.String(),
-          Type.Object({
-            mode: Type.Union(BOT_MODES.map((m) => Type.Literal(m))),
-            rollupHours: Type.Optional(Type.Number()),
-          }),
-          {
-            description:
-              "Channel only, per bot author name: ignore, rollup (judge at most every rollupHours), action (posts are triggers), user (treat like a person).",
-          },
-        ),
+        Type.Record(Type.String(), Type.Boolean(), {
+          description:
+            "Channel only, keyed by Slack bot ID (read lists bots seen here): true lets that bot's posts wake you, false stops it. Other bots' posts are only context when a person speaks.",
+        }),
       ),
     }),
     async execute(callId, params) {
@@ -203,16 +208,15 @@ export function controlPlaneTools(kit: ToolKit) {
       const applyEdit = (current: string): { ok: true; next: string } | { ok: false; message: string } => {
         if (typeof params.old !== "string" || !params.old || typeof params.new !== "string")
           return { ok: false, message: "requires `old` (an exact passage of the current guidance) and `new`" };
-        const at = current.indexOf(params.old);
-        if (at < 0)
-          return {
-            ok: false,
-            message:
-              "found no exact match for `old` in this scope's own guidance; org policy layered above it cannot be edited",
-          };
-        if (current.indexOf(params.old, at + 1) >= 0)
-          return { ok: false, message: "found `old` more than once; include more surrounding text so it is unique" };
-        return { ok: true, next: current.slice(0, at) + params.new + current.slice(at + params.old.length) };
+        const replaced = replaceUnique(current, params.old, params.new);
+        if (replaced.ok) return { ok: true, next: replaced.text };
+        return replaced.reason === "missing"
+          ? {
+              ok: false,
+              message:
+                "found no exact match for `old` in this scope's own guidance; org policy layered above it cannot be edited",
+            }
+          : { ok: false, message: "found `old` more than once; include more surrounding text so it is unique" };
       };
 
       let scope = params.scope;
@@ -234,13 +238,16 @@ export function controlPlaneTools(kit: ToolKit) {
         if (params.action === "read") {
           const soul = tc.soulRead();
           const convoExists = !isUnavailable(soul) && !!soul.soul && soul.soul.trim().length > 0;
+          const triggers = channel!.bots ?? {};
+          const botLine = (id: string, name?: string) => `- ${id}${name ? ` (${name})` : ""}`;
+          const enabled = Object.entries(triggers).map(([id, b]) => botLine(id, b.name));
+          const others = channel!.otherBots ?? [];
           const ledger =
-            channel!.bots && Object.keys(channel!.bots).length
-              ? "\n\nBot ledger:\n" +
-                Object.entries(channel!.bots)
-                  .map(([n, b]) => `- ${n}: ${b.mode}${b.rollupHours ? ` (every ${b.rollupHours}h)` : ""}`)
-                  .join("\n")
-              : "";
+            (enabled.length ? "\n\nTrigger bots (their posts can wake you here):\n" + enabled.join("\n") : "") +
+            (others.length
+              ? "\n\nOther bots posting here recently (context only; enable with `bots`):\n" +
+                others.map((b) => botLine(b.id, b.name)).join("\n")
+              : "");
           const note = convoExists
             ? "\n\n(conversation-scope guidance also exists — read with scope=conversation)"
             : "";
@@ -324,37 +331,43 @@ export function controlPlaneTools(kit: ToolKit) {
     },
   });
 
-  const ARTIFACT_ID_DESCRIPTIONS = {
-    file: "Artifact ID.",
-    skill: "Skill id from skills list or search.",
-    deploy: "App ID or handle.",
-    cron: "Artifact ID.",
+  const SHARING = {
+    file: {
+      tool: "files",
+      id: "Artifact ID.",
+      description:
+        "Share a Files record by ID (upload a sandbox path with the helper from GET /v1/files/upload-client first).",
+    },
+    skill: {
+      tool: "skills",
+      id: "Skill id from skills list or search.",
+      description: "Grant access to an artifact you manage; view-only grantees cannot reshare.",
+    },
+    deploy: {
+      tool: "apps",
+      id: "App ID or handle.",
+      description:
+        "Change access to an app you manage: `public` (owner only), or toScope/email for signed-in access (external emails view-only).",
+    },
+    cron: {
+      tool: "cron",
+      id: "Artifact ID.",
+      description:
+        "Share a cron you own or manage. Unless it posts to a channel or group, a teammate (name or personal:<id>) gets a paused linked copy that runs as them, posts to their DM and keeps its persona until they turn it on (accept) or delete it (decline). Later edits update every unedited copy and pause it until its owner turns it back on. Channel/group crons, permission=write, or other scopes grant access to this cron itself.",
+    },
   };
   function sharingTool(type: "file" | "skill" | "deploy" | "cron"): ToolDefinition {
-    const tool = { file: "files", skill: "skills", deploy: "apps", cron: "cron" }[type];
-    let description = "Grant access to an artifact you own; grantees cannot reshare.";
-    if (type === "file")
-      description =
-        "Share a Files record by ID (upload a sandbox path with the helper from GET /v1/files/upload-client first).";
-    if (type === "deploy")
-      description =
-        "Change access to an app you own: `public`, or toScope/email for signed-in access (external emails view-only).";
+    const { tool, description } = SHARING[type];
+    const toScope = Type.String({
+      description: '"org", channel:<id>, team:<id>, personal:<id>, persona:<id>, or a teammate name.',
+    });
     return defineTool({
       name: "share",
       label: "share",
       description,
       parameters: Type.Object({
-        id: Type.String({ description: ARTIFACT_ID_DESCRIPTIONS[type] }),
-        toScope:
-          type === "deploy"
-            ? Type.Optional(
-                Type.String({
-                  description: '"org", channel:<id>, team:<id>, personal:<id>, or a teammate name.',
-                }),
-              )
-            : Type.String({
-                description: '"org", channel:<id>, team:<id>, personal:<id>, or a teammate name.',
-              }),
+        id: Type.String({ description: SHARING[type].id }),
+        toScope: type === "deploy" ? Type.Optional(toScope) : toScope,
         ...(type === "deploy"
           ? {
               email: Type.Optional(
@@ -375,10 +388,15 @@ export function controlPlaneTools(kit: ToolKit) {
             }
           : {}),
         permission: Type.Optional(
-          Type.Union([Type.Literal("read"), Type.Literal("write")], {
-            description: "read (default) or write (manage).",
+          Type.Union([Type.Literal("read"), Type.Literal("write"), Type.Literal("none")], {
+            description: "read (default), write (manage), or none (remove their access).",
           }),
         ),
+        ...(type === "cron" || ref.current?.manageApp
+          ? {}
+          : {
+              move: Type.Optional(Type.Boolean({ description: "true: move it into toScope instead of sharing." })),
+            }),
       }),
       async execute(callId, args) {
         const params = args as {
@@ -386,8 +404,9 @@ export function controlPlaneTools(kit: ToolKit) {
           toScope?: string;
           email?: string;
           public?: boolean;
-          permission?: "read" | "write";
+          permission?: "read" | "write" | "none";
           notify?: boolean;
+          move?: boolean;
         };
         const tc = ref.current;
         if (!tc) return text("[error] no active tool context");
@@ -422,6 +441,7 @@ export function controlPlaneTools(kit: ToolKit) {
           ...(params.email !== undefined ? { email: params.email } : {}),
           ...(params.permission !== undefined ? { permission: params.permission } : {}),
           ...(params.notify !== undefined ? { notify: params.notify } : {}),
+          ...(params.move ? { move: true } : {}),
         });
         if (isUnavailable(r)) return unavailable(callId, tool);
         if (!r.ok) {
@@ -435,32 +455,47 @@ export function controlPlaneTools(kit: ToolKit) {
             true,
           );
         }
-        let invitationNote = "";
-        if (params.notify === false) invitationNote = " No DM or invitation email sent.";
-        else if (r.invitation?.emailSent) invitationNote = " App invitation email sent.";
-        else if (r.invitation?.alreadyShared) invitationNote = " Already shared; no duplicate email sent.";
-        else if (r.invitation)
-          invitationNote = ` Access granted, but invitation email was not sent: ${r.invitation.emailProblem ?? "delivery unavailable"}`;
-        if (r.invitation?.appUrl) invitationNote += ` App link: ${r.invitation.appUrl}`;
+        const invitationNote = (() => {
+          if (r.copy?.existed) return ` They already have linked copy ${r.copy.id}.`;
+          if (r.copy)
+            return ` Their linked copy ${r.copy.id} waits, paused, until they accept it; they were told in their DM.${r.copy.note ? ` ${r.copy.note}` : ""}`;
+          const link = r.invitation?.appUrl ? ` App link: ${r.invitation.appUrl}` : "";
+          if (params.notify === false) return ` No DM or invitation email sent.${link}`;
+          if (r.invitation?.emailSent) return ` App invitation email sent.${link}`;
+          if (r.invitation?.alreadyShared) return ` Already shared; no duplicate email sent.${link}`;
+          if (r.invitation)
+            return ` Access granted, but invitation email was not sent: ${r.invitation.emailProblem ?? "delivery unavailable"}${link}`;
+          return "";
+        })();
         return recordResult(
           callId,
           { tool, action: "share", verb: r.verb, type: r.type, id: r.id, target: r.target.scope },
           text(
-            `Shared ${r.type} ${r.id} → ${r.target.label}${r.verb === "share" ? ` (${r.permission})` : ""}.${invitationNote}`,
+            r.verb === "unshare"
+              ? `Removed ${r.target.label}'s access to ${ARTIFACT_NOUN[type]} ${r.id}.`
+              : `${r.verb === "move" ? "Moved" : "Shared"} ${ARTIFACT_NOUN[type]} ${r.id} → ${r.target.label}${r.verb === "share" ? ` (${r.permission})` : ""}.${invitationNote}`,
           ),
         );
       },
     });
   }
 
+  const adminRole = ref.current?.admin?.role;
+  let exposedAdminOps: Record<string, (typeof adminOperations)[keyof typeof adminOperations]> = {
+    whoami: adminOperations.whoami,
+  };
+  if (ref.current === null || (ref.current.admin?.operationsAvailable && adminRole !== "owner")) {
+    exposedAdminOps = adminOperations;
+  } else if (ref.current.admin?.operationsAvailable) {
+    exposedAdminOps = Object.fromEntries(
+      Object.entries(adminOperations).filter(([action]) => OWNER_ADMIN_ACTIONS.has(action)),
+    );
+  }
+
   const admin = resourceTool(
     "admin",
     Object.fromEntries(
-      Object.entries(
-        ref.current === null || ref.current.admin?.operationsAvailable
-          ? adminOperations
-          : { whoami: adminOperations.whoami },
-      ).map(([action, operation]) => [
+      Object.entries(exposedAdminOps).map(([action, operation]) => [
         action,
         defineTool({
           name: action,
@@ -497,7 +532,9 @@ export function controlPlaneTools(kit: ToolKit) {
 
   if (ref.current === null || ref.current.admin?.operationsAvailable)
     admin.description =
-      "Admin API; authority is rechecked on every call and audited. Private content needs the admin in a DM or Open conversation; a cron, webhook or loop fire carries its owner's authority. Admin-role changes, impersonation, identity links and teammate invitations are portal-only. Confirm every mutation, report exactly what changed, and disclose only what this conversation needs. Never put secrets in arguments.\n\n" +
+      (adminRole === "owner"
+        ? "Admin API (org owner); authority is rechecked on every call and audited. Org-wide settings, org memory, models, connectors, spend, and member roster/external invites are available; reading other people's private content requires org_admin. Teammate invitations are portal-only. Confirm every mutation and report exactly what changed. Never put secrets in arguments.\n\n"
+        : "Admin API; authority is rechecked on every call and audited. Private content needs the admin in a DM or Open conversation; a cron, webhook or loop fire carries its owner's authority. Impersonation, identity links and teammate invitations are portal-only. Confirm every mutation, report exactly what changed, and disclose only what this conversation needs. Never put secrets in arguments.\n\n") +
       admin.description;
 
   return { webhook, guidance, sharingTool, admin };

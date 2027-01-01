@@ -1,8 +1,7 @@
 import type { OAuthToken, OAuthRefresh } from "../credentials/keychain.ts";
 import { createEnvSecretSource, type SecretSource } from "../credentials/secret-source.ts";
-import { randomUUID, randomBytes, createHash } from "node:crypto";
+import { randomBytes, createHash } from "node:crypto";
 import { decodeJwt } from "jose";
-import { mintSignedPayload, verifySignedPayload } from "../auth/signed-token.ts";
 import { reportFailureAs, swallow } from "../util/errors.ts";
 import { isObj } from "../util/objects.ts";
 import { perTenant } from "../tenants/cache.ts";
@@ -53,7 +52,7 @@ export interface OAuthProviderConfig {
   clientSecretEnv: string;
   redirectPath: string;
   consentMode: ConsentMode;
-  egressRule: string[];
+  hostedDomainEnv?: string;
   setupGuide: OAuthSetupGuide;
   scopeParam?: string;
   authParams?: Record<string, string>;
@@ -74,7 +73,7 @@ export type FetchLike = (
 
 const realFetch: FetchLike = (url, init) => publicFetch(url, { ...init, signal: AbortSignal.timeout(15_000) });
 
-function parseScopes(raw: unknown): string[] | undefined {
+function grantedScopesOf(raw: unknown): string[] | undefined {
   if (Array.isArray(raw)) return raw.map(String);
   if (typeof raw === "string" && raw.trim()) return raw.trim().split(/\s+/);
   return undefined;
@@ -89,7 +88,7 @@ function toToken(
   const access = String(raw.access_token ?? "");
   const refresh = raw.refresh_token ? String(raw.refresh_token) : fallbackRefresh;
   const expiresIn = typeof raw.expires_in === "number" ? raw.expires_in : undefined;
-  const scopes = grantedScopes ?? parseScopes(raw.scope);
+  const scopes = grantedScopes ?? grantedScopesOf(raw.scope);
   return {
     accessToken: access,
     ...(refresh ? { refreshToken: refresh } : {}),
@@ -222,7 +221,7 @@ const slackExchange: OAuthExchangeAdapter = async ({ provider, client, code, red
   const authedUser = (raw.authed_user ?? {}) as Record<string, unknown>;
   const access = String(authedUser.access_token ?? raw.access_token ?? "");
   if (!access) throw new Error("slack oauth returned no usable token (no user or bot token granted)");
-  const grantedScopes = parseScopes(authedUser.scope) ?? parseScopes(raw.scope);
+  const grantedScopes = grantedScopesOf(authedUser.scope) ?? grantedScopesOf(raw.scope);
   return { hosts: provider.hosts, token: { accessToken: access, ...(grantedScopes ? { grantedScopes } : {}) } };
 };
 
@@ -263,17 +262,9 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
     ],
     clientIdEnv: "GOOGLE_OAUTH_CLIENT_ID",
     clientSecretEnv: "GOOGLE_OAUTH_CLIENT_SECRET",
+    hostedDomainEnv: "GOOGLE_WORKSPACE_DOMAIN",
     redirectPath: "google/callback",
     consentMode: "standard",
-    egressRule: [
-      "gmail.googleapis.com",
-      "www.googleapis.com",
-      "sheets.googleapis.com",
-      "docs.googleapis.com",
-      "slides.googleapis.com",
-      "oauth2.googleapis.com",
-      "accounts.google.com",
-    ],
     authParams: { access_type: "offline", prompt: "consent" },
     exchange: googleExchange,
     setupGuide: {
@@ -291,6 +282,31 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
     },
   },
 
+  microsoft: {
+    label: "Microsoft 365",
+    hosts: ["graph.microsoft.com"],
+    authUrl: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+    tokenUrl: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+    scopes: ["offline_access", "User.Read", "Mail.ReadWrite", "Mail.Send", "Files.ReadWrite.All"],
+    clientIdEnv: "MICROSOFT_OAUTH_CLIENT_ID",
+    clientSecretEnv: "MICROSOFT_OAUTH_CLIENT_SECRET",
+    redirectPath: "microsoft/callback",
+    consentMode: "standard",
+    setupGuide: {
+      console: "Microsoft Entra admin center → App registrations",
+      url: "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade",
+      steps: [
+        "Open the app registration people sign in with (or create a Web app registration).",
+        "Under Authentication, add the redirect URI shown below as a Web redirect URI.",
+        "Under API permissions, add the Microsoft Graph delegated permissions offline_access, User.Read, Mail.ReadWrite, Mail.Send and Files.ReadWrite.All.",
+        "Choose Grant admin consent so people connect at sign-in without a consent prompt.",
+        "Under Certificates & secrets, create a client secret, then paste the Application (client) ID + secret below.",
+      ],
+      scopesRationale:
+        "Mail.ReadWrite/Mail.Send back Outlook mail, Files.ReadWrite.All backs OneDrive and SharePoint files, offline_access keeps the connection after the session ends.",
+    },
+  },
+
   slack: {
     label: "Slack",
     hosts: ["slack.com"],
@@ -299,8 +315,10 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
     scopes: [
       "users:read",
       "channels:read",
+      "channels:write",
       "channels:history",
       "groups:read",
+      "groups:write",
       "groups:history",
       "im:read",
       "im:write",
@@ -309,6 +327,7 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
       "mpim:write",
       "mpim:history",
       "chat:write",
+      "files:write",
       "canvases:read",
       "canvases:write",
       "search:read",
@@ -319,7 +338,6 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
     clientSecretEnv: "SLACK_OAUTH_CLIENT_SECRET",
     redirectPath: "slack/callback",
     consentMode: "standard",
-    egressRule: ["slack.com"],
     scopeParam: "user_scope",
     exchange: slackExchange,
     refresh: null,
@@ -334,7 +352,7 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
         "Paste the Client ID + Client secret below.",
       ],
       scopesRationale:
-        "User-token scopes let the agent read/post, search, and edit canvases as the connecting user, not a bot.",
+        "As the connecting user, the agent can read, post, search, edit canvases, and create and manage public and private channels.",
     },
   },
 
@@ -348,7 +366,6 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
     clientSecretEnv: "NOTION_OAUTH_CLIENT_SECRET",
     redirectPath: "notion/callback",
     consentMode: "standard",
-    egressRule: ["api.notion.com"],
     authParams: { owner: "user" },
     exchange: notionExchange,
     refresh: null,
@@ -375,7 +392,6 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
     clientSecretEnv: "LINEAR_OAUTH_CLIENT_SECRET",
     redirectPath: "linear/callback",
     consentMode: "standard",
-    egressRule: ["api.linear.app"],
     setupGuide: {
       console: "Linear → Settings → API → OAuth applications",
       url: "https://linear.app/settings/api/applications",
@@ -406,7 +422,6 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
     clientSecretEnv: "DROPBOX_OAUTH_CLIENT_SECRET",
     redirectPath: "dropbox/callback",
     consentMode: "standard",
-    egressRule: ["api.dropboxapi.com", "content.dropboxapi.com", "www.dropbox.com"],
     authParams: { token_access_type: "offline" },
     setupGuide: {
       console: "Dropbox App Console → Create app",
@@ -432,7 +447,6 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
     clientSecretEnv: "GITHUB_OAUTH_CLIENT_SECRET",
     redirectPath: "github/callback",
     consentMode: "github_app",
-    egressRule: ["api.github.com", "github.com"],
     exchange: github.exchange,
     refresh: github.refresh,
     setupGuide: {
@@ -458,7 +472,6 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
     clientSecretEnv: "X_OAUTH_CLIENT_SECRET",
     redirectPath: "x/callback",
     consentMode: "standard",
-    egressRule: ["api.x.com"],
     pkce: true,
     exchange: x.exchange,
     refresh: x.refresh,
@@ -486,7 +499,6 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
     clientSecretEnv: "ZOOM_OAUTH_CLIENT_SECRET",
     redirectPath: "zoom/callback",
     consentMode: "standard",
-    egressRule: ["api.zoom.us"],
     exchange: zoom.exchange,
     refresh: zoom.refresh,
     setupGuide: {
@@ -503,6 +515,10 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
     },
   },
 };
+
+export function keychainRowPath(provider: string): string {
+  return `/keychain/${encodeURIComponent(provider)}`;
+}
 
 export function oauthCallbackUrl(base: string, provider: string): string {
   return `${base.replace(/\/$/, "")}/v1/connectors/oauth/${encodeURIComponent(provider)}/callback`;
@@ -565,7 +581,6 @@ export function setPublicOAuthClients(clients: PublicOAuthClient[]): void {
       clientSecretEnv: "",
       redirectPath: `${c.name}/callback`,
       consentMode: "standard",
-      egressRule: [],
       pkce: true,
       mcpLabel: c.label,
       ...(c.resource ? { authParams: { resource: c.resource } } : {}),
@@ -608,7 +623,7 @@ export function createSecretClientResolver(secrets: SecretSource = createEnvSecr
     const [id, secret, hostedDomain] = await Promise.all([
       secrets.get(p.clientIdEnv),
       secrets.get(p.clientSecretEnv),
-      providerName === "google" ? secrets.get("GOOGLE_WORKSPACE_DOMAIN") : undefined,
+      p.hostedDomainEnv ? secrets.get(p.hostedDomainEnv) : undefined,
     ]);
     if (!id || !secret) throw new Error(`provider not configured — set ${p.clientIdEnv} and ${p.clientSecretEnv}`);
     return { id, secret, clientRef: `env:${providerName}`, ...(hostedDomain ? { hostedDomain } : {}) };
@@ -627,54 +642,6 @@ export interface OAuthState {
   clientRef?: string;
   codeVerifier?: string;
   consentLinkId?: string;
-}
-
-function isOAuthState(v: unknown): v is OAuthState {
-  if (typeof v !== "object" || v === null) return false;
-  const s = v as OAuthState;
-  return (
-    typeof s.provider === "string" &&
-    typeof s.principalId === "string" &&
-    typeof s.redirectUri === "string" &&
-    typeof s.issuedAt === "number" &&
-    typeof s.nonce === "string" &&
-    (s.returnTo === undefined || typeof s.returnTo === "string") &&
-    (s.orgId === undefined || typeof s.orgId === "string") &&
-    (s.accountType === undefined || isAccountType(s.accountType)) &&
-    (s.clientRef === undefined || typeof s.clientRef === "string") &&
-    (s.codeVerifier === undefined || typeof s.codeVerifier === "string") &&
-    (s.consentLinkId === undefined || typeof s.consentLinkId === "string")
-  );
-}
-
-export function sealOAuthState(
-  state: Omit<OAuthState, "issuedAt" | "nonce"> & { issuedAt?: number; nonce?: string },
-  opts: { secret: string; now?: () => number } = { secret: "" },
-): Promise<string> {
-  if (!opts.secret) throw new Error("OAuth state secret required");
-  return mintSignedPayload(
-    {
-      ...state,
-      issuedAt: state.issuedAt ?? (opts.now ?? Date.now)(),
-      nonce: state.nonce ?? randomUUID(),
-    },
-    opts.secret,
-  );
-}
-
-export async function openOAuthState(
-  sealed: string,
-  opts: { secret: string; now?: () => number; maxAgeMs?: number },
-): Promise<OAuthState> {
-  if (!opts.secret) throw new Error("OAuth state secret required");
-  const parsed = await verifySignedPayload(sealed, opts.secret);
-  if (!isOAuthState(parsed)) throw new Error("invalid OAuth state");
-  const now = (opts.now ?? Date.now)();
-  const maxAgeMs = opts.maxAgeMs ?? 10 * 60_000;
-  if (parsed.issuedAt > now + 60_000 || now - parsed.issuedAt > maxAgeMs) {
-    throw new Error("expired OAuth state");
-  }
-  return parsed;
 }
 
 export function scopesFor(p: OAuthProviderConfig, client: ResolvedClient): string[] {

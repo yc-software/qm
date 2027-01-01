@@ -8,6 +8,7 @@ import { CAPABILITY_TTL_MS, CONTROL_PLANE_AUD, mintCapabilityToken } from "../sr
 import { scopeId } from "../src/types.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { testCore } from "./support/build-app.ts";
 
 const SECRET = "deploy-always-on-route-secret".repeat(2);
 
@@ -21,6 +22,8 @@ describe("deployment always-on route", () => {
       {
         actorId,
         scopeId: scopeId("personal", actorId),
+        audienceScopeId: scopeId("personal", actorId),
+        internalAudience: true,
         aud: CONTROL_PLANE_AUD,
         exp: Date.now() + CAPABILITY_TTL_MS,
       },
@@ -47,6 +50,7 @@ describe("deployment always-on route", () => {
     };
     const app = {
       authorizesCapabilityScope: async () => true,
+      roomAudience: async () => ({ internalRoom: true, members: [], audienceSets: [] }),
       getApp: async (id: string) => (id === publishedApp.id || id === publishedApp.name ? publishedApp : null),
       canManageApp: async (_id: string, caller: { actorId: string }) => caller.actorId === "U1",
       setAppAlwaysOn: async (_id: string, alwaysOn: boolean) => {
@@ -54,7 +58,11 @@ describe("deployment always-on route", () => {
         return { ...publishedApp, ...(alwaysOn ? { alwaysOn: true } : {}) };
       },
     } as unknown as App;
-    server = createServer(app, { replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()), signingSecret: SECRET });
+    server = createServer(app, {
+      ...testCore(),
+      replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
+      signingSecret: SECRET,
+    });
     await new Promise<void>((resolve) => server.listen(0, resolve));
     base = `http://localhost:${(server.address() as AddressInfo).port}`;
   });

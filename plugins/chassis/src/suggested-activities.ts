@@ -5,9 +5,19 @@ export interface SuggestedActivity {
   title: string;
   prompt: string;
   icon: string;
+  source?: string;
 }
 
-function validIcon(value: string): boolean {
+interface AppActivity extends SuggestedActivity {
+  replaces?: string;
+}
+
+export interface ActivitySeeds {
+  activities: SuggestedActivity[];
+  apps: Record<string, AppActivity[]>;
+}
+
+export function validActivityIcon(value: string): boolean {
   if ([...activityIcons, "yc"].includes(value)) return true;
   return (
     value.length <= 32 &&
@@ -18,16 +28,17 @@ function validIcon(value: string): boolean {
 
 export function parseSuggestedActivities(value: string | undefined): SuggestedActivity[] {
   if (!value?.trim()) return [];
-  const invalid = () =>
+  const invalid = (cause?: unknown) =>
     new Error(
       "WEB_UI_SUGGESTED_ACTIVITIES must be a JSON array of up to 12 unique activities with id, title, prompt, and icon",
+      { cause },
     );
   if (value.length > 20_000) throw invalid();
   let parsed: unknown;
   try {
     parsed = JSON.parse(value);
-  } catch {
-    throw invalid();
+  } catch (error) {
+    throw invalid(error);
   }
   if (!Array.isArray(parsed) || parsed.length > 12) throw invalid();
   const ids = new Set<string>();
@@ -45,7 +56,7 @@ export function parseSuggestedActivities(value: string | undefined): SuggestedAc
       !prompt.trim() ||
       prompt.length > 1200 ||
       typeof icon !== "string" ||
-      !validIcon(icon)
+      !validActivityIcon(icon)
     )
       throw invalid();
     ids.add(id);

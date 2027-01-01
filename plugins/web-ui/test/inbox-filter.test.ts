@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { readFileSync } from "node:fs";
 import { VirtualConsole } from "jsdom";
-import { createInboxFixture, until } from "./inbox-composer-fixture.ts";
+import { createInboxFixture } from "./inbox-composer-fixture.ts";
+import { until } from "./until.ts";
 
 const verdict = (state: "needs_reply" | "resolved" | "noise") => ({ state, reason: `${state} because` });
 
@@ -41,7 +42,7 @@ async function inboxUi(t: TestContext) {
   });
   await vite.ssrLoadModule("/src/shell.ts");
   const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
-  appState.me = { user: "alice", org: "test", permissions: ["inbox"] };
+  appState.me = { user: "alice", personalScope: "personal:alice", org: "test", permissions: ["inbox"] };
   const inbox = await vite.ssrLoadModule("/src/inbox.ts");
   reset = inbox.resetInboxState;
   const mount = (options = {}) => {

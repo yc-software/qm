@@ -6,14 +6,14 @@ export function slackReturnTest(outcome: "success" | "expired" | "cancelled" | "
   test(`Slack callback survives real router boot: ${outcome}`, async () => {
     const h = await harness({
       welcome: session,
-      path: `${session ? "/s/sess-deep?" : "/settings?"}slackReturn=qa-slack-nonce${outcome === "cancelled" ? "&error=access_denied" : ""}`,
+      path: `${session ? "/s/sess-deep?" : "/settings/connections?"}slackReturn=qa-slack-nonce${outcome === "cancelled" ? "&error=access_denied" : ""}`,
       slackReturn: outcome,
     });
     try {
       h.releaseSessions();
       await h.boot();
       const expected = {
-        success: /Your Slack account is linked/,
+        success: /Slack\s*Alice · Acme\s*Connected/,
         cancelled: /authorization was cancelled/,
         expired: /expired or was started in another/,
         "wrong-account": /expired or was started in another/,

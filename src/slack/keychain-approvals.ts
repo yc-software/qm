@@ -6,73 +6,55 @@ import { updateSlackMessage } from "./messaging.ts";
 import { escapeSlackText } from "./mrkdwn.ts";
 import { findPostedByKey, postWithVerify, slackReplyArgs } from "./delivery.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
-import { trimTrailingSlashes } from "../util/text.ts";
-import { slackButton } from "./approval-cards.ts";
+import { approvalOriginUrl, contextBlock, decisionLine, slackButton, slackLink } from "./approval-cards.ts";
 import {
   KEYCHAIN_ACTION_IDS,
-  keychainButtons,
   keychainCardWording,
   keychainDecision,
+  type ApprovalDecisionRecord,
 } from "../surfaces/approval-cards.ts";
+
+function keychainDecided(view: KeychainApprovalView): ApprovalDecisionRecord {
+  if (view.ask.status === "approved") return { decision: view.mode === "standing" ? "always" : "once", state: "done" };
+  return { decision: "deny", state: view.ask.status === "declined" ? "done" : "inactive" };
+}
 
 export function keychainApprovalMessage(
   view: KeychainApprovalView,
   originUrl?: string,
 ): { text: string; blocks: Array<Record<string, unknown>> } {
   const { ask } = view;
-  const place = `in ${escapeSlackText(view.conversation).replaceAll("|", "&#124;")}`;
-  const origin =
-    originUrl && /^https?:\/\//.test(originUrl)
-      ? `<${originUrl.replaceAll("|", "%7C").replaceAll(">", "%3E")}|${place}>`
-      : place;
-  const { pending, duration, status } = keychainCardWording(view);
-  const summary = `Use your *${escapeSlackText(view.service.slice(0, 150))}* credential ${origin}${duration}.`;
-  const text = pending
-    ? `Approval needed: use your ${view.service} credential in ${view.conversation}${duration}.`
-    : status;
-  const blocks: Array<Record<string, unknown>> = [
-    {
-      type: "section",
-      text: {
-        type: "mrkdwn",
-        text: `${pending ? ":lock: *Approval needed.*" : `*${status}*`}\n${summary}`,
+  const { pending, standing } = keychainCardWording(view);
+  const where = `in ${escapeSlackText(view.conversation).replaceAll("|", "&#124;")}`;
+  const credential = `${escapeSlackText(view.service.slice(0, 150))} credential`;
+  if (!pending) {
+    const decided = keychainDecided(view);
+    const granted = decided.decision === "always" && decided.state === "done";
+    const covers = granted ? [`Covers ${standing}.`] : [];
+    return {
+      text: [decisionLine(decided, `${credential} ${where}`), ...covers].join("\n"),
+      blocks: [decisionLine(decided, `${credential} ${slackLink(originUrl, where)}`), ...covers].map(contextBlock),
+    };
+  }
+  const always = ask.requestedMode !== "once";
+  const allow = { actionId: "keychain_allow_once", value: ask.id, label: "Allow" };
+  const allowAlways = { actionId: "keychain_allow_always", value: ask.id, label: "Always allow" };
+  return {
+    text: `Use your ${credential} ${where}?`,
+    blocks: [
+      { type: "section", text: { type: "mrkdwn", text: `Use your *${credential}* ${slackLink(originUrl, where)}?` } },
+      contextBlock(`Always allow covers ${standing}.`),
+      {
+        type: "actions",
+        block_id: `keychain_ask:${ask.id}`,
+        elements: [
+          always ? allow : { ...allow, style: "primary" as const },
+          always ? { ...allowAlways, style: "primary" as const } : allowAlways,
+          { actionId: "keychain_deny", value: ask.id, label: "Decline" },
+        ].map(slackButton),
       },
-    },
-  ];
-  if (pending) {
-    blocks.push({
-      type: "context",
-      elements: [
-        {
-          type: "mrkdwn",
-          text: "Forwarded copy? Click the original message's timestamp above to approve or deny. Buttons only work on the original message.",
-        },
-      ],
-    });
-    blocks.push({
-      type: "actions",
-      block_id: `keychain_ask:${ask.id}`,
-      elements: keychainButtons(ask).map(slackButton),
-    });
-  }
-  return { text, blocks };
-}
-
-export async function keychainApprovalOrigin(
-  view: KeychainApprovalView,
-  client: any,
-  webUrl?: string,
-): Promise<string | undefined> {
-  if (view.slack) {
-    const result = await client.chat
-      .getPermalink({ channel: view.slack.channel, message_ts: view.slack.ts })
-      .catch(swallowAs("slack: approval origin link", null));
-    if (typeof result?.permalink === "string") return result.permalink;
-  }
-  if (!webUrl || !view.sessionId) return undefined;
-  const url = new URL(`${trimTrailingSlashes(webUrl)}/s/${encodeURIComponent(view.sessionId)}`);
-  if (view.seq !== undefined) url.searchParams.set("seq", String(view.seq));
-  return url.toString();
+    ],
+  };
 }
 
 export async function deliverKeychainCard(
@@ -81,15 +63,17 @@ export async function deliverKeychainCard(
   delivery: { idempotencyKey?: string; destination: { keychainAskId?: string } },
   channel: string,
   threadTs: string | undefined,
-  webUrl?: string,
+  appPersonaId: string | undefined,
+  chatWebUrl?: string,
 ): Promise<void> {
   const id = delivery.destination.keychainAskId!;
   const view = await core.keychainApprovals?.card(id);
   if (!view) return;
-  const card = keychainApprovalMessage(view, await keychainApprovalOrigin(view, client, webUrl));
+  const card = keychainApprovalMessage(view, await approvalOriginUrl(view, client, chatWebUrl));
   const key = `ask:${id}:notice`;
   if (delivery.idempotencyKey === key) {
-    await postWithVerify(client, { ...slackReplyArgs(channel, card.text, threadTs), blocks: card.blocks }, key, {
+    const args = slackReplyArgs(channel, card.text, threadTs, { appPersonaId, unfurlLinks: false });
+    await postWithVerify(client, { ...args, blocks: card.blocks }, key, {
       verifyFirst: true,
     });
     return;
@@ -101,7 +85,7 @@ export async function deliverKeychainCard(
 
 export function registerKeychainApprovalActions(
   app: { action(pattern: RegExp, handler: (args: any) => Promise<void>): void },
-  deps: { core: SlackCoreClient; directory: Directory; webUiPublicUrl?: string },
+  deps: { core: SlackCoreClient; directory: Directory; chatWebUrl?: string },
 ): void {
   app.action(/^keychain_/, async ({ ack, body, action, client }) => {
     await ack();
@@ -129,7 +113,7 @@ export function registerKeychainApprovalActions(
       const actor = await deps.directory.classifyActor(client, clickerId);
       const decision = keychainDecision(parsed.actionId);
       const view = await deps.core.keychainApprovals.decide(parsed.value, actor, decision);
-      const origin = await keychainApprovalOrigin(view, client, deps.webUiPublicUrl);
+      const origin = await approvalOriginUrl(view, client, deps.chatWebUrl);
       const card = keychainApprovalMessage(view, origin);
       if (channel && messageTs) {
         await updateSlackMessage(client, channel, messageTs, card.text, card.blocks);

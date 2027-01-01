@@ -1,0 +1,33 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { tidyMeetingTranscript, type MeetingLine } from "../src/meeting-transcript.ts";
+
+const line = (seq: number, speaker: MeetingLine["speaker"], text: string): MeetingLine => ({
+  seq,
+  speaker,
+  text,
+  at: seq * 1_000,
+});
+
+test("tidies capture artifacts and repeated phrases without changing the recording", () => {
+  const raw = Object.freeze([
+    Object.freeze(line(1, "me", "- Um, did you† see† the latest mockup?")),
+    line(2, "others", "I can review it. I can review it. I can review it."),
+  ]);
+  assert.deepEqual(tidyMeetingTranscript(raw), [
+    line(1, "me", "did you see the latest mockup?"),
+    line(2, "others", "I can review it."),
+  ]);
+  assert.equal(raw[0]!.text, "- Um, did you† see† the latest mockup?");
+});
+
+test("keeps short reactions, ordinary emphasis, cross-speaker repeats and real apostrophes", () => {
+  const raw = [
+    line(1, "others", "Good morning."),
+    line(2, "me", "Good morning. These are James’ notes, Jess’ edits, and Chris’ sketches. It’s very, very useful."),
+    line(3, "others", "We can send you the revised mockup tomorrow."),
+    line(4, "me", "We can send you the revised mockup tomorrow."),
+    line(5, "me", "We should stop? We should stop! The suffix is “um”, not “us”."),
+  ];
+  assert.deepEqual(tidyMeetingTranscript(raw), raw);
+});

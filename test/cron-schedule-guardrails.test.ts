@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { normalizeSchedule, validateUserSchedule } from "../src/cron/schedule.ts";
+import { normalizeSchedule, userScheduleFromBody, validateUserSchedule } from "../src/cron/schedule.ts";
 
 const now = Date.UTC(2026, 6, 1, 12, 0, 0);
 const DAY = 24 * 60 * 60 * 1000;
@@ -15,6 +15,14 @@ test("rejects a weekly everyMs interval", () => {
 
 test("rejects recurring schedules faster than once a minute", () => {
   assert.throws(() => validateUserSchedule({ everyMs: 59_999 }), /at least 60000ms/);
+});
+
+test("a bounded interval cannot silently become unbounded or end before its first slot", () => {
+  const input = { everyMs: 60_000, until: now + DAY };
+  assert.deepEqual(userScheduleFromBody(input), input);
+  assert.equal(userScheduleFromBody({ ...input, until: "tomorrow" }), null);
+  assert.throws(() => normalizeSchedule({ until: now, firstFireAt: now }, now), /requires schedule.everyMs/);
+  assert.throws(() => normalizeSchedule({ ...input, until: now }, now), /schedule.until/);
 });
 
 test("allows a sub-day polling interval", () => {

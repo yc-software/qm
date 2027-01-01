@@ -1,15 +1,58 @@
 import type { ToolContext } from "../../tools/primitives.ts";
 
-export function externalTools(tools: ToolContext, authorizeSandbox?: (id: string) => Promise<unknown>): ToolContext {
+const PRIVATE_CONTINUATION_DENIAL =
+  "This operation requires private access. Continue in the requesting person's DM with [[continue-private: task]].";
+
+export const GUEST_CHAT_DENIAL =
+  "This operation isn't available while guests are in this chat. Tell the requester to ask you in a private chat instead.";
+
+export function externalTools(
+  tools: ToolContext,
+  authorizeSandbox?: (id: string) => Promise<unknown>,
+  denial: string = PRIVATE_CONTINUATION_DENIAL,
+  connectors = false,
+  allowGuestActions = false,
+): ToolContext {
   const denied = (): never => {
-    throw new Error(
-      "This operation requires private access. Continue in the requesting person's DM with [[continue-private: task]].",
-    );
+    throw new Error(denial);
   };
-  const allowed = new Set(["attach", "history", "historyOpen"]);
+  const allowed: Set<PropertyKey> = new Set<keyof ToolContext>([
+    "attach",
+    "history",
+    "historyOpen",
+    ...(allowGuestActions
+      ? ([
+          "read",
+          "write",
+          "backgroundStart",
+          "backgroundPoll",
+          "backgroundStop",
+          "backgroundList",
+          "backgroundWrite",
+          "listSkills",
+          "skill",
+          "publish",
+          "manageApp",
+          "shareArtifact",
+          "setAppPublic",
+          "cronCreate",
+          "cronList",
+          "cronGet",
+          "cronRuns",
+          "cronPatch",
+          "cronNote",
+          "cronDelete",
+          "cronSetEnabled",
+          "cronRun",
+          "cronRetarget",
+        ] as const)
+      : []),
+    ...(connectors ? (["mcpTools", "callMcpTool", "mcpToolNeedsApproval"] as const) : []),
+  ]);
   return new Proxy(tools, {
     get(target, property, receiver) {
       if (property === "sessionSyscalls" || property === "runtime") return undefined;
+      if (property === "scratchAvailable") return false;
       if (property === "execute")
         return async (command: string, opts?: Parameters<ToolContext["execute"]>[1]) => {
           if (opts?.scratch) return denied();
@@ -33,7 +76,7 @@ export function externalTools(tools: ToolContext, authorizeSandbox?: (id: string
           if (sandboxId) return denied();
           return target.computerStatus();
         };
-      if (allowed.has(String(property))) return Reflect.get(target, property, receiver);
+      if (allowed.has(property)) return Reflect.get(target, property, receiver);
       const value = Reflect.get(target, property, receiver);
       return typeof value === "function" ? denied : undefined;
     },

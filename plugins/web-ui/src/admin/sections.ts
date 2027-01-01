@@ -1,17 +1,33 @@
 import { errMessage } from "../../../chassis/src/errors.ts";
-import { webFetch } from "../core-bridge.ts";
+import { webFetch } from "../core-fetch.ts";
+
+const ORGANIZATION_VIEWS = {
+  governance: "owner",
+  models: "owner",
+  credentials: "owner",
+  connectors: "owner",
+  "slack-settings": "owner",
+  "discord-settings": "org_admin",
+  "teams-settings": "owner",
+  customize: "owner",
+  users: "owner",
+  spend: "owner",
+} satisfies Record<string, "owner" | "org_admin">;
 
 export const ADMIN_SECTIONS = [
-  {
-    label: "Organization",
-    views: ["governance", "models", "credentials", "connectors", "slack-settings", "customize", "users", "spend"],
-  },
+  { label: "Organization", views: Object.keys(ORGANIZATION_VIEWS) },
   { label: "Logs", views: ["history", "judgments", "errors", "audit", "egress"] },
   { label: "Artifacts", views: ["files", "skills", "memory", "apps", "crons"] },
 ];
 
+export const OWNER_VIEWS = new Set([
+  ...Object.entries(ORGANIZATION_VIEWS).flatMap(([view, role]) => (role === "owner" ? [view] : [])),
+  "onboarding",
+]);
+
 const ADMIN_VIEWS = new Set([
   ...ADMIN_SECTIONS.flatMap((section) => section.views),
+  "connections",
   "my-spend",
   "onboarding",
   "user",
@@ -21,6 +37,7 @@ const ADMIN_VIEWS = new Set([
 
 export const VIEW_TITLE: Record<string, string> = {
   general: "General",
+  connections: "My connections",
   "my-spend": "My spend",
   onboarding: "Onboarding",
   governance: "Governance",
@@ -41,7 +58,9 @@ export const VIEW_TITLE: Record<string, string> = {
   skills: "Skills",
   crons: "Crons",
   apps: "Apps",
-  "slack-settings": "Slack",
+  "slack-settings": "Slack workspace",
+  "discord-settings": "Discord",
+  "teams-settings": "Microsoft Teams",
   judgments: "Judgments",
   ackemoji: "Ack emoji",
 };
@@ -69,7 +88,7 @@ export function settingsRoute(base: string) {
   return { view, params, session, pathScope: history && kind === "scopes" ? decode(id) : null };
 }
 
-interface AdminResponse<T = any> {
+export interface AdminResponse<T = any> {
   ok: boolean;
   status: number;
   data: T;
@@ -84,6 +103,8 @@ export interface AdminPage {
   session: string | null;
   params: URLSearchParams;
   apiBase: string;
+  fullAdmin: boolean;
+  developer: boolean;
   api: <T = any>(method: string, path: string, body?: unknown) => Promise<AdminResponse<T>>;
   href: (view: string, params?: Record<string, string | number | null | undefined>, path?: string) => string;
   go: (url: string, replace?: boolean) => void;
@@ -100,6 +121,8 @@ const pages = {
   customize: () => import("./settings.ts"),
   connectors: () => import("./integrations.ts"),
   "slack-settings": () => import("./integrations.ts"),
+  "discord-settings": () => import("./discord.ts"),
+  "teams-settings": () => import("./teams.ts"),
   users: () => import("./users.ts"),
   user: () => import("./users.ts"),
   keychain: () => import("./users.ts"),
@@ -160,6 +183,8 @@ export function adminMounter(options: {
   base: string;
   apiBase: string;
   org: () => string;
+  fullAdmin?: () => boolean;
+  developer?: () => boolean;
   host: (view: string) => HTMLElement;
   go: (url: string, replace?: boolean) => void;
 }): () => Promise<void> {
@@ -180,6 +205,8 @@ export function adminMounter(options: {
       session: route.session,
       params: route.params,
       apiBase: options.apiBase,
+      fullAdmin: options.fullAdmin ? options.fullAdmin() : true,
+      developer: options.developer?.() ?? false,
       api: (method, path, body) => adminApi(options.apiBase, method, path, body),
       href: (view, params, path) => settingsHref(options.base, view, params, path),
       go: options.go,

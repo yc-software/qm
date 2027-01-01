@@ -15,26 +15,26 @@ import type { ProcessSandbox, Sandbox } from "../src/sandbox/sandbox.ts";
 import { createPostgresFileUploadStore, type FileUpload } from "../src/files/file-upload-store.ts";
 import { createDirectFileUploads } from "../src/files/direct-file-upload.ts";
 import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
-import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
+import { createMemoryDurableByteStore, uploadBlobKey } from "../src/files/durable-byte-store.ts";
 import { createPostgresMap, createPostgresMapFactory } from "../src/persistence/durable-map.ts";
 import { createNoopLeaderLease } from "../src/persistence/leader-lease.ts";
 import { createPostgresAdvisoryLock } from "../src/persistence/advisory-lock.ts";
-import { createDeployStore, type PublishedApp, type AppDraft } from "../src/deploy/deploy-store.ts";
+import { createDeployStore, type PublishedApp, type AppDraft, type AppThumbnail } from "../src/deploy/deploy-store.ts";
 import { createDeployService } from "../src/deploy/deploy-service.ts";
 import type { DeployProvider } from "../src/deploy/deploy-provider.ts";
-import { APP_TABLES } from "../src/deploy/page-views.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
 import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
 import type { OrchestratorInput } from "../src/core/orchestrator.ts";
-import { scopeId } from "../src/types.ts";
+import { scopeId, personalScope } from "../src/types.ts";
 import { boundTenant, currentTenant, withTenant } from "../src/tenants/context.ts";
 import { onTenantLoad } from "../src/tenants/cache.ts";
 import { loadTenantSettings } from "../src/tenants/settings.ts";
 import { createModalSandbox, type StoredModalSandbox } from "../src/sandbox/modal-sandbox.ts";
-import { createMemorySnapshotStore } from "../src/sandbox/home-snapshot.ts";
+import { testSnapshotStore } from "./support/snapshot-stores.ts";
 import { installFakeModal } from "./support/fake-modal.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { assertRowsByTenant, describeTwoTenants } from "./support/two-tenants.ts";
+import { createTestMapTables } from "./support/test-database.ts";
 
 type Pair = [string, string];
 const sorted = (rows: Pair[]): Pair[] => [...rows].sort(([l], [r]) => l.localeCompare(r));
@@ -157,7 +157,7 @@ describeTwoTenants("background sweeps claim across tenants and work each row und
       await withTenant(tenant, () =>
         registry.register({
           processId: `p-${tenant}`,
-          scopeId: "personal:U1",
+          scopeId: personalScope("U1"),
           sandboxId: "",
           kind: "background",
           command: "x",
@@ -190,8 +190,7 @@ describeTwoTenants("background sweeps claim across tenants and work each row und
   });
 
   it("job computers are swept each under the tenant that owns the computer record", async () => {
-    for (const table of ["t_tenant_job_computers", "t_tenant_job_defaults"])
-      await createPostgresMap(db.owner, table).claimIds();
+    await createTestMapTables(db.ownerDatabaseUrl, { t_tenant_job_computers: [], t_tenant_job_defaults: [] });
     const records = createPostgresMap<SandboxResource>(db.app, "t_tenant_job_computers");
     const destroyed: Pair[] = [];
     const backend = {
@@ -244,7 +243,7 @@ describeTwoTenants("background sweeps claim across tenants and work each row und
 
   it("expired uploads are settled under their tenant and an orphaned S3 upload is checked against its owner", async () => {
     const store = createPostgresFileUploadStore(db.appDatabaseUrl);
-    const upload = (id: string, state: FileUpload["state"], expiresAt: number): FileUpload => ({
+    const upload = (id: string, state: FileUpload["state"], expiresAt: number, blobKey?: string): FileUpload => ({
       id,
       actorId: "U1",
       scopeId: scopeId("personal", "U1"),
@@ -254,18 +253,25 @@ describeTwoTenants("background sweeps claim across tenants and work each row und
       partSize: 1,
       checksums: [],
       uploadId: `u-${id}`,
+      ...(blobKey ? { blobKey } : {}),
       state,
       expiresAt,
       createdAt: 1,
       lastActivityAt: 1,
     });
-    const expiredA = "a".repeat(32);
-    const expiredB = "b".repeat(32);
-    const heldB = "c".repeat(32);
-    const orphan = "d".repeat(32);
+    const [expiredA, expiredB, heldB, legacyHeld, orphan] = ["a", "b", "c", "e", "d"].map((c) => c.repeat(32)) as [
+      string,
+      string,
+      string,
+      string,
+      string,
+    ];
     await withTenant(a, () => store.insert(upload(expiredA, "pending", 1)));
-    await withTenant(b, () => store.insert(upload(expiredB, "pending", 1)));
-    await withTenant(b, () => store.insert(upload(heldB, "completing", Date.now() + 3_600_000)));
+    await withTenant(b, () => store.insert(upload(expiredB, "pending", 1, uploadBlobKey(b, expiredB))));
+    await withTenant(b, () =>
+      store.insert(upload(heldB, "completing", Date.now() + 3_600_000, uploadBlobKey(b, heldB))),
+    );
+    await withTenant(b, () => store.insert(upload(legacyHeld, "completing", Date.now() + 3_600_000)));
     const aborted: Pair[] = [];
     const service = createDirectFileUploads({
       bucket: "bucket",
@@ -275,14 +281,16 @@ describeTwoTenants("background sweeps claim across tenants and work each row und
         async send(command: { constructor: { name: string }; input: { Key?: string } }) {
           if (command.constructor.name === "ListMultipartUploadsCommand")
             return {
-              Uploads: [heldB, orphan].map((id) => ({
-                Key: `files/uploads/${id}`,
-                UploadId: `u-${id}`,
-                Initiated: new Date(0),
-              })),
+              Uploads: [
+                { Key: uploadBlobKey(b, heldB), UploadId: `u-${heldB}`, Initiated: new Date(0) },
+                { Key: uploadBlobKey(a, heldB), UploadId: `u-orphan-${heldB}`, Initiated: new Date(0) },
+                { Key: `files/uploads/${legacyHeld}`, UploadId: `u-${legacyHeld}`, Initiated: new Date(0) },
+                { Key: uploadBlobKey(a, orphan), UploadId: `u-${orphan}`, Initiated: new Date(0) },
+                { Key: `files/uploads/${orphan}`, UploadId: "u-legacy", Initiated: new Date(0) },
+              ],
             };
           if (command.constructor.name === "AbortMultipartUploadCommand")
-            aborted.push([command.input.Key!.slice("files/uploads/".length), boundTenant() ?? "unbound"]);
+            aborted.push([command.input.Key!, boundTenant() ?? "unbound"]);
           return {};
         },
       } as never,
@@ -292,9 +300,11 @@ describeTwoTenants("background sweeps claim across tenants and work each row und
     assert.deepEqual(
       sorted(aborted),
       sorted([
-        [expiredA, a],
-        [expiredB, b],
-        [orphan, "unbound"],
+        [`files/uploads/${expiredA}`, a],
+        [uploadBlobKey(b, expiredB), b],
+        [uploadBlobKey(a, heldB), "unbound"],
+        [uploadBlobKey(a, orphan), "unbound"],
+        [`files/uploads/${orphan}`, "unbound"],
       ]),
     );
     await assertRowsByTenant(
@@ -304,16 +314,18 @@ describeTwoTenants("background sweeps claim across tenants and work each row und
         [expiredA, a, "aborted"],
         [expiredB, b, "aborted"],
         [heldB, b, "completing"],
+        [legacyHeld, b, "completing"],
       ],
-      [[expiredA, expiredB, heldB]],
+      [[expiredA, expiredB, heldB, legacyHeld]],
     );
   });
 
   it("app keep-warm and idle reaping act on each tenant's apps under that tenant", async () => {
     const maps = createPostgresMapFactory(db.appDatabaseUrl);
     const deployStore = createDeployStore({
-      deployments: maps.map<PublishedApp>("deployments", undefined, APP_TABLES),
+      deployments: maps.map<PublishedApp>("deployments"),
       drafts: maps.map<AppDraft>("deployment_drafts"),
+      thumbnails: maps.map<AppThumbnail>("deployment_thumbnails"),
       pg: maps.pool,
     });
     const destroyed: string[] = [];
@@ -347,10 +359,10 @@ describeTwoTenants("background sweeps claim across tenants and work each row und
     const fake = installFakeModal();
     const stopSettingsLoad = onTenantLoad(() => loadTenantSettings(db.app));
     try {
-      await createPostgresMap(db.owner, "t_tenant_modal").claimIds();
+      await createTestMapTables(db.ownerDatabaseUrl, { t_tenant_modal: [] });
       const store = createPostgresMap<StoredModalSandbox>(db.app, "t_tenant_modal");
       const modal = createModalSandbox({
-        snapshots: createMemorySnapshotStore(),
+        snapshots: testSnapshotStore(),
         store,
         ...singleProcessDeps(),
         client: fake.client,

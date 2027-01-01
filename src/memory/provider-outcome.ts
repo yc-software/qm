@@ -6,7 +6,13 @@ import { TimeoutError } from "../util/async.ts";
 import { reportFailure } from "../util/errors.ts";
 import { OutsideAudience, UNATTESTABLE_ACTOR_FIX, UnattestableActor } from "../directory/person.ts";
 import type { ScopeId } from "../types.ts";
-import type { MemoryAuthority, MemoryCaptureContext, MemoryProviderOutcome, MemoryService } from "./memory-service.ts";
+import type {
+  MemoryAuthority,
+  MemoryCaptureContext,
+  MemoryForgetContext,
+  MemoryProviderOutcome,
+  MemoryService,
+} from "./memory-service.ts";
 
 export const DENIED_CODES: ReadonlySet<string> = new Set([
   "actor_not_attested",
@@ -14,9 +20,9 @@ export const DENIED_CODES: ReadonlySet<string> = new Set([
   "argument_mismatch",
   "scope_denied",
   "insufficient_scope",
+  "permission_denied",
 ]);
 export const MAX_FACTS_PER_WRITE = 20;
-const TROUBLESHOOTING = "docs/memory-providers.md#troubleshooting";
 
 const envelopes = new AsyncLocalStorage<(envelope: McpEnvelope) => void>();
 
@@ -39,6 +45,14 @@ export class MemoryProviderDisabled extends Error {
   }
 }
 
+export class MemoryWriteUnconfirmed extends Error {
+  readonly code: string;
+  constructor(code: string, reply?: string) {
+    super(`memory provider didn't confirm the write (${code})${reply ? `: ${reply}` : ""}`);
+    this.code = code;
+  }
+}
+
 export function failedOutcome(error: unknown): Pick<MemoryProviderOutcome, "outcome" | "code"> {
   if (error instanceof MemoryProviderDisabled) return { outcome: "disabled", code: error.code };
   if (error instanceof UnattestableActor || error instanceof OutsideAudience)
@@ -50,8 +64,22 @@ export function failedOutcome(error: unknown): Pick<MemoryProviderOutcome, "outc
   return { outcome: denied ? "denied" : "failed", ...(code ? { code } : {}) };
 }
 
+export function changeFailure(error: unknown): Pick<MemoryProviderOutcome, "outcome" | "code"> {
+  if (error instanceof MemoryWriteUnconfirmed) return { outcome: "unknown", code: error.code };
+  const failed = failedOutcome(error);
+  if (failed.outcome === "timed_out") return { outcome: "unknown" };
+  if (!(error instanceof McpCallError) || failed.outcome !== "failed" || error.code !== undefined) return failed;
+  if (error.unsent) return { outcome: "failed", code: failed.code ?? "unreachable" };
+  return { outcome: "unknown", ...(failed.code ? { code: failed.code } : {}) };
+}
+
 export interface MemoryProviderProblem {
-  code: "memory_provider_denied" | "memory_provider_timeout" | "memory_provider_failed" | "memory_provider_disabled";
+  code:
+    | "memory_provider_denied"
+    | "memory_provider_timeout"
+    | "memory_provider_failed"
+    | "memory_provider_disabled"
+    | "memory_provider_unknown";
   provider: string;
   detail: string;
   fix: string;
@@ -62,44 +90,84 @@ function deniedFix(provider: string, code: string | undefined): string {
   if (code === "private_only")
     return `Save it from the member's own private conversation with QM, the only place ${provider} acts as them.`;
   if (code === "actor_unlinked") return `Link this member's QM principal id to their member in ${provider}.`;
-  return `Check ${provider}'s OAuth client and its grant, including the attest right when attestActor is set (${TROUBLESHOOTING}).`;
+  return `Check ${provider}'s OAuth client and its grant, including the attest right when attestActor is set.`;
 }
 
-function problemOf(outcome: MemoryProviderOutcome, write: boolean): MemoryProviderProblem | undefined {
-  const { provider, ms, code } = outcome;
+function failedFix(provider: string, code: string | undefined): string {
+  if (code === "unreachable") return `Check that ${provider}'s host is up and reachable from QM.`;
+  if (code === "fact_not_found")
+    return `${provider} forgets only facts on the person's own member page. If the ref came from an older search, search memory again for its current ref; a fact on another page can be forgotten only by that page's member, or by the brain's operator on its host.`;
+  return `Check ${provider}'s logs, URL and tool names.`;
+}
+
+function disabledFix(code: string | undefined): string {
+  if (code === "secret_missing") return "Set the brain's client secret again.";
+  if (code === "preset_unknown") return "Upgrade QM, or change the brain's preset.";
+  if (code === "member_brains_off") return "An org admin turned member brains off; turn them back on, or leave it off.";
+  return "Read the entry's detail in GET /v1/admin/memory-registry, then fix or delete it, or set its secret again.";
+}
+
+type ProblemGroup = MemoryProviderOutcome & { refs: string[] };
+
+export function problemOf(
+  group: ProblemGroup,
+  operation: ProviderOperation,
+  answerQuoted = true,
+): MemoryProviderProblem | undefined {
+  const { provider, ms, code } = group;
+  const refs = group.refs.join(", ");
+  const it = group.refs.length > 1 ? "them" : "it";
   const reason = code ? ` (${code})` : "";
-  const lost = write ? "whether it stored the facts is unknown; QM did not retry" : "its results are missing";
-  switch (outcome.outcome) {
+  const forget = operation === "forget";
+  const asked = { search: "the request", write: "the request", forget: `to forget ${refs}`, lookup: refs }[operation];
+  const attested = { search: undefined, write: undefined, forget: "forgetting", lookup: refs }[operation];
+  const effect = {
+    search: "its results are missing",
+    write: "it stored nothing",
+    forget: "this call changed nothing there",
+    lookup: "nothing was read",
+  }[operation];
+  switch (group.outcome) {
     case "denied":
       return {
         code: "memory_provider_denied",
         provider,
-        detail: `Memory provider ${provider} refused the request${reason}${write ? ", so it stored nothing" : ""}.`,
-        fix: deniedFix(provider, code),
+        detail: `Memory provider ${provider} refused ${asked}${reason}${operation === "search" ? "" : `, so ${effect}`}.`,
+        fix:
+          attested && code === "actor_not_attested"
+            ? `On ${provider}'s host, let QM's client attest ${attested} with --attest-ops.`
+            : deniedFix(provider, code),
       };
     case "timed_out":
-    case "unknown":
       return {
         code: "memory_provider_timeout",
         provider,
-        detail: `Memory provider ${provider} timed out after ${ms}ms, so ${lost}.`,
-        fix: write
-          ? `Check ${provider}'s latency, and whether it stored the facts before sending them again.`
-          : `Raise ${provider}'s timeoutMs in MEMORY_PROVIDER_CONFIG or check its latency.`,
+        detail: `Memory provider ${provider} timed out after ${ms}ms, so its results are missing.`,
+        fix: `Raise ${provider}'s timeoutMs in MEMORY_PROVIDER_CONFIG or check its latency.`,
+      };
+    case "unknown":
+      return {
+        code: "memory_provider_unknown",
+        provider,
+        detail: `Memory provider ${provider} didn't confirm ${forget ? `that it forgot ${refs}` : "the write"}${reason}, so whether it ${forget ? "did" : "stored the facts"} is unknown; QM did not retry.`,
+        fix: `Check ${provider}'s logs before ${forget ? `deleting ${it}` : "sending the facts"} again.`,
       };
     case "failed":
       return {
         code: "memory_provider_failed",
         provider,
-        detail: `Memory provider ${provider} failed${reason}, so ${lost}.`,
-        fix: `Check ${provider}'s logs, URL and tool names (${TROUBLESHOOTING}).`,
+        detail: `Memory provider ${provider} failed${forget ? ` to forget ${refs}` : ""}${reason}, so ${effect}.`,
+        fix:
+          operation === "lookup"
+            ? `${answerQuoted ? `Read ${provider}'s answer below: if it names the arguments` : "If the code names the arguments"}, correct the call (tool_search shows ${refs}'s parameters); otherwise check ${provider}'s logs and URL.`
+            : failedFix(provider, code),
       };
     case "disabled":
       return {
         code: "memory_provider_disabled",
         provider,
         detail: `Memory provider ${provider} is registered for this scope but not serving it${reason}, so QM didn't call it.`,
-        fix: `Look up ${code ?? "the code"} in docs/memory-providers.md#memory-registry; GET /v1/admin/memory-registry shows the entry.`,
+        fix: disabledFix(code),
       };
     default:
       return undefined;
@@ -124,29 +192,36 @@ export interface MemoryProviderReport<T> {
   problems: MemoryProviderProblem[];
 }
 
+type ProviderOperation = "search" | "write" | "forget" | "lookup";
+
 export async function withProviders<T>(
-  operation: "search" | "write",
+  operation: ProviderOperation,
   run: (report: OutcomeReport) => Promise<T>,
 ): Promise<MemoryProviderReport<T>> {
   const outcomes: MemoryProviderOutcome[] = [];
   const problems = () =>
-    outcomes.flatMap((outcome) =>
-      outcome.provider === "default" ? [] : (problemOf(outcome, operation === "write") ?? []),
-    );
+    [
+      ...Map.groupBy(
+        outcomes.filter(({ provider }) => provider !== "default"),
+        ({ ref, provider, outcome, code }, index) => (ref ? JSON.stringify([provider, outcome, code]) : index),
+      ).values(),
+    ].flatMap((group) => problemOf({ ...group[0]!, refs: group.flatMap(({ ref }) => ref ?? []) }, operation) ?? []);
   try {
     const value = await run((outcome) => void outcomes.push(outcome));
     return { value, outcomes, problems: problems() };
   } catch (error) {
-    const notebookFailed = outcomes.some((outcome) => outcome.provider === "default" && problemOf(outcome, false));
+    const notebookFailed = outcomes.some(
+      (outcome) => outcome.provider === "default" && problemOf({ ...outcome, refs: [] }, operation),
+    );
     if (notebookFailed || !problems().length || !strictFailures.has(error as object)) throw error;
     reportFailure(`memory: provider ${operation}`, error);
     return { outcomes, problems: problems() };
   }
 }
 
-function writeKey(turn: string, scope: ScopeId, facts: readonly string[]): string {
+export function requestKey(...parts: unknown[]): string {
   const hex = createHash("sha256")
-    .update(JSON.stringify([orgId(), turn, scope, facts]))
+    .update(JSON.stringify([orgId(), ...parts]))
     .digest("hex");
   const variant = ((Number.parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
@@ -166,9 +241,50 @@ export async function writeFacts(
   context: MemoryCaptureContext,
   turn: string | undefined,
 ): Promise<MemoryWrite> {
-  const idempotencyKey = writeKey(turn ?? randomUUID(), scope, facts);
+  const idempotencyKey = requestKey(turn ?? randomUUID(), scope, facts);
   const { value, outcomes, problems } = await withProviders("write", (report) =>
     memory.capture(scope, facts, Date.now(), by, { ...context, idempotencyKey, report }),
   );
   return { added: value ?? Math.max(0, ...outcomes.map(({ added }) => added ?? 0)), outcomes, problems };
+}
+
+export interface MemoryForget {
+  forgotten: number;
+  notebook: number;
+  kept: boolean;
+  outcomes: MemoryProviderOutcome[];
+  problems: MemoryProviderProblem[];
+}
+
+export function forgetKnown(outcomes: readonly Pick<MemoryProviderOutcome, "outcome">[]): boolean {
+  return outcomes.every(({ outcome }) => outcome !== "unknown");
+}
+
+const NOTEBOOK_FORGET_FAILED: MemoryProviderProblem = {
+  code: "memory_provider_failed",
+  provider: "default",
+  detail: "QM's notebook failed to forget this delete's notebook ids, so they're still there.",
+  fix: "Send the delete again with only those ids; QM's log has the notebook's error.",
+};
+
+export async function forgetFacts(
+  memory: MemoryService,
+  scope: ScopeId,
+  ids: string[],
+  by: MemoryAuthority,
+  context: Pick<MemoryForgetContext, "audienceScopeId" | "approve">,
+  call: string | undefined,
+): Promise<MemoryForget> {
+  const unique = [...new Set(ids)];
+  const idempotencyKey = requestKey("forget", call ?? randomUUID(), scope);
+  const reported = await withProviders("forget", (report) =>
+    memory.delete!(scope, unique, by, { ...context, idempotencyKey, startedAt: Date.now(), report }),
+  );
+  const outcomes = reported.outcomes.filter(({ provider }) => provider !== "default");
+  const notebookFailed = outcomes.length < reported.outcomes.length;
+  const notebook = notebookFailed ? 0 : unique.length - outcomes.length;
+  const kept = !forgetKnown(outcomes);
+  const forgotten = (kept ? 0 : notebook) + outcomes.filter(({ outcome }) => outcome === "committed").length;
+  const problems = notebookFailed ? [...reported.problems, NOTEBOOK_FORGET_FAILED] : reported.problems;
+  return { forgotten, notebook, kept, outcomes, problems };
 }

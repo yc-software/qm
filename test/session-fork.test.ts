@@ -9,13 +9,14 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildApp } from "./support/build-app.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { SideChatAnchorError } from "../src/api/app-types.ts";
 import type { TurnRequest } from "../src/types.ts";
 import { isUserItem, type Item } from "../src/sessions/items.ts";
 import { testConfig } from "./support/test-config.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { testTenant } from "./support/test-tenant.ts";
 
 function freshApp() {
   const dataDir = mkdtempSync(join(tmpdir(), "ap-fork-"));
@@ -66,11 +67,18 @@ test("forking copies the transcript into a fresh independent web session", async
 });
 
 test("upToSeq truncates the copy at the cut point", async () => {
-  const { app } = freshApp();
+  const { app, sessions } = freshApp();
   await app.turn(dm("Keep this turn", "web:U1:f2"));
   const r2 = await app.turn(dm("Drop this turn", "web:U1:f2"));
   const sid = r2.sessionId!;
-  const secondUser = (await app.getSession(sid))!.items.filter(isUserItem)[1]!;
+  const { items } = (await app.getSession(sid))!;
+  const secondUser = items.filter(isUserItem)[1]!;
+  const reply = items.find((item) => item.kind === "AgentMessage" && item.seq < secondUser.seq)!;
+  await sessions.appendEdit(
+    { sessionId: sid },
+    { kind: "Retraction", targetSeq: reply.seq, body: { action: "edited", text: "Kept, edited later" } },
+    reply.seq,
+  );
 
   const fork = await app.forkSession(sid, "U1", { upToSeq: secondUser.seq - 1 });
   assert.ok(fork);
@@ -78,6 +86,7 @@ test("upToSeq truncates the copy at the cut point", async () => {
   const copiedTexts = fork.items.filter(isUserItem).map((e) => e.text ?? "");
   assert.ok(copiedTexts.some((t) => t.includes("Keep this turn")));
   assert.ok(!copiedTexts.some((t) => t.includes("Drop this turn")));
+  assert.equal(fork.items.find((item) => item.kind === "Retraction")?.body.text, "Kept, edited later");
   assert.equal(fork.session.forkBoundarySeq, fork.items.at(-1)?.seq);
 });
 
@@ -111,7 +120,7 @@ test("the fork inherits a marked title and the original keeps its own history", 
   const { app } = freshApp();
   const r = await app.turn(dm("Plan the database migration", "web:U1:f3"));
   const sid = r.sessionId!;
-  await app.updateSession(sid, { actorId: "U1" }, { title: "Migration plan" });
+  await app.updateSession(sid, { actorId: "U1" }, { title: "Migration plan" }, testTenant);
 
   const fork = (await app.forkSession(sid, "U1"))!;
   const before = (await app.getSession(sid))!.items.length;
@@ -121,6 +130,18 @@ test("the fork inherits a marked title and the original keeps its own history", 
   assert.equal(forkTitle, "Chat: Plan the database migration (fork)");
 });
 
+test("only the fork's first turn tells the agent where it was forked from", async () => {
+  const { app, sessions } = freshApp();
+  const sid = (await app.turn(dm("Plan the release", "web:U1:note"))).sessionId!;
+  const fork = (await app.forkSession(sid, "U1"))!;
+  await app.turn(dm("Just the changelog part", fork.session.threadRef));
+  await app.turn(dm("Now the blog post", fork.session.threadRef));
+  const noted = (await sessions.getItems(fork.session.id))
+    .filter((item) => isUserItem(item) && item.seq > fork.session.forkBoundarySeq!)
+    .map((item) => String(item.body.environment).includes(`fork of session ${sid}`));
+  assert.deepEqual(noted, [true, false]);
+});
+
 test("a stranger cannot fork someone else's conversation", async () => {
   const { app } = freshApp();
   const r = await app.turn(dm("Private planning", "web:U1:f4"));
@@ -128,8 +149,8 @@ test("a stranger cannot fork someone else's conversation", async () => {
   assert.equal(await app.forkSession("does-not-exist", "U1"), null);
 });
 
-test("side chats preserve their anchor, stay out of session pages, and expand in place", async () => {
-  const { app, sessions } = freshApp();
+test("side chats preserve their anchor, stay out of session pages, expand in place, and list a queued question as working", async () => {
+  const { app, sessions, runs } = freshApp();
   const result = await app.turn(dm("Explain shared queues", "web:U1:side-chat"));
   const source = (await app.getSession(result.sessionId!))!;
   const entry = source.items[0]!;
@@ -160,6 +181,22 @@ test("side chats preserve their anchor, stay out of session pages, and expand in
     (await app.listSessionPage("U1", { limit: 50 })).sessions.some((session) => session.id === fork.session.id),
   );
   assert.equal((await app.sideChats("U1", source.session.id))![0]!.sideChat?.expanded, true);
+  assert.equal((await app.sideChats("U1", source.session.id))![0]!.working, undefined);
+  const actor = { id: "internal:U1", type: "internal" as const };
+  const conversation = { kind: "dm" as const, threadRef: fork.session.threadRef, audience: [actor] };
+  const request = { actor, conversation, origin: { kind: "direct" as const }, text: "Keep going" };
+  const queued = (await app.forkSession(source.session.id, "U1", {
+    upToSeq: source.items.at(-1)!.seq,
+    sideChat: { entrySeq: entry.seq, quote: "queues", occurrence: 0 },
+  }))!.session;
+  const { run } = await runs.enqueue({
+    sessionId: queued.threadRef,
+    request: { ...request, conversation: { ...conversation, threadRef: queued.threadRef } },
+  });
+  const row = (await app.sideChats("U1", source.session.id))!.find((chat) => chat.id === queued.id);
+  assert.deepEqual([row?.working, row?.workingSince], [true, run.startedAt ?? run.createdAt]);
+  const opened = (await app.getSessionForViewer(queued.id, { actorId: "U1" }))!.session;
+  assert.deepEqual([opened.working, opened.workingSince], [true, run.startedAt ?? run.createdAt]);
 });
 
 test("side chats reject missing anchors and anchors beyond the fork boundary", async () => {
@@ -202,6 +239,7 @@ test("side-chat reads bind the query principal to the authenticated portal ident
   const sourceSecret = "side-chat-source-secret-for-http-tests";
   const identitySecret = "side-chat-identity-secret-for-http-tests";
   const server = createServer(app, {
+    ...testCore(),
     replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
     signingSecret: sourceSecret,
     capabilitySecret: "side-chat-capability-secret-for-http-tests",

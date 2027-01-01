@@ -168,13 +168,21 @@ test("cross-origin capture only reaches providers that preserve structured prove
       {
         mode: "automatic",
         conversationScopeId: "group:private",
-        inheritedFacts: [],
-        sensitivity: "sensitive",
+        sensitivities: ["sensitive"],
       },
     ),
     1,
   );
   assert.deepEqual(calls, ["notebook:capture:personal:alice:automatic:Synthetic fact"]);
+  calls.length = 0;
+  await memory.capture(
+    "personal:alice",
+    ["Room-derived fact"],
+    1,
+    { actorId: "alice", context: "conversation" },
+    { mode: "explicit", conversationScopeId: "personal:alice", sources: ["channel:private"] },
+  );
+  assert.deepEqual(calls, ["notebook:capture:personal:alice:explicit:Room-derived fact"]);
   calls.length = 0;
   await memory.capture(
     "personal:alice",

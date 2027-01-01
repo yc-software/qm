@@ -71,4 +71,13 @@ final class RuntimeControlsTests: XCTestCase {
       "/check Draft stays intact")
   }
 
+  @MainActor func testEveryServerEffortLevelHasItsOwnExplanation() {
+    let fallback = ModelEffortView.explanation("not-a-level")
+    // The server's THINKING_LEVELS.
+    for level in [
+      "auto", "default", "adaptive", "low", "medium", "high", "xhigh", "max", "ultracode",
+    ] {
+      XCTAssertNotEqual(ModelEffortView.explanation(level), fallback, level)
+    }
+  }
 }

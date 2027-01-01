@@ -22,9 +22,7 @@ interface SharedTranscript {
   }>;
 }
 
-function sharedInlineImage(mimeType: string): boolean {
-  return /^image\/(png|jpeg|gif|webp|avif)$/.test(mimeType);
-}
+const INLINE_IMAGES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"]);
 
 installMarkdownSanitizer({ shared: true });
 const transcript: SharedTranscript | null = JSON.parse(document.getElementById("shared-transcript")!.textContent!);
@@ -38,7 +36,7 @@ render(
     <div class="shared-conversation">
       <header class="chat-topbar session-topbar">
         <a class="shared-brand" href=${base} aria-label=${`Open ${brandName()}`}
-          >${brandMark()}<span>${brandName()}</span></a
+          >${brandMark()}<span class="brand-name">${brandName()}</span></a
         >
         <div class="session-heading">
           <span class="session-title">Shared conversation</span
@@ -56,11 +54,10 @@ render(
               ? transcript.messages.map((message) => {
                   const files = attachmentGallery(
                     message.attachments ?? [],
-                    (file) => sharedInlineImage(file.mimetype),
+                    (file) => INLINE_IMAGES.has(file.mimetype),
                     (file) => {
                       const href = `${location.pathname}/files/${encodeURIComponent(file.id)}`;
-                      const inlineImage = sharedInlineImage(file.mimetype);
-                      if (inlineImage) {
+                      if (INLINE_IMAGES.has(file.mimetype)) {
                         return html`<a class="file-image" href=${`${href}?inline=1`} target="_blank" rel="noreferrer"
                           ><img src=${`${href}?inline=1`} alt=${file.name} loading="lazy"
                         /></a>`;
@@ -68,6 +65,16 @@ render(
                       return chipBadge(File, file.name, file.sizeBytes, href, true);
                     },
                   );
+                  const copy = html`<div class="message-meta">
+                    <button
+                      class="msg-copy"
+                      aria-label="Copy message"
+                      title="Copy"
+                      @click=${(e: Event) => void copyText(message.text, e.currentTarget as HTMLButtonElement)}
+                    >
+                      ${icon(Copy, 13)}${icon(Check, 13)}
+                    </button>
+                  </div>`;
                   return html`
                     <article class=${`message-row ${message.role}-row`}>
                       ${message.role === "user" ? files : ""}
@@ -79,10 +86,9 @@ render(
                           ${markdown(message.text)}
                         </div>
                         ${message.role === "user" ? html`<button class="pin-toggle" type="button" hidden aria-expanded="false"><span class="pin-toggle-label">Show more</span>${icon(ChevronDown, 14)}</button>` : ""}
-                        ${message.role === "assistant" ? files : ""}
-                        ${message.role === "assistant" ? html`<div class="message-meta"><button class="msg-copy" aria-label="Copy message" title="Copy" @click=${(e: Event) => void copyText(message.text, e.currentTarget as HTMLButtonElement)}>${icon(Copy, 13)}${icon(Check, 13)}</button></div>` : ""}
+                        ${message.role === "assistant" ? files : ""} ${message.role === "assistant" ? copy : ""}
                       </div>
-                      ${message.role === "user" ? html`<div class="message-meta"><button class="msg-copy" aria-label="Copy message" title="Copy" @click=${(e: Event) => void copyText(message.text, e.currentTarget as HTMLButtonElement)}>${icon(Copy, 13)}${icon(Check, 13)}</button></div>` : ""}
+                      ${message.role === "user" ? copy : ""}
                     </article>
                   `;
                 })

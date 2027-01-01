@@ -13,7 +13,7 @@ struct NativeVoiceFragment: Identifiable {
 }
 enum NativeVoiceTimelineContent {
   case speech(NativeVoiceFragment)
-  case activity(Item)
+  case activity(NativeWorkItem, run: String)
   case status(String)
   case result(String)
 }
@@ -27,22 +27,77 @@ struct NativeVoiceTranscript {
     items.compactMap { if case .speech(let fragment) = $0.content { fragment } else { nil } }
   }
   private var eventIDs: Set<String> = []
-  private var activityIDs: Set<String> = []
+  private var activity: [String: UUID] = [:]
+  private var liveRuns: Set<String> = []
+  private var worked: [UUID: Double] = [:]
+  var messages: [(user: Bool, text: String)] {
+    items.compactMap { item -> (user: Bool, text: String)? in
+      switch item.content {
+      case .speech(let fragment): return (user: fragment.role == "You", text: fragment.text)
+      case .activity, .status, .result: return nil
+      }
+    }
+  }
+  var sections: [NativeChatTranscriptSection] {
+    let timeline = items.map { item -> NativeChatTimelineItem in
+      let id = item.id.uuidString
+      func message(_ role: String, _ text: String, notice: ChatNotice? = nil)
+        -> NativeChatTimelineItem
+      {
+        NativeChatTimelineItem(
+          id: id,
+          content: .message(ChatMessage(id: id, role: role, text: text, notice: notice)),
+          runID: nil, sequence: nil)
+      }
+      switch item.content {
+      case .speech(let fragment):
+        return message(fragment.role == "You" ? "user" : "assistant", fragment.text)
+      case .activity(let work, let run):
+        return NativeChatTimelineItem(
+          id: id, content: .work(work), runID: run, sequence: work.entry.seq,
+          active: liveRuns.contains(run), workDuration: worked[item.id])
+      case .status(let text): return message("notice", "", notice: .status(text))
+      case .result(let text): return message("assistant", text)
+      }
+    }
+    let active = timeline.last?.runID.flatMap { liveRuns.contains($0) ? $0 : nil } ?? liveRuns.min()
+    return NativeChatTranscriptSection.grouped(
+      timeline, activeRunID: active, status: active == nil ? nil : .working)
+  }
+  mutating func beginRun(_ runID: String) {
+    liveRuns.insert(runID)
+  }
+  mutating func finishRun(_ runID: String, worked seconds: Double?) {
+    liveRuns.remove(runID)
+    let last = items.last {
+      if case .activity(_, let run) = $0.content { run == runID } else { false }
+    }
+    if let last { worked[last.id] = seconds }
+  }
+  mutating func endRuns() {
+    liveRuns = []
+  }
   mutating func appendStatus(_ text: String) {
     appendItem(.status(text))
   }
   mutating func appendResult(_ text: String) {
     appendItem(.result(text))
   }
-  mutating func appendActivity(_ items: [Item], runID: String) {
-    for entry in items
-    where NativeWorkItem.supports(entry) && activityIDs.insert("\(runID):\(entry.id)").inserted {
-      appendItem(.activity(entry))
+  mutating func appendActivity(_ entries: [Item], runID: String) {
+    for work in NativeWorkItem.items(entries) where !work.isThinking {
+      let key = "\(runID):\(work.id)"
+      if let id = activity[key] {
+        guard let index = items.firstIndex(where: { $0.id == id }) else { continue }
+        items[index].content = .activity(work, run: runID)
+      } else {
+        let item = NativeVoiceTimelineItem(content: .activity(work, run: runID))
+        activity[key] = item.id
+        items.append(item)
+      }
     }
   }
   private mutating func appendItem(_ content: NativeVoiceTimelineContent) {
-    items.append(.init(content: content))
-    if items.count > 200 { items.removeFirst() }
+    items.append(NativeVoiceTimelineItem(content: content))
   }
   mutating func append(_ event: [String: Any]) -> Bool {
     let type = event["type"] as? String
@@ -53,18 +108,32 @@ struct NativeVoiceTranscript {
     if let id = event["event_id"] as? String, !eventIDs.insert(id).inserted { return false }
     let role = type == "session.input_transcript.delta" ? "You" : "QM"
     if let last = items.last, case .speech(var fragment) = last.content,
-      fragment.role == role, start >= fragment.start, start - fragment.end <= 1500,
-      fragment.text.count + text.count <= 8000
+      fragment.role == role, start >= fragment.start, start - fragment.end <= 1500
     {
       fragment.text += text
       fragment.end = max(fragment.end, end)
       items[items.count - 1].content = .speech(fragment)
     } else {
-      appendItem(
-        .speech(.init(role: role, text: String(text.prefix(8000)), start: start, end: end)))
+      appendItem(.speech(.init(role: role, text: text, start: start, end: end)))
     }
     return true
   }
+}
+
+struct NativeVoiceOption: Decodable, Identifiable, Hashable {
+  let id: String
+  let name: String
+  let description: String
+}
+
+@MainActor
+enum NativeVoiceSessions {
+  struct Saved {
+    let threadRef: String
+    let scopeID: String
+    let transcript: NativeVoiceTranscript
+  }
+  static var saved: [String: Saved] = [:]
 }
 
 @MainActor @Observable
@@ -80,6 +149,8 @@ final class NativeVoiceModel: NSObject {
   var muted = false
   var taskStatus: String?
   var transcript = NativeVoiceTranscript()
+  private(set) var voices: [NativeVoiceOption] = []
+  private(set) var voice = ""
   private var factory: RTCPeerConnectionFactory?
   private var peer: RTCPeerConnection?
   private var channel: RTCDataChannel?
@@ -95,6 +166,7 @@ final class NativeVoiceModel: NSObject {
   private var threadRef = ""
   private var scopeID = ""
   private var user = ""
+  private var resuming = false
   private let microphonePermission: @MainActor () async -> Bool
   init(
     client: APIClient, conversation: Conversation?,
@@ -108,15 +180,63 @@ final class NativeVoiceModel: NSObject {
   }
   func load() async {
     do {
-      struct Capability: Decodable { let enabled: Bool }
+      struct Capability: Decodable {
+        let enabled: Bool
+        let voice: String?
+        let voices: [NativeVoiceOption]?
+      }
       async let identity: Identity = try await client.fetch("me")
       async let capability: Capability = try await client.fetch("api/voice")
-      let (me, voice) = try await (identity, capability)
+      let (me, settings) = try await (identity, capability)
       try Task.checkCancellation()
       user = me.user
-      available = voice.enabled
-      status = available ? "Ready when you are." : "Voice is not enabled for this account."
+      available = settings.enabled
+      voices = settings.voices ?? []
+      voice = settings.voice ?? ""
+      if threadRef.isEmpty, transcript.items.isEmpty,
+        let saved = NativeVoiceSessions.saved[sessionKey]
+      {
+        threadRef = saved.threadRef
+        scopeID = saved.scopeID
+        transcript = saved.transcript
+      }
+      guard !connecting, !connected else { return }
+      status =
+        !available
+        ? "Voice is not enabled for this account."
+        : transcript.items.isEmpty ? "Ready when you are." : "Tap to pick up where you left off."
     } catch { if !Task.isCancelled { status = error.localizedDescription } }
+  }
+  private var sessionKey: String { conversation?.threadRef ?? "voice:\(user)" }
+  var canStartOver: Bool {
+    conversation == nil && !connecting && !connected && !stopping && !transcript.items.isEmpty
+  }
+  func startOver() {
+    guard canStartOver else { return }
+    NativeVoiceSessions.saved[sessionKey] = nil
+    threadRef = ""
+    scopeID = ""
+    transcript = NativeVoiceTranscript()
+    taskStatus = nil
+    status = available ? "Ready when you are." : status
+  }
+  func chooseVoice(_ id: String) async {
+    guard id != voice, voices.contains(where: { $0.id == id }) else { return }
+    let previous = voice
+    voice = id
+    struct Choice: Decodable { let voice: String }
+    do {
+      let choice: Choice = try await client.fetch("api/voice", body: ["voice": id], method: "PUT")
+      voice = choice.voice
+    } catch {
+      voice = previous
+      status = "Could not change the voice: \(error.localizedDescription)"
+    }
+  }
+  private func remember() {
+    guard !threadRef.isEmpty else { return }
+    NativeVoiceSessions.saved[sessionKey] = .init(
+      threadRef: threadRef, scopeID: scopeID, transcript: transcript)
   }
   func start() async {
     guard available, !connecting, !connected, !stopping else { return }
@@ -128,14 +248,18 @@ final class NativeVoiceModel: NSObject {
     let current = UUID()
     revision = current
     connecting = true
-    status = "Connecting…"
+    status = ""
     muted = false
     taskStatus = nil
-    transcript = NativeVoiceTranscript()
+    resuming = !transcript.items.isEmpty
     bridge = NativeVoiceBridge()
     followed = []
-    threadRef = conversation?.threadRef ?? "web:\(user):voice-\(UUID().uuidString.lowercased())"
-    scopeID = conversation?.scopeId ?? "personal:\(user)"
+    if threadRef.isEmpty {
+      threadRef =
+        conversation?.threadRef ?? "web:\(user):voice-\(UUID().uuidString.lowercased())"
+      scopeID = conversation?.scopeId ?? "personal:\(user)"
+    }
+    remember()
     do {
       guard await microphonePermission() else {
         throw NativeAudioPermissionError.microphoneDenied
@@ -147,7 +271,12 @@ final class NativeVoiceModel: NSObject {
       let audio = AVAudioSession.sharedInstance()
       try audio.setCategory(
         .playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
-      try audio.setActive(true)
+      let call = await startSystemCall()
+      guard current == revision && !Task.isCancelled else {
+        if call { NativeVoiceCall.shared.end() }
+        return
+      }
+      guard call else { throw QMError.message("Voice could not start a call. Try again.") }
       RTCInitializeSSL()
       let factory = RTCPeerConnectionFactory()
       self.factory = factory
@@ -191,13 +320,18 @@ final class NativeVoiceModel: NSObject {
           if let error { continuation.resume(throwing: error) } else { continuation.resume() }
         }
       }
+      async let briefingText = briefing()
       let deadline = Date().addingTimeInterval(10)
-      while peer.iceGatheringState != .complete && Date() < deadline {
+      while peer.iceGatheringState != .complete
+        && peer.localDescription?.sdp.contains("a=candidate:") != true && Date() < deadline
+      {
         try await Task.sleep(for: .milliseconds(50))
         guard current == revision else { return }
       }
       guard current == revision && !Task.isCancelled else { return }
-      guard peer.iceGatheringState == .complete, let sdp = peer.localDescription?.sdp else {
+      guard let sdp = peer.localDescription?.sdp,
+        peer.iceGatheringState == .complete || sdp.contains("a=candidate:")
+      else {
         throw QMError.message("Voice connection timed out. Try again.")
       }
       struct Session: Decodable {
@@ -205,7 +339,7 @@ final class NativeVoiceModel: NSObject {
         let transport: Transport
       }
       var body = ["sdp": sdp]
-      if let briefing = await briefing() { body["briefing"] = briefing }
+      if let briefing = await briefingText { body["briefing"] = briefing }
       guard current == revision && !Task.isCancelled else { return }
       let result: Session = try await client.fetch("api/voice/sessions", body: body)
       guard current == revision && !Task.isCancelled else { return }
@@ -235,20 +369,50 @@ final class NativeVoiceModel: NSObject {
       (receiver.track as? RTCAudioTrack)?.source.volume = gain
     }
   }
-  func toggleMute() {
-    guard !audioInterrupted else { return }
+  func routeForProximity() {
+    guard connected, !stopping else { return }
+    let audio = AVAudioSession.sharedInstance()
+    let external = audio.currentRoute.outputs.contains {
+      $0.portType != .builtInSpeaker && $0.portType != .builtInReceiver
+    }
+    guard !external else { return }
+    let atEar = UIDevice.current.proximityState
+    var options: AVAudioSession.CategoryOptions = [.allowBluetoothHFP]
+    if !atEar { options.insert(.defaultToSpeaker) }
+    let rtcAudio = RTCAudioSessionConfiguration.webRTC()
+    rtcAudio.categoryOptions = options
+    RTCAudioSessionConfiguration.setWebRTC(rtcAudio)
     do {
-      if muted {
-        try AVAudioSession.sharedInstance().setActive(true)
-        audioPaused = false
-        updatePlaybackVolume()
-      }
-      muted.toggle()
-      microphone?.isEnabled = !muted
-      send(bridge.event(muted ? "session.input_audio.mute" : "session.input_audio.unmute"))
-      status = muted ? "Microphone muted" : "Listening · You can interrupt naturally"
-      flushEvents()
-    } catch { fail("Could not resume audio. QM tasks continue in your history.") }
+      try audio.setCategory(.playAndRecord, mode: .voiceChat, options: options)
+      try audio.overrideOutputAudioPort(atEar ? .none : .speaker)
+    } catch { Log.background.failure("Voice proximity route", error) }
+    updatePlaybackVolume()
+  }
+  func setMuted(_ mute: Bool) {
+    guard !audioInterrupted, mute != muted else { return }
+    if !mute {
+      audioPaused = false
+      updatePlaybackVolume()
+    }
+    muted = mute
+    microphone?.isEnabled = !muted
+    send(bridge.event(muted ? "session.input_audio.mute" : "session.input_audio.unmute"))
+    NativeVoiceCall.shared.setMuted(muted)
+    status = ""
+    flushEvents()
+  }
+  private func startSystemCall() async -> Bool {
+    let call = NativeVoiceCall.shared
+    call.onEnd = { [weak self] in self?.finish() }
+    call.onMute = { [weak self] mute in self?.setMuted(mute) }
+    call.onHold = { [weak self] held in
+      self?.interruptAudio(
+        held
+          ? AVAudioSession.InterruptionType.began.rawValue
+          : AVAudioSession.InterruptionType.ended.rawValue,
+        options: AVAudioSession.InterruptionOptions.shouldResume.rawValue)
+    }
+    return await call.start()
   }
   func interruptAudio(_ type: UInt, options: UInt = 0) {
     guard connected, !stopping else { return }
@@ -265,14 +429,11 @@ final class NativeVoiceModel: NSObject {
         status = "Audio paused. Unmute to continue."
         return
       }
-      do {
-        try AVAudioSession.sharedInstance().setActive(true)
-        audioPaused = false
-        updatePlaybackVolume()
-        microphone?.isEnabled = !muted
-        status = muted ? "Microphone muted" : "Listening · You can interrupt naturally"
-        flushEvents()
-      } catch { fail("Could not resume audio. QM tasks continue in your history.") }
+      audioPaused = false
+      updatePlaybackVolume()
+      microphone?.isEnabled = !muted
+      status = ""
+      flushEvents()
     }
   }
   func headphonesDisconnected() {
@@ -325,7 +486,10 @@ final class NativeVoiceModel: NSObject {
     connecting = false
     connected = false
     stopping = false
-    try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    holdCall(false)
+    transcript.endRuns()
+    remember()
+    NativeVoiceCall.shared.end()
   }
   private func send(_ event: [String: Any]) {
     guard channel?.readyState == .open,
@@ -352,7 +516,9 @@ final class NativeVoiceModel: NSObject {
         updatePlaybackVolume()
         connecting = false
         connected = true
-        status = "Listening · You can interrupt naturally"
+        holdCall(true)
+        NativeVoiceCall.shared.connected()
+        status = ""
         monitor?.cancel()
         let current = revision
         monitor = Task {
@@ -361,9 +527,12 @@ final class NativeVoiceModel: NSObject {
         }
         tasks.append(Task { await tick(revision: current) })
         tasks.append(Task { await watchThread(revision: current) })
-        bridge.say(NativeVoiceBridge.greeting, delegation: nil)
+        bridge.say(
+          resuming ? NativeVoiceBridge.resumed : NativeVoiceBridge.greeting, delegation: nil)
         flushEvents()
       case "error":
+        Log.background.error(
+          "Voice error event: \(String(describing: event["error"]), privacy: .public)")
         guard (event["error"] as? [String: Any])?["client_event_id"] is String else {
           return fail("Voice reported an error. Check QM before retrying a task.")
         }
@@ -384,32 +553,36 @@ final class NativeVoiceModel: NSObject {
     return "voice-" + SHA256.hash(data: Data(source.utf8)).hex
   }
   private static var clock: Double { ProcessInfo.processInfo.systemUptime }
+  private func holdCall(_ live: Bool) {
+    UIApplication.shared.isIdleTimerDisabled = live
+    UIDevice.current.isProximityMonitoringEnabled = live
+  }
   var canSpeak: Bool { connected && !stopping && !audioPaused }
   private func flushEvents() {
     for event in bridge.takeOutgoing(canSend: canSpeak) { send(event) }
   }
   private func briefing() async -> String? {
-    guard let conversation else { return nil }
+    let spoken = transcript.messages
+    guard conversation != nil || !spoken.isEmpty else { return nil }
     async let activeRun: ActiveRun? = try await client.fetch(
       "api/runs/active", query: [.init(name: "threadRef", value: threadRef)])
-    async let transcript: Transcript? = try await client.fetch(
-      "api/sessions/\(conversation.id.apiComponent)",
-      query: [.init(name: "tailTurns", value: "25")])
+    var messages = spoken
+    if messages.isEmpty, let conversation {
+      do {
+        let history: Transcript = try await client.fetch(
+          "api/sessions/\(conversation.id.apiComponent)",
+          query: [.init(name: "tailTurns", value: "25")])
+        messages = chatMessages(history.items).filter {
+          $0.role == "user" || $0.role == "assistant"
+        }.map { (user: $0.role == "user", text: $0.text) }
+      } catch { Log.background.failure("Voice briefing history", error) }
+    }
     let active: ActiveRun?
     do { active = try await activeRun } catch {
       Log.background.failure("Voice briefing active run check", error)
       active = nil
     }
-    let history: Transcript?
-    do { history = try await transcript } catch {
-      Log.background.failure("Voice briefing history", error)
-      history = nil
-    }
-    let messages = chatMessages(history?.items ?? []).filter {
-      $0.role == "user" || $0.role == "assistant"
-    }
-    return NativeVoiceBridge.briefing(
-      messages.map { (user: $0.role == "user", text: $0.text) }, working: active?.runId != nil)
+    return NativeVoiceBridge.briefing(messages, working: active?.runId != nil)
   }
   private func perform(_ actions: [NativeVoiceAction], revision current: UUID) {
     for action in actions {
@@ -452,7 +625,6 @@ final class NativeVoiceModel: NSObject {
   func submit(_ text: String, delegation: String?, revision current: UUID) async {
     guard current == revision, connected, !stopping, !Task.isCancelled else { return }
     taskStatus = "Sending your request to QM…"
-    transcript.appendStatus("Sending to QM…")
     do {
       let submission: Submission = try await client.fetch(
         "api/turn",
@@ -460,11 +632,11 @@ final class NativeVoiceModel: NSObject {
           "text": text, "threadRef": threadRef, "scopeId": scopeID,
           "timezone": TimeZone.current.identifier,
           "idempotencyKey": Self.submissionKey(revision: current, delegation: delegation),
+          "fastMode": true, "spoken": true,
         ])
       guard current == revision, !Task.isCancelled else { return }
       if let id = submission.runId {
         taskStatus = "QM is working on your request…"
-        transcript.appendStatus("Request accepted by QM")
         await follow(id, delegation: delegation, revision: current)
       } else {
         guard submission.isTerminalResult else {
@@ -490,10 +662,18 @@ final class NativeVoiceModel: NSObject {
     do {
       let signal: VoiceSignal = try await client.fetch(
         "api/runs/\(run.apiComponent)/signal",
-        body: ["kind": "steer", "text": text, "threadRef": threadRef, "scopeId": scopeID],
+        body: [
+          "kind": "steer", "text": text, "threadRef": threadRef, "scopeId": scopeID,
+          "remark": remark, "spoken": true,
+        ],
         accepting: [409])
       guard current == revision, !Task.isCancelled else { return }
-      if signal.accepted == true || signal.replayed == true {
+      if signal.accepted == true, signal.queuedRunId != nil, remark {
+        transcript.appendStatus("Your words will reach QM after its current task")
+      } else if signal.accepted == true, let queued = signal.queuedRunId {
+        transcript.appendStatus("QM will run this as its own task")
+        await follow(queued, delegation: delegation, revision: current)
+      } else if signal.accepted == true || signal.replayed == true {
         transcript.appendStatus(remark ? "Passed your words to QM" : "Added to QM's running task")
         bridge.steered(run: run, delegation: delegation, remark: remark)
         flushEvents()
@@ -501,6 +681,7 @@ final class NativeVoiceModel: NSObject {
         await submit(text, delegation: delegation, revision: current)
       }
     } catch {
+      Log.background.failure("Steering voice hand-off", error)
       guard current == revision, !Task.isCancelled, !remark else { return }
       bridge.unconfirmed(delegation: delegation)
       flushEvents()
@@ -509,6 +690,7 @@ final class NativeVoiceModel: NSObject {
   func follow(_ runID: String, delegation: String?, revision current: UUID) async {
     guard current == revision else { return }
     if followed.contains(runID) && !bridge.isLive(runID) { return }
+    transcript.beginRun(runID)
     if delegation != nil {
       bridge.started(run: runID, delegation: delegation)
       flushEvents()
@@ -517,20 +699,12 @@ final class NativeVoiceModel: NSObject {
     }
     guard followed.insert(runID).inserted else { return }
     var latest: Run?
-    var reported = -Double.infinity
     do {
       try await client.stream(runID.apiComponent) { event in
         guard current == revision else { throw CancellationError() }
         guard let run = event.run else { return }
         latest = run
         transcript.appendActivity(run.activity ?? [], runID: runID)
-        if Self.clock - reported >= 4,
-          let item = NativeWorkItem.items(run.activity ?? []).last(where: { !$0.isThinking })
-        {
-          reported = Self.clock
-          bridge.progress(String(item.label(active: true).prefix(160)), run: runID)
-          flushEvents()
-        }
       }
     } catch {
       Log.background.failure("Following voice hand-off events", error)
@@ -546,10 +720,12 @@ final class NativeVoiceModel: NSObject {
         failures = 0
         transcript.appendActivity(run.activity ?? [], runID: runID)
       } catch {
+        Log.background.failure("Fetching voice hand-off result", error)
         failures += 1
       }
     }
     guard current == revision, !Task.isCancelled else { return }
+    transcript.finishRun(runID, worked: latest?.workDuration)
     if let run = latest, run.result != nil || run.status == "done" || run.status == "failed" {
       report(
         run: runID, delegation: nil, status: run.result?.status ?? "failed",
@@ -581,6 +757,7 @@ final class NativeVoiceModel: NSObject {
 private struct VoiceSignal: Decodable {
   let accepted: Bool?
   let replayed: Bool?
+  let queuedRunId: String?
 }
 
 extension NativeVoiceModel: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
@@ -631,164 +808,5 @@ extension NativeVoiceModel: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
   ) {
     let data = buffer.data
     Task { @MainActor [weak self] in if self?.channel === dataChannel { self?.receive(data) } }
-  }
-}
-
-private struct NativeVoiceConnectionLoading: View {
-  let status: String
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 20) {
-      HStack(spacing: 14) {
-        Image(systemName: "mic").font(.system(size: 24))
-          .frame(width: 48, height: 48)
-          .background(QMTheme.surface, in: RoundedRectangle(cornerRadius: 8))
-        HStack(spacing: 5) {
-          ForEach(0..<5) { _ in
-            Capsule().fill(.teal).frame(height: 2)
-          }
-        }
-        .frame(maxWidth: 132)
-        .modifier(NativeLoadingPulse())
-        Text("QM").font(.headline).frame(minWidth: 48, minHeight: 48)
-          .background(QMTheme.surface, in: RoundedRectangle(cornerRadius: 8))
-      }
-      .accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: 8) {
-        Text("Voice connection").font(.subheadline).foregroundStyle(.secondary)
-        Text(status).font(.headline).fixedSize(horizontal: false, vertical: true)
-      }
-    }
-    .padding(.vertical, 20)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .accessibilityElement(children: .combine)
-    .accessibilityAddTraits(.updatesFrequently)
-  }
-}
-
-struct VoiceView: View {
-  @State private var model: NativeVoiceModel
-  @State private var confirmingAgentVoice = false
-  @State private var followsLatest = true
-  @State private var transcriptPosition = ScrollPosition(edge: .bottom)
-  @Environment(\.scenePhase) private var phase
-  init(client: APIClient, conversation: Conversation? = nil) {
-    self.init(model: NativeVoiceModel(client: client, conversation: conversation))
-  }
-  init(model: NativeVoiceModel) {
-    _model = State(initialValue: model)
-  }
-  var body: some View {
-    VStack(spacing: 24) {
-      ScrollView {
-        VStack(alignment: .leading, spacing: 18) {
-          Text("Talk to QM").font(.title2.weight(.semibold))
-          if model.connecting {
-            NativeVoiceConnectionLoading(status: model.status)
-          } else if let permission = model.permissionError {
-            NativeAudioPermissionNotice(message: model.status, permission: permission)
-          } else {
-            Text(model.status).font(.headline).accessibilityAddTraits(.updatesFrequently)
-          }
-          LazyVStack(alignment: .leading, spacing: 20) {
-            ForEach(model.transcript.items) { item in
-              Group {
-                switch item.content {
-                case .speech(let fragment):
-                  NativeChatMessageView(
-                    message: ChatMessage(
-                      id: item.id.uuidString, role: fragment.role == "You" ? "user" : "assistant",
-                      text: fragment.text), client: model.client, showSpeaker: false, user: "")
-                case .activity(let entry):
-                  NativeActivityRow(entry: entry, client: model.client)
-                case .status(let text):
-                  Text(text).font(.caption).foregroundStyle(.secondary)
-                case .result(let text):
-                  NativeChatMessageView(
-                    message: ChatMessage(id: item.id.uuidString, role: "assistant", text: text),
-                    client: model.client, showSpeaker: false, user: "")
-                }
-              }
-            }
-          }
-        }.padding(24).frame(maxWidth: QMTheme.conversationWidth, alignment: .leading)
-      }
-      .scrollPosition($transcriptPosition)
-      .onScrollPhaseChange { previous, phase, context in
-        if phase == .interacting { followsLatest = false }
-        if phase == .idle, previous == .interacting || previous == .decelerating {
-          followsLatest =
-            context.geometry.contentSize.height - context.geometry.visibleRect.maxY <= 44
-        }
-      }
-      .onChange(of: model.transcript.items.isEmpty) { _, empty in
-        if empty { followsLatest = true }
-      }
-      .defaultScrollAnchor(.bottom, for: .initialOffset)
-      .defaultScrollAnchor(followsLatest ? .bottom : nil, for: .sizeChanges)
-      .defaultScrollAnchor(.top, for: .alignment)
-      if model.connected || model.connecting || model.stopping {
-        HStack(spacing: 24) {
-          Button(model.muted ? "Unmute" : "Mute", systemImage: model.muted ? "mic.slash" : "mic") {
-            model.toggleMute()
-          }.disabled(!model.connected || model.stopping)
-          Button("End voice", systemImage: "phone.down.fill", role: .destructive) { model.finish() }
-            .disabled(model.stopping)
-        }.buttonStyle(.bordered).controlSize(.large)
-      } else {
-        Button("Start voice", systemImage: "waveform") {
-          if model.conversation?.parentSessionId?.isEmpty == false {
-            confirmingAgentVoice = true
-          } else {
-            startVoice()
-          }
-        }.buttonStyle(.borderedProminent).controlSize(.large).disabled(!model.available)
-      }
-      Text("Audio is sent to OpenAI while connected. Tasks and approvals stay in QM.").font(
-        .caption
-      ).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 28)
-        .padding(.bottom)
-    }
-    .background(QMTheme.paper).navigationBarTitleDisplayMode(.inline)
-    .alert(
-      "Talk to this agent directly?", isPresented: $confirmingAgentVoice
-    ) {
-      Button("Start voice", action: startVoice)
-      Button("Cancel", role: .cancel) {}
-    } message: {
-      if let conversation = model.conversation {
-        Text(
-          "You’ll be speaking directly to \(NativeAgentBranch.name(conversation)), a delegated agent. Spoken requests may change the work it reports to its parent conversation."
-        )
-      }
-    }
-    .task { await model.load() }
-    .onDisappear { model.finish() }
-    .onChange(of: phase) {
-      if phase == .background {
-        model.finish(
-          reason: "Voice ended when QM moved to the background. Tasks continue in your history.")
-      }
-    }
-    .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) {
-      notification in
-      if let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt {
-        model.interruptAudio(
-          type, options: notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
-      }
-    }
-    .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) {
-      notification in
-      model.updatePlaybackVolume()
-      if notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
-        == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
-      {
-        model.headphonesDisconnected()
-      }
-    }
-  }
-
-  private func startVoice() {
-    Task { await model.start() }
   }
 }

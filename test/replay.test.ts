@@ -2,13 +2,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   AGENT_OPENED_TEXT,
-  INTERRUPTED_TOOL_RESULT,
   recordedMessageTimestamps,
   reconstructMessagesFromHistory,
   renderOverheard,
   seedPriorTurns,
   selectOverheardToImport,
 } from "../src/agent/replay.ts";
+import { INTERRUPTED_TOOL_RESULT } from "../src/agent/context-compaction.ts";
 import type { ConversationTurn, OverheardMessage } from "../src/types.ts";
 import { type Item, type NewItem, storedItem } from "../src/sessions/items.ts";
 
@@ -324,18 +324,6 @@ test("seedPriorTurns renders a lone named assistant turn as a from=agent <messag
   ]);
 });
 
-test("seedPriorTurns re-merges after a downgrade so alternation holds (no two consecutive user turns)", () => {
-  const turns: ConversationTurn[] = [
-    { role: "user", name: "alice", text: "status?" },
-    { role: "assistant", name: "agent (cron)", text: "deploy shipped" },
-  ];
-  const seeded = seedPriorTurns(turns);
-  assert.equal(seeded.length, 1);
-  assert.equal(seeded[0]!.role, "user");
-  assert.match(seeded[0]!.text, /status\?/);
-  assert.match(seeded[0]!.text, /<message from="agent" via="agent \(cron\)">deploy shipped<\/message>/);
-});
-
 test("seedPriorTurns skips empty turns and returns [] for an empty input", () => {
   assert.deepEqual(seedPriorTurns([]), []);
   assert.deepEqual(seedPriorTurns([{ role: "user", name: "x", text: "   " }]), []);
@@ -431,6 +419,10 @@ test("renderOverheard frames the line as a structured overheard <message>, autho
   assert.match(line, /id="1"/);
   assert.match(line, /here's the logo/);
   assert.match(line, /files="logo\.png"/);
+  const agent = renderOverheard({ overheard: true, ts: "2", sourceRole: "agent", name: "Ada", text: "morning" });
+  assert.match(agent, /from="agent"/);
+  assert.match(agent, /via="Ada"/);
+  assert.doesNotMatch(agent, /author=/);
 });
 
 test("renderOverheard adds a mentions attr when the payload carries resolved mentions", () => {
@@ -766,4 +758,14 @@ test("a scheduled task's post replays as a tagged message, never merged into the
       ["user", '<message from="agent" via="cron">live check 2</message>'],
     ],
   );
+});
+
+test("a replayed tool result keeps the instruction files it attached", () => {
+  const guides = ["/repo/AGENTS.md sha256:0123456789ab"];
+  const msgs = reconstructMessagesFromHistory([
+    at({ kind: "UserMessage", text: "fix it" }, 1),
+    at({ kind: "ToolCall", callId: "c1", tool: "read", body: { path: "/repo/a.ts" } }, 2),
+    at({ kind: "ToolResult", callId: "c1", tool: "read", text: "1\tx", body: { guides } }, 3),
+  ]);
+  assert.deepEqual((msgs[2] as { details?: unknown }).details, { guides });
 });

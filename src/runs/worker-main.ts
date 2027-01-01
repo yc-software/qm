@@ -2,16 +2,19 @@ import "./instrument.ts";
 import { loadConfig } from "../config.ts";
 import { buildApp, stopWithBackstop } from "../wiring.ts";
 import { shutdownOnUncaught } from "../util/process-guard.ts";
-import { migrateRegisteredPgSchemas } from "../persistence/pg-pool.ts";
+import { migrateDatabase } from "../persistence/pg-pool.ts";
 import { bindBootTenant, inBootTenant, readBootTenant } from "../tenants/boot.ts";
 import { loadTenant } from "../tenants/cache.ts";
+import { createServer } from "../api/server.ts";
+import { apiServerDeps } from "../start.ts";
 
 const config = loadConfig();
 const built = buildApp(config);
-await migrateRegisteredPgSchemas(config.databaseUrl);
+if (config.databaseUrl) await migrateDatabase(config.databaseUrl);
 const tenant = await bindBootTenant(() => readBootTenant(config.databaseUrl!));
-if (config.backgroundWorkEnabled) await inBootTenant(tenant, () => built.ownSharedState());
 if (tenant) await inBootTenant(tenant, loadTenant);
+if (config.signingSecret && config.apiBaseUrl)
+  createServer(built.app, apiServerDeps(config, process.env, built, tenant));
 const { runtime } = built;
 inBootTenant(tenant, () => runtime.start());
 console.log(`[qm:worker] draining runs (org=${config.orgId}, workers=${config.workers})`);

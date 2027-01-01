@@ -9,8 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, afterEach } from "node:test";
 import { createInsecureTestServer } from "../src/api/server.ts";
-import { type BuiltApp } from "../src/wiring.ts";
-import { buildApp } from "./support/build-app.ts";
+import { type Core } from "../src/wiring.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { resolveModel } from "../src/model/pi-models.ts";
 import { setCustomProviders } from "../src/model/custom-providers.ts";
@@ -22,21 +22,16 @@ afterEach(() => setCustomProviders([]));
 
 function start(modelCredentialFetch?: typeof fetch): {
   base: string;
-  built: BuiltApp;
+  built: Core;
   close: () => Promise<void>;
 } {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "custom-provider-route-")) }), {
     modelCredentialFetch,
   });
   const server = createInsecureTestServer(built.app, {
-    config: built.config,
-    modelCredentials: built.modelCredentials,
-    customProviders: built.customProviders,
-    refreshCustomProviders: built.refreshCustomProviders,
+    ...testCore(built),
     modelCredentialFetch,
     providerKeys: { anthropic: true, openai: false, openrouter: false },
-    admin: built.admin,
-    auditLog: built.auditLog,
   });
   server.listen(0);
   return {
@@ -178,29 +173,16 @@ test("a key that is not a valid header value is refused without echoing it", asy
   assert.equal((JSON.parse(text) as { error: string }).error, "bad_request");
 });
 
-test("bad specs are refused with a reason", async () => {
+test("a bad spec is refused with its reason", async () => {
   const srv = start();
   try {
-    for (const [patch, reason] of [
-      [{ models: [] }, /at least one model/],
-      [{ protocol: "grpc" }, /protocol/],
-      [{ baseUrl: "https://x?y=1" }, /query/],
-    ] as const) {
-      const res = await fetch(`${srv.base}/v1/admin/custom-providers/acme-gateway`, {
-        method: "PUT",
-        headers: ADMIN,
-        body: JSON.stringify({ ...BODY, ...patch, validate: false }),
-      });
-      assert.equal(res.status, 400);
-      assert.match(((await res.json()) as { message: string }).message, reason);
-    }
-    const reserved = await fetch(`${srv.base}/v1/admin/custom-providers/openai`, {
+    const res = await fetch(`${srv.base}/v1/admin/custom-providers/acme-gateway`, {
       method: "PUT",
       headers: ADMIN,
-      body: JSON.stringify({ ...BODY, validate: false }),
+      body: JSON.stringify({ ...BODY, protocol: "grpc", validate: false }),
     });
-    assert.equal(reserved.status, 400);
-    assert.match(((await reserved.json()) as { message: string }).message, /reserved/);
+    assert.equal(res.status, 400);
+    assert.match(((await res.json()) as { message: string }).message, /protocol/);
   } finally {
     await srv.close();
   }

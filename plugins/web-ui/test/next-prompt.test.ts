@@ -11,7 +11,7 @@ test("a finished reply shows the predicted next message in the empty composer an
     fetch: async (input) => {
       requests.push(String(input));
       return String(input).endsWith("/next-prompt")
-        ? Response.json({ enabled: true, suggestion: "merge it" })
+        ? Response.json({ suggestion: "merge it" })
         : Response.json({ sessions: [] });
     },
   });
@@ -21,7 +21,7 @@ test("a finished reply shows the predicted next message in the empty composer an
     const { createComposerSurface } = await vite.ssrLoadModule("/src/composer.ts");
     const { seedRuntimeConfig } = await vite.ssrLoadModule("/src/runtime-config-store.ts");
     const { render } = await vite.ssrLoadModule("lit");
-    appState.me = { user: "tester", org: "test" };
+    appState.me = { user: "tester", personalScope: "personal:tester", org: "test" };
     const model = {
       id: "alpha",
       name: "Alpha",
@@ -91,6 +91,8 @@ test("a finished reply shows the predicted next message in the empty composer an
       ["/api/sessions/s-next/next-prompt"],
     );
     assert.equal(input().placeholder, "merge it");
+    assert.equal(input().ariaLabel, "Ask anything");
+    assert.equal(input().ariaDescription, "merge it");
     draw();
     assert.equal(requests.filter((r) => r.endsWith("/next-prompt")).length, 1, "one request per finished reply");
 

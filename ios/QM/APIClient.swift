@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
   func urlSession(
@@ -19,6 +20,7 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
   private let redirects = SameOriginRedirects()
   private var token: String?
   private(set) var generation = UUID()
+  private static let serverTranscriptionDeadline: TimeInterval = 600
 
   init(baseURL: URL, configuration: URLSessionConfiguration = .ephemeral) {
     self.baseURL = baseURL
@@ -32,6 +34,10 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     session = URLSession(configuration: config)
   }
 
+  var origin: String {
+    baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+  }
+
   var hasSession: Bool { token != nil }
 
   func saveSession(_ value: String) throws {
@@ -39,8 +45,12 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     token = value
   }
 
-  func signOut() {
+  func invalidate() {
     generation = UUID()
+  }
+
+  func signOut() {
+    invalidate()
     token = nil
     vault.delete()
   }
@@ -71,9 +81,7 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     var request = URLRequest(url: url(path, query: query))
     request.setValue("application/json", forHTTPHeaderField: "Accept")
     request.setValue("ios", forHTTPHeaderField: "X-QM-Client")
-    request.setValue(
-      baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")),
-      forHTTPHeaderField: "Origin")
+    request.setValue(origin, forHTTPHeaderField: "Origin")
     if let token { request.setValue("portal_session=\(token)", forHTTPHeaderField: "Cookie") }
     if let body {
       request.httpMethod = "POST"
@@ -96,6 +104,40 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     let (data, response) = try await session.data(for: request, delegate: redirects)
     try check(response, generation: current, accepting: statusCodes, data: data)
     return try JSONDecoder().decode(T.self, from: data)
+  }
+
+  func sendDetached(_ path: String, query: [URLQueryItem] = [], method: String) {
+    let request: URLRequest
+    do {
+      request = try self.request(path, query: query, method: method)
+    } catch {
+      Log.background.failure("\(method) \(path)", error)
+      return
+    }
+    let session = session
+    let redirects = redirects
+    Task {
+      do {
+        let (_, response) = try await session.data(for: request, delegate: redirects)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if !(200..<300).contains(status) {
+          Log.background.error(
+            "\(method, privacy: .public) \(path, privacy: .public) answered \(status)")
+        }
+      } catch { Log.background.failure("\(method) \(path)", error) }
+    }
+  }
+
+  func transcribe(file: URL) async throws -> String {
+    let current = generation
+    var request = try request("api/dictation", method: "POST")
+    request.setValue("audio/mp4", forHTTPHeaderField: "Content-Type")
+    request.timeoutInterval = Self.serverTranscriptionDeadline
+    let (data, response) = try await session.upload(
+      for: request, fromFile: file, delegate: redirects)
+    try check(response, generation: current, data: data)
+    struct Transcript: Decodable { let text: String }
+    return try JSONDecoder().decode(Transcript.self, from: data).text
   }
 
   func redeemSignIn(code: String, verifier: String, state: String) async throws -> String {
@@ -168,17 +210,22 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     let (bytes, response) = try await session.bytes(for: request, delegate: redirects)
     defer { bytes.task.cancel() }
     try check(response, generation: current)
-    guard response.expectedContentLength <= maximumBytes else {
-      throw QMError.message("This image is too large for an inline preview.")
-    }
+    let data = try await Self.readImage(
+      bytes, expected: response.expectedContentLength, maximumBytes: maximumBytes)
+    try check(response, generation: current)
+    return data
+  }
+
+  nonisolated private static func readImage(
+    _ bytes: URLSession.AsyncBytes, expected: Int64, maximumBytes: Int
+  ) async throws -> Data {
     var data = Data()
     for try await byte in bytes {
-      guard data.count < maximumBytes else {
+      guard expected <= maximumBytes, data.count < maximumBytes else {
         throw QMError.message("This image is too large for an inline preview.")
       }
       data.append(byte)
     }
-    try check(response, generation: current)
     return data
   }
 

@@ -1,3 +1,4 @@
+import { linkedFileId } from "../../chassis/src/file-link.ts";
 import { messageLinkSeq } from "./message-link.ts";
 
 export const UI_BASE = ((import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? "/").replace(
@@ -11,6 +12,7 @@ export function deepLinkPath(
   sessionId: string | null,
   contextScope?: string | null,
   itemId?: string | null,
+  sub?: string | null,
 ): string {
   const b = base.replace(/\/$/, "");
   if (view === "contexts" && contextScope) {
@@ -18,10 +20,20 @@ export function deepLinkPath(
     return `${b}/contexts?scope=${encodeURIComponent(contextScope)}`;
   }
   if (view !== "chats") {
-    return `${b}/${encodeURIComponent(view)}${itemId ? `/${encodeURIComponent(itemId)}` : ""}`;
+    const segment = view === "personas" ? "bots" : view;
+    const itemPart = itemId ? `/${encodeURIComponent(itemId)}` : "";
+    const subPart = itemId && sub ? `/${encodeURIComponent(sub)}` : "";
+    return `${b}/${encodeURIComponent(segment)}${itemPart}${subPart}`;
   }
   if (itemId) throw new Error("the chats view is addressed by session, not by item id");
   return sessionId ? `${b}/s/${encodeURIComponent(sessionId)}` : `${b}/`;
+}
+
+export function syncViewUrl(view: string, itemId: string | null, push = false, sub: string | null = null): void {
+  const next = deepLinkPath(UI_BASE, view, null, null, itemId, sub);
+  if (`${location.pathname}${location.search}` === next) return;
+  if (push) history.pushState(null, "", next);
+  else history.replaceState(null, "", next);
 }
 
 function decodeSegment(seg: string): string | null {
@@ -33,40 +45,38 @@ function decodeSegment(seg: string): string | null {
   }
 }
 
+export function hashTarget(hash: string): string | null {
+  return decodeSegment(hash.slice(1));
+}
+
 export function parseDeepLink(
   base: string,
   pathname: string,
   search: string,
-): { view: string | null; session: string | null; item: string | null } {
+): { view: string | null; session: string | null; item: string | null; file?: string; sub?: string } {
   const params = new URLSearchParams(search);
   const b = base.replace(/\/$/, "");
   const rel = pathname.startsWith(b) ? pathname.slice(b.length) : pathname;
   const segments = rel.replace(/^\/+/, "").split("/");
   const pathView = decodeSegment(segments[0] ?? "");
-  const projectKind = segments[1] === "channel" || segments[1] === "group" ? segments[1] : null;
-  let projectItem: string | null = null;
-  if (pathView === "projects") {
-    projectItem = projectKind ? decodeSegment(segments[2] ?? "") : decodeSegment(segments[1] ?? "");
-  }
   const sessionRoute = pathView === "s" || pathView === "c" || pathView === "sessions";
   const sessionSeg = sessionRoute ? decodeSegment(segments[1] ?? "") : null;
   const viewFor = (): string | null => {
-    if (pathView === "projects") return "contexts";
+    if (pathView === "bots") return "personas";
     if (sessionRoute) return "chats";
     return pathView;
   };
-  const requestedView = params.get("view") ?? viewFor();
-  let view = requestedView;
+  let view = params.get("view") ?? viewFor();
   if (view === "connectors") view = "keychain";
-  const itemFor = (): string | null => {
-    if (sessionRoute) return null;
-    if (pathView === "projects" && projectKind && projectItem) return `${projectKind}:${projectItem}`;
-    return projectItem ?? decodeSegment(segments[1] ?? "");
-  };
+  const item = sessionRoute || pathView === "files" ? null : decodeSegment(segments[1] ?? "");
+  const sub = pathView === "bots" && segments[2] === "manage" ? "manage" : undefined;
+  const file = linkedFileId(segments, params);
   return {
     view,
     session: sessionSeg ?? params.get("session"),
-    item: itemFor(),
+    item,
+    ...(sub ? { sub } : {}),
+    ...(file ? { file } : {}),
   };
 }
 
@@ -75,11 +85,11 @@ export function sessionLink(origin: string, base: string, sessionId: string, seq
   return `${origin}${deepLinkPath(base, "chats", sessionId)}${suffix}`;
 }
 
-export function sessionLinkTarget(
+function inAppLink(
   href: string,
   origin: string,
   base: string,
-): { session: string; seq: number | null } | null {
+): { url: URL; view: string | null; session: string | null; file?: string } | null {
   let url: URL;
   try {
     url = new URL(href, origin);
@@ -88,9 +98,22 @@ export function sessionLinkTarget(
   }
   const b = base.replace(/\/$/, "");
   if (url.origin !== origin || (b && url.pathname !== b && !url.pathname.startsWith(`${b}/`))) return null;
-  const linked = parseDeepLink(b, url.pathname, url.search);
-  if (linked.view !== "chats" || !linked.session) return null;
-  return { session: linked.session, seq: messageLinkSeq(url.search) };
+  return { url, ...parseDeepLink(b, url.pathname, url.search) };
+}
+
+export function sessionLinkTarget(
+  href: string,
+  origin: string,
+  base: string,
+): { session: string; seq: number | null } | null {
+  const link = inAppLink(href, origin, base);
+  if (link?.view !== "chats" || !link.session) return null;
+  return { session: link.session, seq: messageLinkSeq(link.url.search) };
+}
+
+export function fileLinkTarget(href: string, origin: string, base: string): string | null {
+  const link = inAppLink(href, origin, base);
+  return link?.file ?? null;
 }
 
 export function isPlainLeftClick(e: MouseEvent): boolean {

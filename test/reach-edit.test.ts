@@ -1,9 +1,10 @@
+import { seedChannels, seedMembers, testChannel, testMember } from "./support/directory-fixtures.ts";
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
-import { type BuiltApp } from "../src/wiring.ts";
-import { buildApp } from "./support/build-app.ts";
+import { type Core } from "../src/wiring.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer } from "../src/api/server.ts";
 import { scopeId, type Destination } from "../src/types.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS } from "../src/auth/capability-token.ts";
@@ -17,7 +18,7 @@ const TS = "1723497600.123456";
 describe("POST /v1/reach with edit", () => {
   let server: Server;
   let base: string;
-  let built: BuiltApp;
+  let built: Core;
 
   const cap = async (destination?: Destination, turn: { surface?: string; liveReplies?: boolean } = {}) =>
     await mintCapabilityToken(
@@ -48,14 +49,15 @@ describe("POST /v1/reach with edit", () => {
 
   before(async () => {
     built = buildApp(
-      testConfig({ signingSecret: SECRET, genericChat: { url: "https://chat.example", secret: SECRET } }),
+      testConfig({
+        signingSecret: SECRET,
+        genericChat: { url: "https://chat.example", secret: SECRET, issuer: "https://idp.example" },
+      }),
     );
-    await built.app.upsertDirectory([
-      { principalId: "U-carol", displayName: "Carol", type: "internal" },
-      { principalId: "U-alice", displayName: "Alice", type: "internal" },
-    ]);
-    await built.app.upsertChannels([{ channelId: "C-eng", name: "eng" }]);
+    await seedMembers(built.app, [testMember("U-carol", "Carol"), testMember("U-alice", "Alice")]);
+    await seedChannels(built.app, [testChannel("C-eng", "eng")], []);
     server = createServer(built.app, {
+      ...testCore(built),
       replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
       signingSecret: SECRET,
     });
@@ -91,6 +93,34 @@ describe("POST /v1/reach with edit", () => {
     const { deliveryId } = (await res.json()) as { deliveryId: string };
     const d = (await built.app.pendingDeliveries("partner-chat")).find((x) => x.id === deliveryId);
     assert.deepEqual(d?.destination.edit, { messageTs: "1793649600.00000000000000001002" });
+  });
+
+  it("sends an edit or delete through the app that posted the message, whichever app this conversation names", async () => {
+    const posted = async (ts: string, account?: string) => {
+      const d = await built.deliveries.enqueue({
+        destination: { type: "slack", target: `C-eng:${TS}`, ...(account ? { account: { id: account } } : {}) },
+        text: "first",
+        idempotencyKey: `posted:${ts}`,
+      });
+      await built.app.ackDelivery(d.id, undefined, ts);
+      return ts;
+    };
+    const [byApp, byShared] = [await posted("1723497700.000001", "persona:a"), await posted("1723497700.000002")];
+    const here: Destination = {
+      type: "slack",
+      target: "C-eng",
+      account: { id: "persona:b" },
+      audienceScopeId: scopeId("channel", "C-eng"),
+    };
+    const through = async (body: Record<string, unknown>, from?: Destination) =>
+      (await delivery(await post(body, from))).destination.account ?? null;
+    assert.deepEqual(await through({ channel: "eng", edit: { ts: byApp }, text: "x" }), { id: "persona:a" });
+    assert.deepEqual(await through({ edit: { ts: byApp }, text: "x" }, here), { id: "persona:a" });
+    assert.deepEqual(await through({ delete: { ts: byApp } }, here), { id: "persona:a" });
+    assert.equal(await through({ edit: { ts: byShared }, text: "x" }, here), null);
+    assert.equal(await through({ channel: "eng", delete: { ts: byShared } }), null);
+    assert.deepEqual(await through({ edit: { ts: "1723497700.000003" }, text: "x" }, here), { id: "persona:b" });
+    assert.equal(await through({ channel: "eng", edit: { ts: "1723497700.000003" }, text: "x" }), null);
   });
 
   it("refuses an edit outside a chat surface", async () => {

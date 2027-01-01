@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createInboxFixture, inboxRuntime, until } from "./inbox-composer-fixture.ts";
+import { createInboxFixture, inboxRuntime } from "./inbox-composer-fixture.ts";
+import { until } from "./until.ts";
 
 test("draft stays outside AI chat and Send it submits the combined instruction", async () => {
   const { dom, vite, host, close } = await createInboxFixture();
   try {
     await vite.ssrLoadModule("/src/shell.ts");
     const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
-    appState.me = { user: "taylor@example.com" };
+    appState.me = { user: "taylor@example.com", personalScope: "personal:taylor@example.com" };
     const { chatTpl, draftMessageTpl, toInboxItem, inboxState, resetInboxState } =
       await vite.ssrLoadModule("/src/inbox.ts");
     const { render, html } = await vite.ssrLoadModule("lit");

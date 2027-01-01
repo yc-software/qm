@@ -3,14 +3,7 @@ import { test } from "node:test";
 import type { CoreSession } from "../src/core-bridge.ts";
 import { item } from "./item-fixture.ts";
 import { harness, SESSION } from "./deep-link-boot-fixture.ts";
-
-async function until(check: () => boolean): Promise<void> {
-  for (let i = 0; i < 2000; i++) {
-    if (check()) return;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  assert.fail("condition did not settle");
-}
+import { until } from "./until.ts";
 
 const lane = (id: string, title: string): CoreSession => ({
   id,

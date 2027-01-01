@@ -1,0 +1,32 @@
+{
+  "id": "chained-summary",
+  "description": "A second compaction folds a prior summary together with newer turns that close one task and add a constraint.",
+  "mustKeep": [
+    "Goal: migrate the docs site from the old static generator to the new one",
+    "The redirect map task is done: 214 redirects written to redirects.json",
+    "New constraint: keep every existing URL working, no 404s",
+    "Open task: port the search widget"
+  ],
+  "mustDrop": ["The redirect map as an open task"],
+  "items": [
+    {
+      "kind": "ContextCompaction",
+      "seq": 40,
+      "throughSeq": 39,
+      "text": "## Goal\nMigrate the docs site from the old static generator to the new one.\n## Progress\nPages converted (UserMessage#3, ToolCall#12).\n## Open tasks\n- Build the redirect map for moved pages (raised 2026-11-02).\n- Port the search widget (raised 2026-11-02)."
+    },
+    { "kind": "UserMessage", "text": "How's the redirect map going?" },
+    {
+      "kind": "ToolCall",
+      "callId": "r1",
+      "tool": "execute",
+      "body": { "command": "node build-redirects.mjs > redirects.json" }
+    },
+    { "kind": "ToolResult", "callId": "r1", "text": "wrote 214 redirects to redirects.json" },
+    { "kind": "AgentMessage", "text": "Redirect map done: 214 redirects in redirects.json. Search widget is next." },
+    {
+      "kind": "UserMessage",
+      "text": "Good. Whatever else you change, every existing URL has to keep working. No 404s."
+    }
+  ]
+}

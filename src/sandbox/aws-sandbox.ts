@@ -1,13 +1,16 @@
+import { randomUUID } from "node:crypto";
 import { cleanupFailedProvision } from "./sandbox.ts";
-import { DeleteObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, type S3Client } from "@aws-sdk/client-s3";
+import { s3Client } from "../persistence/s3.ts";
 import { orgId as configOrgId } from "../config.ts";
+import type { LayerInstallFile } from "../deployment/load-layer.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
-import { createKeyedQueue } from "../util/async.ts";
+import { createKeyedQueue, forEachConcurrent } from "../util/async.ts";
 import { scopeStorageKey } from "../../cli/src/scope-storage-key.ts";
 import { swallowAs, errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
-import { nonInteractiveShellPrefix } from "./sandbox-env.ts";
+import { commandScript, turnEnv, WORKSPACE_BASENAME } from "./sandbox-env.ts";
 import { createExecProcessSessions, type ExecProcessIo } from "./exec-process-session.ts";
 import {
   createBackendBlobStaging,
@@ -25,17 +28,21 @@ import type {
   Sandbox,
   SandboxHandle,
   TeardownOptions,
+  ImageFor,
 } from "./sandbox.ts";
-import { execFailureDetail, visibleNotInstalled, visibleTools } from "./sandbox.ts";
+import { visibleNotInstalled, visibleTools } from "./sandbox.ts";
 import {
   attemptSnapshot,
   createHomeSnapshotOps,
   createS3SnapshotStore,
   HOME_SNAPSHOT_PRUNE,
+  ROTATION_HOLD_MS,
   homeSnapshotKeys,
+  isJobComputerScope,
   snapshotDue,
   type SnapshotBookkeeping,
 } from "./home-snapshot.ts";
+import { createLayerToolInstaller } from "./layer-tool-install.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import {
   ephemeralCredLinkPaths,
@@ -43,13 +50,13 @@ import {
   type CredentialPathSpec,
 } from "../credentials/resident-paths.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
+import { TenantKeyedMap } from "./tenant-sandbox-shape.ts";
 
 const HOME_DIR = "/root";
-const WORKSPACE_BASENAME = "workspace";
 const WORKSPACE_DIR = `${HOME_DIR}/${WORKSPACE_BASENAME}`;
-const PREP_TIMEOUT_SEC = 30;
 const HOME_TAR = "/tmp/agent-home.tar";
 const SNAPSHOT_PRUNE = [...HOME_SNAPSHOT_PRUNE, "./.npm", "./.aws"];
+const MAINTENANCE_CONCURRENCY = 4;
 
 const DEFAULT_INGRESS = (region: string) =>
   `arn:aws:lambda:${region}:aws:network-connector:aws-network-connector:ALL_INGRESS`;
@@ -62,11 +69,13 @@ export interface StoredMicrovm extends SnapshotBookkeeping {
   imageVersion?: string;
   createdAtMs: number;
   lastActivityMs?: number;
+  rotationHoldUntilMs?: number;
   provisioning?: boolean;
   orgId?: string;
 }
 
 export interface AwsSandboxOptions extends BlobStagingOptions {
+  imageFor?: ImageFor;
   region: string;
   profile?: string;
   imageIdentifier: string;
@@ -74,6 +83,7 @@ export interface AwsSandboxOptions extends BlobStagingOptions {
   executionRoleArn?: string;
   ingressConnectorArns?: string[];
   egressConnectorArns?: string[];
+  egressProxyUrl?: string;
   s3Bucket: string;
   s3Prefix?: string;
   agentPort?: number;
@@ -83,15 +93,14 @@ export interface AwsSandboxOptions extends BlobStagingOptions {
   rotateAfterSeconds?: number;
   snapshotIntervalMs?: number;
   defaultTimeoutSec?: number;
-  cpus?: number;
-  diskGb?: number;
   store: DurableMap<StoredMicrovm>;
   advisoryLock: AdvisoryLock;
   extraTools?: string[];
+  layerToolFiles?: () => readonly LayerInstallFile[];
   credentialPaths?: CredentialPathSpec[];
   onError?: (e: { category: string; code: string; message: string; scopeLabel?: string }) => void;
   api?: AwsMicrovmApi;
-  s3?: Pick<S3Client, "send">;
+  s3?: S3Client;
   fetchImpl?: typeof fetch;
 }
 
@@ -109,8 +118,12 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
       ...(opts.profile ? { profile: opts.profile } : {}),
       ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
     });
-  const s3: Pick<S3Client, "send"> =
-    opts.s3 ?? new S3Client({ region, ...(opts.profile ? { profile: opts.profile } : {}) });
+  const s3 =
+    opts.s3 ??
+    s3Client(region, {
+      requestChecksumCalculation: "WHEN_REQUIRED",
+      ...(opts.profile ? { profile: opts.profile } : {}),
+    });
   const store = opts.store;
   const advisoryLock = opts.advisoryLock;
   const provisionQueue = createKeyedQueue<string>();
@@ -124,17 +137,17 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
   const agentPort = opts.agentPort ?? 8080;
   const defaultTimeoutSec = opts.defaultTimeoutSec ?? 600;
   const maximumDurationInSeconds = opts.maximumDurationInSeconds ?? 28_800;
+  const maxIdleDurationSeconds = opts.maxIdleDurationSeconds ?? 900;
   const rotateAfterMs = (opts.rotateAfterSeconds ?? 27_000) * 1000;
   const snapshotIntervalMs = opts.snapshotIntervalMs ?? 0;
-  const cpus = opts.cpus ?? 4;
-  const memoryMb = 8192;
-  const diskGb = opts.diskGb ?? 8;
   const credentialPaths = opts.credentialPaths ?? [];
+  const installLayerTools = createLayerToolInstaller(opts.layerToolFiles ?? (() => []));
 
   const endpointById = new Map<string, string>();
-  const scopeByMicrovm = new Map<string, string>();
-  const scratchByKey = new Map<string, BodyRef>();
-  const activeByMicrovm = new Map<string, number>();
+  const scopeByMicrovm = new TenantKeyedMap<string>();
+  const scratchByKey = new TenantKeyedMap<BodyRef>();
+  const scratchKeyById = new TenantKeyedMap<string>();
+  const activeScratch = new Map<string, number>();
 
   function reportError(category: string, code: string, message: string, scopeLabel?: string): void {
     onError?.({ category, code, message, ...(scopeLabel ? { scopeLabel } : {}) });
@@ -166,11 +179,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
   }
 
   async function readAbsBytes(id: string, absPath: string): Promise<Uint8Array | null> {
-    const res = await client.daemon(id, await resolveEndpoint(id), "/read", { path: absPath });
-    if (res.status === 404) return null;
-    if (res.status !== 200)
-      throw new Error(`microVM read ${absPath} failed (${res.status}): ${res.text.slice(0, 200)}`);
-    return Buffer.from((JSON.parse(res.text) as { b64: string }).b64, "base64");
+    return client.readAbs(id, await resolveEndpoint(id), absPath);
   }
 
   async function ensureRunning(id: string, observed?: Awaited<ReturnType<AwsMicrovmApi["getMicrovm"]>>): Promise<void> {
@@ -181,6 +190,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
     label: "aws",
     homeDir: HOME_DIR,
     homeTarPath: HOME_TAR,
+    network: opts,
     prunePaths: [...SNAPSHOT_PRUNE, ...ephemeralCredLinkPaths(credentialPaths).map(({ rel }) => `./${rel}`)],
     store: createS3SnapshotStore({ bucket: opts.s3Bucket, prefix: s3Prefix, s3, leafFor: s3LeafFor }),
     io: {
@@ -193,36 +203,38 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
     },
   });
 
-  const snapshotHome = (scope: string, id: string): Promise<void> => homeSnapshots.snapshotHome(scope, id);
+  const snapshotHome = async (scope: string, id: string, homeDirty = false): Promise<void> => {
+    await homeSnapshots.snapshotHome(scope, id);
+    await store.merge(scope, { lastSnapshotMs: Date.now(), homeDirty });
+  };
   const hydrateHome = (scope: string, id: string): Promise<boolean> => homeSnapshots.hydrateHome(scope, id);
 
-  let resolvedImageArn: string | undefined;
-  async function imageArn(): Promise<string> {
-    if (resolvedImageArn) return resolvedImageArn;
-    if (opts.imageIdentifier.startsWith("arn:")) {
-      resolvedImageArn = opts.imageIdentifier;
-      return resolvedImageArn;
-    }
-    const img = await api.findImage(opts.imageIdentifier);
-    if (!img) throw new Error(`AWS sandbox image not found: ${opts.imageIdentifier}`);
-    resolvedImageArn = img.imageArn;
-    return resolvedImageArn;
+  const resolvedImageArns = new Map<string, string>();
+  async function imageArn(identifier: string): Promise<string> {
+    if (identifier.startsWith("arn:")) return identifier;
+    const known = resolvedImageArns.get(identifier);
+    if (known) return known;
+    const img = await api.findImage(identifier);
+    if (!img) throw new Error(`AWS sandbox image not found: ${identifier}`);
+    resolvedImageArns.set(identifier, img.imageArn);
+    return img.imageArn;
   }
 
-  async function launchBody(scope: string | undefined): Promise<{ id: string; endpoint: string }> {
+  async function launchBody(scope?: string, sandboxId?: string): Promise<{ id: string; endpoint: string }> {
+    const chosen = scope === undefined ? undefined : await opts.imageFor?.(scope, sandboxId);
     const run = await api.runMicrovm({
-      imageIdentifier: await imageArn(),
-      ...(opts.imageVersion ? { imageVersion: opts.imageVersion } : {}),
+      imageIdentifier: await imageArn(chosen ?? opts.imageIdentifier),
+      ...(opts.imageVersion && !chosen ? { imageVersion: opts.imageVersion } : {}),
       ingressNetworkConnectors: ingress,
       egressNetworkConnectors: egress,
       ...(opts.executionRoleArn ? { executionRoleArn: opts.executionRoleArn } : {}),
       idlePolicy: {
         autoResumeEnabled: true,
-        maxIdleDurationSeconds: opts.maxIdleDurationSeconds ?? 900,
+        maxIdleDurationSeconds,
         suspendedDurationSeconds: opts.suspendedDurationSeconds ?? 3600,
       },
       maximumDurationInSeconds,
-      clientToken: `${scope ?? "scratch"}-${Date.now()}`,
+      clientToken: randomUUID(),
     });
     try {
       if (scope)
@@ -251,31 +263,39 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
     }
   }
 
-  async function ensureBody(scope: string): Promise<{ id: string; endpoint: string; coldStart: boolean }> {
+  const rotationHeld = (stored: StoredMicrovm) => Date.now() < (stored.rotationHoldUntilMs ?? 0);
+
+  async function ensureBody(
+    scope: string,
+    sandboxId?: string,
+  ): Promise<{ id: string; endpoint: string; coldStart: boolean }> {
     return withScopeLock(scope, async () => {
       const stored = await store.get(scope);
       if (stored) {
         const desc = await api.tryGetMicrovm(stored.microvmId);
         const alive = desc && desc.state !== "TERMINATED" && desc.state !== "TERMINATING";
         const stale = Date.now() - stored.createdAtMs > rotateAfterMs;
-        if (alive && stored.provisioning)
-          throw new Error(`AWS sandbox ${stored.microvmId} has incomplete provisioning; retire it before retrying`);
-        if (alive && !stale) {
+        if (alive && stored.provisioning) await api.terminate(stored.microvmId);
+        else if (alive) {
           endpointById.set(stored.microvmId, stored.endpoint);
-          scopeByMicrovm.set(stored.microvmId, scope);
           await ensureRunning(stored.microvmId, desc);
-          return { id: stored.microvmId, endpoint: stored.endpoint, coldStart: false };
-        }
-        if (alive && stale) {
-          endpointById.set(stored.microvmId, stored.endpoint);
-          await ensureRunning(stored.microvmId).catch(() => {});
-          await snapshotHome(scope, stored.microvmId).catch((e) =>
-            reportError("sandbox_snapshot", "rotate_snapshot_failed", errMessage(e), scope),
-          );
-          await api.terminate(stored.microvmId).catch(() => {});
+          const keep = async () => {
+            await store.merge(scope, { lastActivityMs: Date.now() });
+            scopeByMicrovm.set(stored.microvmId, scope);
+            return { id: stored.microvmId, endpoint: stored.endpoint, coldStart: false };
+          };
+          if (!stale || rotationHeld(stored)) return keep();
+          try {
+            await snapshotHome(scope, stored.microvmId);
+          } catch (e) {
+            reportError("sandbox_snapshot", "rotate_snapshot_failed", errMessage(e), scope);
+            await store.merge(scope, { rotationHoldUntilMs: Date.now() + ROTATION_HOLD_MS, homeDirty: true });
+            return keep();
+          }
+          await api.terminate(stored.microvmId).catch(swallowAs("aws-sandbox: terminate on rotation", undefined));
         }
       }
-      const body = await launchBody(scope);
+      const body = await launchBody(scope, sandboxId);
       scopeByMicrovm.set(body.id, scope);
       let hydrated: boolean;
       try {
@@ -313,8 +333,9 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
           return { id: existing.microvmId, endpoint: existing.endpoint, coldStart: false };
         }
       }
-      const body = await launchBody(undefined);
+      const body = await launchBody();
       scratchByKey.set(key, { microvmId: body.id, endpoint: body.endpoint });
+      scratchKeyById.set(body.id, key);
       return { id: body.id, endpoint: body.endpoint, coldStart: true };
     });
   }
@@ -324,9 +345,11 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
     writablePersistence: "snapshot_to_workspace",
     processSessions: true,
     parksOnTeardown: true,
-    egressEnforcement: "none",
+    changesImageOnRestart: true,
+    suspendsAfterIdleMs: maxIdleDurationSeconds * 1000,
+    egressEnforcement: opts.egressProxyUrl ? "domain" : "none",
     spec: {
-      os: "Amazon Linux 2023, glibc",
+      os: "Linux; the default image is Amazon Linux 2023, glibc",
       runtimes: ["Node 24", "Python 3 (venv on PATH)"],
       get tools() {
         return visibleTools([
@@ -345,9 +368,6 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
       get notInstalled() {
         return visibleNotInstalled(["gcloud", "kubectl", "glab"], opts.extraTools ?? []);
       },
-      cpus,
-      memoryMb,
-      diskGb,
       homeDir: HOME_DIR,
       workdir: WORKSPACE_DIR,
     },
@@ -361,6 +381,28 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
     },
   };
   const procSessions = createExecProcessSessions(procIo);
+
+  const mayRunJob = (id: string): Promise<boolean> =>
+    procSessions
+      .listProcesses({ id, rootDir: WORKSPACE_DIR, homeDir: HOME_DIR })
+      .then((found) => found.some((p) => p.status.state === "running"))
+      .catch(swallowAs("aws-sandbox: list jobs before an idle save", true));
+
+  const saveHome = (
+    scope: string,
+    stored: StoredMicrovm,
+    failureCode: string,
+    stillInUse: () => Promise<boolean>,
+  ): Promise<void> =>
+    attemptSnapshot(
+      stored,
+      (patch) => store.merge(scope, patch),
+      async () => {
+        await ensureRunning(stored.microvmId);
+        await snapshotHome(scope, stored.microvmId, await stillInUse());
+      },
+      (message) => reportError("sandbox_snapshot", failureCode, message, scope),
+    );
 
   const execFileOps = createExecFileOps({
     label: "aws",
@@ -404,7 +446,6 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
         client.evict(id);
         endpointById.delete(id);
         scopeByMicrovm.delete(id);
-        activeByMicrovm.delete(id);
       }
     });
   }
@@ -417,41 +458,55 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
     writeStdin: procSessions.writeStdin,
     signalProcess: procSessions.signalProcess,
     listProcesses: procSessions.listProcesses,
+    async peekProcesses(scope) {
+      const stored = await store.get(scope);
+      const body = stored && (await api.tryGetMicrovm(stored.microvmId));
+      if (!body || body.state === "TERMINATED" || body.state === "TERMINATING") {
+        const why = [body?.state ?? "not found", body?.stateReason].filter(Boolean).join(": ");
+        reportError(
+          "process_session",
+          "computer_gone",
+          `microVM ${stored?.microvmId ?? "(none stored)"} ${why}`,
+          scope,
+        );
+        return [];
+      }
+      endpointById.set(stored.microvmId, stored.endpoint);
+      return procSessions.listProcesses({ id: stored.microvmId, rootDir: WORKSPACE_DIR, homeDir: HOME_DIR });
+    },
     ...execFileOps,
     ...blobStaging,
 
     async provision(scope: string, provOpts?: ProvisionOptions): Promise<SandboxHandle> {
       const scratch = provOpts?.scratch;
-      const body = scratch ? await ensureScratch(scratch.key) : await ensureBody(scope);
+      const body = scratch ? await ensureScratch(scratch.key) : await ensureBody(scope, provOpts?.sandboxId);
       const id = body.id;
       endpointById.set(id, body.endpoint);
       const coldStart = body.coldStart;
 
-      const env = provOpts?.env && Object.keys(provOpts.env).length ? provOpts.env : undefined;
+      const env = turnEnv(opts.egressProxyUrl, provOpts);
       const handle: SandboxHandle = {
         id,
         rootDir: WORKSPACE_DIR,
         homeDir: HOME_DIR,
         coldStart,
         ...(scratch ? { scratch: true } : {}),
-        ...(env ? { env } : {}),
+        ...(Object.keys(env).length ? { env } : {}),
       };
 
-      activeByMicrovm.set(id, (activeByMicrovm.get(id) ?? 0) + 1);
+      if (scratch) activeScratch.set(id, (activeScratch.get(id) ?? 0) + 1);
       try {
-        const prepared = await execRaw(
-          id,
+        await installLayerTools(
+          {
+            exec: (script, t) => execRaw(id, script, t),
+            writeAbs: (abs, data) => writeAbsBytes(id, abs, data),
+          },
           `mkdir -p ${shq(WORKSPACE_DIR)} && ${ephemeralCredLinkScript(HOME_DIR, credentialPaths)}`,
-          PREP_TIMEOUT_SEC,
         );
-        if (prepared.code !== 0)
-          throw new Error(
-            `AWS sandbox credential setup failed: ${execFailureDetail(prepared, PREP_TIMEOUT_SEC).slice(0, 200)}`,
-          );
 
         return handle;
       } catch (error) {
-        await cleanupFailedProvision(sandbox, handle, error);
+        if (scratch) await cleanupFailedProvision(sandbox, handle, error);
         throw error;
       }
     },
@@ -460,10 +515,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
       const timeoutSec = execOpts?.timeoutMs ? Math.ceil(execOpts.timeoutMs / 1000) : defaultTimeoutSec;
       execOpts?.signal?.throwIfAborted();
       await ensureRunning(handle.id);
-      const exports = Object.entries(handle.env ?? {})
-        .map(([k, v]) => `export ${k}=${shq(v)}`)
-        .join("; ");
-      const script = `${nonInteractiveShellPrefix()}${exports ? exports + "; " : ""}cd ${handle.rootDir} 2>/dev/null; ${command}`;
+      const script = commandScript(handle, command);
       return execRaw(handle.id, script, timeoutSec);
     },
 
@@ -484,15 +536,16 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
     exportFiles: execExport.exportFiles,
 
     async teardown(handle, tdOpts?: TeardownOptions): Promise<void> {
-      const remaining = (activeByMicrovm.get(handle.id) ?? 1) - 1;
-      if (remaining > 0) {
-        activeByMicrovm.set(handle.id, remaining);
-        return;
-      }
-      activeByMicrovm.delete(handle.id);
-
       if (handle.scratch) {
-        for (const [k, ref] of scratchByKey) if (ref.microvmId === handle.id) scratchByKey.delete(k);
+        const remaining = (activeScratch.get(handle.id) ?? 1) - 1;
+        if (remaining > 0) {
+          activeScratch.set(handle.id, remaining);
+          return;
+        }
+        activeScratch.delete(handle.id);
+        const key = scratchKeyById.get(handle.id);
+        if (key !== undefined && scratchByKey.get(key)?.microvmId === handle.id) scratchByKey.delete(key);
+        scratchKeyById.delete(handle.id);
         if (tdOpts?.destroy) await api.terminate(handle.id);
         else await api.terminate(handle.id).catch(swallowAs("aws-sandbox: scratch terminate", undefined));
         client.evict(handle.id);
@@ -500,7 +553,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
         return;
       }
 
-      if (tdOpts?.keepWarm) return;
+      if (tdOpts?.keepWarm && (!handle.runId || tdOpts.homeUnchanged)) return;
 
       const scope = scopeByMicrovm.get(handle.id) ?? (await scopeOf(handle.id));
       if (tdOpts?.destroy) {
@@ -518,56 +571,84 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
           const stored = await store.get(scope);
           if (stored?.microvmId !== handle.id) return;
           if (!tdOpts?.homeUnchanged) await store.merge(scope, { homeDirty: true });
-          await store.merge(scope, { lastActivityMs: Date.now() }).catch(() => {});
-          if (snapshotDue(stored, tdOpts, snapshotIntervalMs))
-            await attemptSnapshot(
-              stored,
-              (patch) => store.merge(scope, patch),
-              async () => {
-                await snapshotHome(scope, handle.id);
-                await store.merge(scope, { lastSnapshotMs: Date.now(), homeDirty: false });
-              },
-              (message) => reportError("sandbox_snapshot", "teardown_snapshot_failed", message, scope),
-            );
+          await store
+            .merge(scope, { lastActivityMs: Date.now() })
+            .catch(swallowAs("aws-sandbox: record teardown activity", undefined));
+          if (!rotationHeld(stored) && snapshotDue(stored, tdOpts, snapshotIntervalMs))
+            await saveHome(scope, stored, "teardown_snapshot_failed", async () => !!tdOpts?.keepWarm);
+          if (tdOpts?.keepWarm) return;
           await api.suspend(handle.id).catch(swallowAs("aws-sandbox: suspend on teardown", undefined));
         });
       }
     },
 
-    async reapDeepIdle(idleMs): Promise<{ reaped: number }> {
-      if (!(idleMs > 0)) return { reaped: 0 };
-      const cutoff = Date.now() - idleMs;
-      let reaped = 0;
-      const idle = (rec: StoredMicrovm): boolean =>
-        !(rec.orgId && rec.orgId !== configOrgId()) &&
-        !!rec.lastActivityMs &&
-        rec.lastActivityMs <= cutoff &&
-        !activeByMicrovm.has(rec.microvmId);
-      await claimThenBind(store.claimTenants, async () => {
-        for (const [scope, listed] of await store.entries())
-          if (idle(listed))
-            await withScopeLock(scope, async () => {
-              const rec = await store.get(scope);
-              if (!rec || !idle(rec)) return;
-              const desc = await api.tryGetMicrovm(rec.microvmId);
-              if (!desc || desc.state === "TERMINATED" || desc.state === "TERMINATING") {
-                await store.delete(scope).catch(() => {});
-                return;
-              }
+    async restartComputer(scope): Promise<void> {
+      await withScopeLock(scope, async () => {
+        const stored = await store.get(scope);
+        if (stored) {
+          const id = stored.microvmId;
+          const desc = await api.tryGetMicrovm(id);
+          if (desc && desc.state !== "TERMINATED" && desc.state !== "TERMINATING") {
+            if (!stored.provisioning)
               try {
-                endpointById.set(rec.microvmId, rec.endpoint);
-                const due = !rec.lastSnapshotMs || (rec.lastActivityMs ?? 0) > rec.lastSnapshotMs;
-                if (due) {
-                  await ensureRunning(rec.microvmId);
-                  await snapshotHome(scope, rec.microvmId);
-                }
-                await api.terminate(rec.microvmId);
-                await store.delete(scope);
-                reaped++;
+                endpointById.set(id, stored.endpoint);
+                await ensureRunning(id, desc);
+                await snapshotHome(scope, id);
               } catch (e) {
-                reportError("sandbox_reap", "deep_idle_reap_failed", errMessage(e), scope);
+                reportError("sandbox_snapshot", "restart_snapshot_failed", errMessage(e), scope);
+                throw new Error(
+                  `aws restart: saving the home failed, so the computer was not replaced; retry, or create another computer`,
+                  { cause: e },
+                );
               }
-            });
+            await api.terminate(id);
+          }
+          await store.delete(scope);
+          client.evict(id);
+          endpointById.delete(id);
+        }
+      });
+    },
+
+    async reapDeepIdle(idleMs): Promise<{ reaped: number }> {
+      const cutoff = idleMs > 0 ? Date.now() - idleMs : -Infinity;
+      let reaped = 0;
+      const idle = (rec: StoredMicrovm): boolean => !!rec.lastActivityMs && rec.lastActivityMs <= cutoff;
+      const unsaved = (scope: string, rec: StoredMicrovm): boolean =>
+        !rec.provisioning && !rotationHeld(rec) && !isJobComputerScope(scope) && rec.homeDirty !== false;
+      const due = (scope: string, rec: StoredMicrovm): boolean =>
+        !(rec.orgId && rec.orgId !== configOrgId()) && (idle(rec) || unsaved(scope, rec));
+      const maintain = async (scope: string): Promise<void> => {
+        const rec = await store.get(scope);
+        if (!rec || !due(scope, rec)) return;
+        const desc = await api.tryGetMicrovm(rec.microvmId);
+        if (!desc || desc.state === "TERMINATED" || desc.state === "TERMINATING") {
+          if (unsaved(scope, rec))
+            reportError("sandbox_snapshot", "home_lost", `microVM ${rec.microvmId} ended with an unsaved home`, scope);
+          await store.delete(scope);
+          return;
+        }
+        endpointById.set(rec.microvmId, rec.endpoint);
+        if (!idle(rec)) {
+          if (desc.state === "SUSPENDED")
+            await saveHome(scope, rec, "idle_snapshot_failed", () => mayRunJob(rec.microvmId));
+          return;
+        }
+        if (rec.homeDirty || !rec.lastSnapshotMs || (rec.lastActivityMs ?? 0) > rec.lastSnapshotMs) {
+          await ensureRunning(rec.microvmId);
+          await snapshotHome(scope, rec.microvmId);
+        }
+        await api.terminate(rec.microvmId);
+        await store.delete(scope);
+        reaped++;
+      };
+      await claimThenBind(store.claimTenants, async () => {
+        const listed = (await store.entries()).filter(([scope, rec]) => due(scope, rec));
+        await forEachConcurrent(listed, MAINTENANCE_CONCURRENCY, ([scope]) =>
+          withScopeLock(scope, () => maintain(scope)).catch((e: unknown) =>
+            reportError("sandbox_reap", "deep_idle_reap_failed", errMessage(e), scope),
+          ),
+        );
       });
       return { reaped };
     },

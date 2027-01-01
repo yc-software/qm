@@ -7,14 +7,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createInsecureTestServer } from "../src/api/server.ts";
-import { buildApp as buildProductionApp, type BuiltApp } from "../src/wiring.ts";
-import { stopAtEnd } from "./support/build-app.ts";
+import { buildApp as buildProductionApp, type Core } from "../src/wiring.ts";
+import { stopAtEnd, testCore } from "./support/build-app.ts";
 import { providerKeysPresent, companySubscriptionAuth } from "../src/config.ts";
 import { testConfig } from "./support/test-config.ts";
 import { createModelCredentialStore, type StoredModelCredential } from "../src/model/model-credential-store.ts";
 import { getRequiredModel, modelServiceable, resolveModel } from "../src/model/pi-models.ts";
 import { MODEL_REGISTRY } from "../src/model/model-registry.ts";
 import { testMap } from "./support/test-database.ts";
+import { personalScope } from "../src/types.ts";
 
 const buildApp = (...args: Parameters<typeof buildProductionApp>) => stopAtEnd(buildProductionApp(...args));
 
@@ -25,7 +26,7 @@ function start(
   modelCredentialFetch: typeof fetch = async () => new Response(null, { status: 200 }),
 ): {
   base: string;
-  built: BuiltApp;
+  built: Core;
   close: () => Promise<void>;
 } {
   const appConfig = testConfig({
@@ -34,14 +35,10 @@ function start(
   });
   const built = buildApp(appConfig, { modelCredentialFetch });
   const server = createInsecureTestServer(built.app, {
-    config: built.config,
-    modelCredentials: built.modelCredentials,
-    userModelCredentials: built.userModelCredentials,
+    ...testCore(built),
     modelCredentialFetch,
     ...(companySubscriptionAuth(appConfig) ? { companySubscriptionAuth: companySubscriptionAuth(appConfig) } : {}),
     providerKeys: providerKeysPresent(appConfig),
-    admin: built.admin,
-    auditLog: built.auditLog,
   });
   server.listen(0);
   return {
@@ -63,12 +60,14 @@ test("admin model credentials are encrypted, write-only, live, and removable", a
         { provider: "openrouter", configured: false, source: "absent" },
       ],
       models: [
+        { id: "claude-opus-5-6", name: "Claude Opus 5.6", provider: "anthropic" },
         { id: "claude-opus-5-5", name: "Claude Opus 5.5", provider: "anthropic" },
         { id: "claude-fable-5-2", name: "Claude Fable 5.2", provider: "anthropic" },
         { id: "claude-fable-5-1", name: "Claude Fable 5.1", provider: "anthropic" },
         { id: "claude-fable-5", name: "Claude Fable 5", provider: "anthropic" },
         { id: "claude-opus-5", name: "Claude Opus 5", provider: "anthropic" },
         { id: "claude-opus-4-8", name: "Claude Opus 4.8", provider: "anthropic" },
+        { id: "claude-sonnet-5-6", name: "Claude Sonnet 5.6", provider: "anthropic" },
         { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", provider: "anthropic" },
         { id: "claude-sonnet-5", name: "Claude Sonnet 5", provider: "anthropic" },
         { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", provider: "anthropic" },
@@ -76,6 +75,11 @@ test("admin model credentials are encrypted, write-only, live, and removable", a
         { id: "gpt-5.6-sol", name: "GPT-5.6 Sol", provider: "openai" },
         { id: "gpt-5.6-terra", name: "GPT-5.6 Terra", provider: "openai" },
         { id: "gpt-5.6-luna", name: "GPT-5.6 Luna", provider: "openai" },
+        { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", provider: "openai" },
+        { id: "gpt-6.2-sol-ultrafast", name: "GPT-6.2 Sol · Ultrafast (6× cost)", provider: "openai" },
+        { id: "gpt-6.3-astra", name: "GPT-6.3 Astra", provider: "openai" },
+        { id: "gpt-6.2-astra", name: "GPT-6.2 Astra", provider: "openai" },
+        { id: "gpt-6.2-astra-ultrafast", name: "GPT-6.2 Astra · Ultrafast (6× cost)", provider: "openai" },
         { id: "gpt-6-astra", name: "GPT-6 Astra", provider: "openai" },
         { id: "gpt-6-astra-ultrafast", name: "GPT-6 Astra · Ultrafast (6× cost)", provider: "openai" },
         { id: "gpt-6.1-sol", name: "GPT-6.1 Sol", provider: "openai" },
@@ -143,9 +147,9 @@ test("model gateway credentials stay separate and advertise only routed models",
   const partialAvailability = await partial.modelCredentials.availability();
   assert.equal(partialAvailability.anthropic, false);
   assert.equal(modelServiceable("claude-opus-5", partialAvailability), true);
-  assert.equal(modelServiceable("claude-sonnet-4-5", partialAvailability), false);
+  assert.equal(modelServiceable("claude-sonnet-4-6", partialAvailability), false);
   await partial.modelCredentials.set("anthropic", "admin-anthropic-key", "admin-alice");
-  assert.equal(modelServiceable("claude-sonnet-4-5", await partial.modelCredentials.availability()), true);
+  assert.equal(modelServiceable("claude-sonnet-4-6", await partial.modelCredentials.availability()), true);
 
   const openrouter = buildApp(
     testConfig({
@@ -228,6 +232,24 @@ test("OpenRouter validation uses an authenticated endpoint", async () => {
     assert.equal(response.status, 400);
     assert.equal(requested, "https://openrouter.ai/api/v1/key");
     assert.equal(await srv.built.modelCredentials.resolve("openrouter"), null);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("a provider outage during key validation is reported as an outage, not a rejected key", async () => {
+  const srv = start({}, async () => new Response(null, { status: 503 }));
+  try {
+    const response = await fetch(`${srv.base}/v1/admin/model-providers/openai`, {
+      method: "PUT",
+      headers: ADMIN,
+      body: JSON.stringify({ apiKey: "sk-test" }),
+    });
+    assert.equal(response.status, 502);
+    assert.deepEqual(await response.json(), {
+      error: "key_validation_failed",
+      message: "openai could not validate this API key",
+    });
   } finally {
     await srv.close();
   }
@@ -549,7 +571,7 @@ test("a stored scope runtime remains usable outside the legacy configured picker
   try {
     await srv.built.config.setRuntimeSelection("org:default-org", { modelId: "claude-opus-4-8" });
     await srv.built.config.setWebuiModels("org:default-org", ["claude-sonnet-4-6"]);
-    await srv.built.config.setRuntimeSelection("personal:alice", { modelId: "claude-haiku-4-5" });
+    await srv.built.config.setRuntimeSelection(personalScope("alice"), { modelId: "claude-haiku-4-5" });
     const turn = (threadRef: string, model?: string) =>
       srv.built.app.turn({
         surface: "web",
@@ -566,7 +588,7 @@ test("a stored scope runtime remains usable outside the legacy configured picker
     const explicitOrgDefault = await turn("web:alice:org-default", "claude-opus-4-8");
     assert.equal(explicitOrgDefault.status, "queued");
 
-    await srv.built.config.setRuntimeSelection("personal:alice", null);
+    await srv.built.config.setRuntimeSelection(personalScope("alice"), null);
     const inherited = await turn("web:alice:inherited");
     assert.equal(inherited.status, "queued");
   } finally {
@@ -591,7 +613,7 @@ test("inbox runtime overrides use the web model allowlist without changing defau
     assert.equal(rejected.status, "refused");
     assert.match(rejected.reason ?? "", /runtime is no longer available/);
     assert.equal((await srv.built.config.getRuntimeSelectionDurable("org:default-org"))?.modelId, "claude-opus-4-8");
-    assert.equal(await srv.built.config.getRuntimeSelectionDurable("personal:alice"), null);
+    assert.equal(await srv.built.config.getRuntimeSelectionDurable(personalScope("alice")), null);
   } finally {
     await srv.close();
   }
@@ -609,7 +631,7 @@ test("company runtime reads exclude personal-only models without changing the re
     assert.ok(!company.models.includes("gpt-5.6-terra"));
     assert.deepEqual(await (await fetch(url)).json(), personal);
     assert.equal((await fetch(`${url}&account=unknown`)).status, 400);
-    assert.equal(await srv.built.config.getRuntimeSelectionDurable("personal:alice"), null);
+    assert.equal(await srv.built.config.getRuntimeSelectionDurable(personalScope("alice")), null);
   } finally {
     await srv.close();
   }

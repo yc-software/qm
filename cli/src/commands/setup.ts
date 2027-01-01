@@ -2,29 +2,31 @@ import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface, type Interface } from "node:readline/promises";
 import { Writable } from "node:stream";
-import { CONFIG_FILENAME, configPathInDir, loadConfigAt, validOrgId, type Target, type QmConfig } from "../config.ts";
+import {
+  CONFIG_FILENAME,
+  configPathInDir,
+  loadConfigAt,
+  validEmailAddress,
+  validOrgId,
+  type Target,
+  type QmConfig,
+} from "../config.ts";
 import { bold, die, dim, header, note, ok, warn } from "../log.ts";
 import { HOSTING_PROVIDER_IDS, isTarget } from "../providers.ts";
 import {
   computedSecrets,
   emailSecretNames,
   mintLocalSecret,
-  serviceSecretValue,
+  serviceSecretLookup,
   type ComputedSecret,
 } from "../secrets.ts";
-import { isInvalidSecret, isMissingOrPlaceholder, readEnvFile } from "../util.ts";
+import { adminGrantEntries, isInvalidSecret, isMissingOrPlaceholder, readEnvFile } from "../util.ts";
 import { runInit } from "./init.ts";
 
 export function adminGrantEmails(adminGrants: string | undefined): string {
-  return (adminGrants ?? "")
-    .split(",")
-    .map((entry) => entry.trim())
-    .filter(Boolean)
-    .map((entry) => {
-      const separator = entry.lastIndexOf(":");
-      return (separator === -1 ? entry : entry.slice(0, separator)).trim();
-    })
-    .filter((principal) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(principal))
+  return adminGrantEntries(adminGrants)
+    .map((entry) => entry.principal)
+    .filter(validEmailAddress)
     .join(",");
 }
 
@@ -103,7 +105,8 @@ const PLAYBOOKS: Readonly<Record<string, readonly string[]>> = {
   ],
   RENDER_API_KEY: [
     "Create an API key at https://dashboard.render.com/u/settings#api-keys.",
-    "The key must have access to the configured Render workspace.",
+    "The key must have access to the configured Render workspace, plus Sandboxes and",
+    "Shared Filesystems read/write permissions if scoped.",
   ],
   PUBLIC_API_URL: [
     "The public URL agent sandboxes use to reach core's self-API. For docker this",
@@ -117,6 +120,7 @@ const PLAYBOOKS: Readonly<Record<string, readonly string[]>> = {
   ],
   GOOGLE_OAUTH_CLIENT_SECRET: ["From your Google Cloud OAuth client (APIs & Services -> Credentials)."],
   DROPBOX_OAUTH_CLIENT_SECRET: ["From your Dropbox app console (https://www.dropbox.com/developers/apps)."],
+  MICROSOFT_OAUTH_CLIENT_SECRET: ["From your Microsoft Entra app registration (Certificates & secrets)."],
   LINEAR_OAUTH_CLIENT_SECRET: ["From your Linear OAuth application settings."],
 };
 
@@ -238,9 +242,10 @@ export async function runSetup(opts: { dir: string }): Promise<void> {
     const envPath = join(dir, ".env");
     const env = readEnvFile(envPath);
     const emailNames = emailSecretNames(config);
+    const lookup = serviceSecretLookup(config, "auth", env);
     const includeEmail =
       emailNames.length > 0 &&
-      (emailNames.some((name) => serviceSecretValue(config, "auth", name, env)?.trim()) ||
+      (emailNames.some((name) => lookup(name)?.trim()) ||
         /^y/i.test(await ask("Set up sign-in email now? Admins can use qm admin-login without email. [y/N]: ")));
     const { todo, done } = pendingSecrets(config, env, includeEmail);
 

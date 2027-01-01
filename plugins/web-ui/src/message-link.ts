@@ -3,9 +3,8 @@ import { activitySeq, type RunActivityEntry } from "./items.ts";
 
 export function messageLinkSeq(search: string): number | null {
   const value = new URLSearchParams(search).get("seq");
-  if (value === null || !/^(0|[1-9]\d*)$/.test(value)) return null;
   const seq = Number(value);
-  return Number.isSafeInteger(seq) ? seq : null;
+  return Number.isSafeInteger(seq) && seq >= 0 && String(seq) === value ? seq : null;
 }
 
 export async function loadMessageTranscript(
@@ -42,9 +41,15 @@ export function highlightMessage(host: HTMLElement, seq: number): boolean {
   const row = host.querySelector<HTMLElement>(`.message-row[data-entry-seqs~="${seq}"]`);
   if (!row) return false;
   for (const old of host.querySelectorAll(".linked-message")) old.classList.remove("linked-message");
-  row.classList.add("linked-message");
   row.tabIndex = -1;
   row.focus({ preventScroll: true });
   row.scrollIntoView({ block: "center", behavior: "instant" });
+  row.classList.add("linked-message");
+  const flashed = (event: AnimationEvent) => {
+    if (event.animationName !== "linked-message-flash") return;
+    row.classList.remove("linked-message");
+    row.removeEventListener("animationend", flashed);
+  };
+  row.addEventListener("animationend", flashed);
   return true;
 }

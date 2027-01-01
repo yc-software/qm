@@ -11,7 +11,7 @@ import { buildApp } from "./support/build-app.ts";
 import type { Config } from "../src/config.ts";
 import { createAgentTools, type ToolContextRef } from "../src/agent/agent-tools.ts";
 import { createToolContext, type ToolContext, type ToolContextDeps } from "../src/tools/primitives.ts";
-import { scopeId, type TurnRequest } from "../src/types.ts";
+import { scopeId, type TurnRequest, personalScope } from "../src/types.ts";
 import type { Sandbox, SandboxHandle } from "../src/sandbox/sandbox.ts";
 import { testConfig } from "./support/test-config.ts";
 import type { NewItem } from "../src/sessions/items.ts";
@@ -69,10 +69,12 @@ test("execute scratch:true without a wired scratch path fails loudly, never sile
 function sinkToolContext() {
   const seen: Array<{ command: string; opts: unknown }> = [];
   const tc = {
+    scratchAvailable: true,
     async execute(command: string, opts?: unknown) {
       seen.push({ command, opts });
       return { stdout: `ran ${command}`, stderr: "", code: 0, timedOut: false };
     },
+    skill: async () => ({ content: null, sourceScopeId: null }),
   } as unknown as ToolContext;
   return { tc, seen };
 }
@@ -145,8 +147,8 @@ async function freshApp(extra: Partial<Config> = {}) {
     ...extra,
   });
   const built = buildApp(config);
-  const computer = await built.sandboxResources.create("U1", "personal:U1", "sprites", "scoped");
-  await built.sandboxResources.setDefault("U1", "personal:U1", computer.id);
+  const computer = await built.sandboxResources.create("U1", personalScope("U1"), "sprites", "scoped");
+  await built.sandboxResources.setDefault("U1", personalScope("U1"), computer.id);
   return built;
 }
 
@@ -290,7 +292,12 @@ test("execute masks credential output before model delivery, screening, and tran
   const { ctx } = routingCtx({
     sandbox: {
       async run() {
-        return { stdout: `safe prefix ${secret} safe suffix`, stderr: "useful diagnostics", code: 0, timedOut: false };
+        return {
+          stdout: `safe prefix ${secret} safe suffix`,
+          stderr: `useful diagnostics ${btoa(secret)}`,
+          code: 0,
+          timedOut: false,
+        };
       },
     } as unknown as Sandbox,
     commandCredentials: [{ handle: "kc_test123456", env: [{ key: "TOKEN", value: secret }] }],
@@ -314,6 +321,7 @@ test("execute masks credential output before model delivery, screening, and tran
   });
   const all = JSON.stringify({ result, emitted, screened });
   assert.ok(!all.includes(secret));
+  assert.ok(!all.includes(btoa(secret).slice(0, 20)));
   assert.ok(all.includes("useful diagnostics"));
   assert.match(textOf(result), /<redacted:credential>/);
   assert.match(textOf(result), /exit 0/);

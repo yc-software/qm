@@ -8,6 +8,7 @@ import type { AgentTurnInput } from "../src/agent/agent.ts";
 import { isUserItem } from "../src/sessions/items.ts";
 import type { TurnRequest } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
+import { personalScope } from "../src/types.ts";
 
 let executions = 0;
 let observedRelease = "";
@@ -25,13 +26,17 @@ mock.module("./support/mock-agent.ts", {
           await turn.emit({ kind: "AgentMessage", text: reply });
           return { reply };
         }
-        if (!turn.input.startsWith("run fixture")) return run(turn);
+        const woken = turn.input.startsWith('<wake reason="approval"');
+        const asked = woken
+          ? (turn.history.findLast((item) => isUserItem(item) && !item.hidden)?.text ?? "")
+          : turn.input;
+        if (!asked.startsWith("run fixture")) return run(turn);
         await turn.emit({ kind: "UserMessage", text: turn.input });
         const ref: ToolContextRef = {
           current: {
             ...turn.tools,
             async read() {
-              return { content: "SCREENING_FIXTURE_BLOCK", sourceScopeId: "personal:U1", shared: true };
+              return { content: "SCREENING_FIXTURE_BLOCK", sourceScopeId: personalScope("U1"), shared: true };
             },
             async execute() {
               executions++;
@@ -45,7 +50,7 @@ mock.module("./support/mock-agent.ts", {
           screenToolResult: turn.screenToolResult,
           pendingApprovals: [],
         };
-        const sharedRead = turn.input.includes("shared");
+        const sharedRead = asked.includes("shared");
         const tool = createAgentTools(ref).find((tool) => tool.name === (sharedRead ? "files" : "execute"))!;
         const execute = tool.execute as unknown as (
           id: string,
@@ -55,7 +60,10 @@ mock.module("./support/mock-agent.ts", {
           `fixture-call-${++callSeq}`,
           sharedRead
             ? { action: "read", path: "private.txt" }
-            : { command: "printf SCREENING_FIXTURE_BLOCK", purpose: "Check output screening" },
+            : {
+                command: woken && asked.includes("swap") ? "id" : "printf SCREENING_FIXTURE_BLOCK",
+                purpose: "Check output screening",
+              },
         );
         const reply = result.content.map((part) => part.text ?? "").join("\n");
         await turn.emit({ kind: "AgentMessage", text: reply });
@@ -87,7 +95,7 @@ for (const securityPosture of ["auto", "strict"] as const) {
     let blocked = await built.app.turn(req);
     if (securityPosture === "strict") {
       assert.equal(executions, 0);
-      assert.equal(blocked.pendingApprovals?.[0]?.approvalKey, "tool:execute");
+      assert.equal(blocked.pendingApprovals?.[0]?.grantCovers, "Every execute call");
       blocked = await built.app.turn({
         ...req,
         approval: { requestId: blocked.pendingApprovals![0]!.requestId, approved: true },
@@ -114,11 +122,22 @@ for (const securityPosture of ["auto", "strict"] as const) {
     const fresh = await built.app.turn(request("second-fixture-thread"));
     assert.equal(fresh.pendingApprovals?.length, 1);
     assert.equal(
-      fresh.pendingApprovals?.[0]?.approvalKey,
-      securityPosture === "strict" ? "tool:execute" : "security-screen-release:execute",
+      fresh.pendingApprovals?.[0]?.grantCovers ?? fresh.pendingApprovals?.[0]?.approvalKey,
+      securityPosture === "strict" ? "Every execute call" : "security-screen-release:execute",
     );
   });
 }
+
+test("strict: allowing one call once never runs a different call to the same tool", async () => {
+  executions = 0;
+  const built = buildApp(testConfig({ securityPosture: "strict" }));
+  const req = { ...request("swap-thread"), text: "run fixture swap" };
+  const card = (await built.app.turn(req)).pendingApprovals![0]!;
+  const swapped = await built.app.turn({ ...req, approval: { requestId: card.requestId, approved: true } });
+  assert.equal(executions, 0);
+  assert.equal(swapped.pendingApprovals?.[0]?.strictToolGrant?.proposedInput?.command, "id");
+  assert.notEqual(swapped.pendingApprovals?.[0]?.requestId, card.requestId);
+});
 
 for (const failure of ["error", "timeout"] as const) {
   test(`real tool output is marked and audited when the proxy ${failure}s`, async () => {

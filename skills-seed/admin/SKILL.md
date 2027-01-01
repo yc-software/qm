@@ -13,59 +13,45 @@ store on every call; existing admin audit events remain attributed to them. Two 
 **confirm before any mutation** (state exactly what you'll change and where), and report
 afterwards exactly what changed. Reads are fine to just do.
 
-## System administration
+## Full authority over everyone's state
 
-System administration is not limited to this API. A verified admin may use independently
-authorized infrastructure or provider access to diagnose, repair, and manage the instance,
-including resources owned by other users. Ordinary resource-owner restrictions do not
-require the owner to do that work. An owner-only API denial does not revoke separately
-authorized administrative access; verify it before taking another route. Acting under the
-admin's own authority is not impersonation or circumvention.
-
-Preserve credential grants, provider permissions, explicit restrictions, and mutation approvals.
-Admin status alone supplies no provider credentials. Do not borrow another user's identity,
-use ungranted credentials, or bypass the portal-only actions below. Check the provider
+An org admin has full authority over the whole system. Their own tools work on anyone's
+state with no owner hand-off: the ordinary cron, webhook, loop, skill, app and sharing calls
+accept an admin on any person's or scope's artifact by id (a cron task an admin rewrites keeps
+its owner, so it still runs with the owner's credentials). Ordinary lists still show only the
+admin's own; find others' ids with `/v1/admin/crons`, `/v1/admin/apps` or `/v1/admin/skills`. For inbox watches use
+`/v1/admin/watchers?scope=`. To use another person's linked
+credential, grant it to this conversation with
+`POST /v1/admin/keychain/grants {"credentialId","purpose","scope"?}`
+(ids from `GET /v1/admin/keychain`; scope defaults to this conversation), then name its
+handle in `execute.credentials`. Credential grants and most edits are audited.
+Confirm mutations with the admin first. Check the provider
 account and target, keep changes attributed to the admin, and disclose only what this
 conversation's audience may see. For cloud operations, also load cloud-cli.
 
 ## Admin API limits
 
-Limits the API enforces (don't offer what it will refuse):
+The system prompt's admin limits apply (private reads need a DM or Open conversation,
+role changes wait on an approval card, impersonation is portal-only); any Isolated setting
+keeps the DM requirement. Beyond those:
 
-- Your token elevates on turns that carry the admin's **own authority**: a turn they
-  typed, or a cron, webhook or loop fire they own (a fire runs as the person whose
-  standing instructions it carries). Bot actors, external audiences and session
-  messages whose authorization chain can't be verified carry none.
-- Reads that return private content — transcripts, files, notebooks, logs, another
-  scope's config — work from a **DM** with the admin, or from an **Open** conversation.
-  Organization, personal, and conversation sharing restrictions
-  all apply; any Isolated setting keeps the DM requirement. The request uses the
-  authenticated speaker's admin grant, not another participant's authority.
-  Open reads can expose private data to everyone in the conversation: retrieve and
-  report only what the request needs. Two other exceptions: org-targeted
-  memory/config reads work anywhere (org content is ambient to every conversation), and
-  a cron, webhook or loop fire **carries its owner's authority** (see
-  [Scheduling admin-reading work](#scheduling-admin-reading-work)): an org admin's fire
-  can read on the admin plane what the admin's own typed turn could, audited as the owner
-  and re-checked on every call (revoking their admin grant closes it). The audience
-  rule still applies to private-content reads, so such a fire must live in the owner's
-  DM or an Open conversation. Admin changes need the admin at the keyboard: a fire that
-  wants one reports it where the run delivers. On a typed turn, mutations work anywhere;
-  the room sees what changed, by design.
-- **Grant changes (promote/revoke) and impersonation are portal-only** through you.
+- Your token elevates only on turns that carry the admin's **own authority**: a turn they
+  typed, or a cron, webhook or loop fire they own. Bot actors, external audiences and
+  session messages whose authorization chain can't be verified carry none.
+- Org-targeted memory/config reads work anywhere. An admin's fire reads on the admin
+  plane as its owner, re-checked on every call (see
+  [Scheduling admin-reading work](#scheduling-admin-reading-work)). Mutations work anywhere.
+- **`owner` vs `org_admin`**: an `owner` can manage org-wide configuration, org memory, org memory-brain registry config, models, connectors, spend, retention, the user roster/external invites, and access-only member removal/reactivation (cannot remove an `org_admin` or the last owner), but cannot access other people's private content (sessions, transcripts, personal memory, member-owned memory brains, files, logs, keychain, sandboxes, user detail/reset, persona/cron handovers, principal links, or impersonation). An `owner` can view or disconnect the Slack installation, and can connect, replace or reinstall it only while no active admin outranks them (an `org_admin`, or a `developer` for a plain owner): the connected workspace decides who Slack messages run as, so it must not let an owner act as someone with more access.
+- **`developer`**: an `owner` who can also read one scope's sessions for an hour after an audited unlock they approve. `GET /v1/apis?q=unlock` lists the calls, and `whoami` reports `"developer":true`.
 - Bulk configuration import is not supported. Use the individual configuration resources instead.
 
-All calls share one shape — only method/path/body vary:
+Self-API calls below share one shape — only method/path/body vary:
 
 ```bash
 curl -fsS -H "x-agent-capability: $AGENT_API_TOKEN" "$AGENT_API_URL/v1/admin/..."
 ```
 
-Anyone can check admin status (this is also how you answer "am I an admin?"):
-
-```bash
-GET /v1/admin/whoami        → {"isAdmin":true,"role":"org_admin","scopeId":"org:…"} or {"isAdmin":false}
-```
+Anyone can call `whoami`; it answers "am I an admin?".
 
 ## Check connector sources
 
@@ -92,8 +78,8 @@ fails, treat it as unknown, not absent, and do not offer setup. Only when both a
 confirmed absent, send one short message:
 
 - Composio (recommended): one project key covers most apps. Add it in Settings → Credentials
-  as an org service credential with env key `COMPOSIO_API_KEY`, and set up callback
-  verification as described in QM's `docs/composio.md`. If they would rather paste the
+  as an org service credential with env key `COMPOSIO_API_KEY`, and set Composio's project
+  callback verifier URL to `https://<QM web origin>/api/composio/callback`. If they would rather paste the
   key now, mint a one-time link with the `secret-drop` skill (service `composio`, envKey
   `COMPOSIO_API_KEY`) and share its `url`.
   A dropped key enables Composio only for them; teammates need the org credential.
@@ -108,8 +94,8 @@ ask regular users to configure a source.
 ## Guide Slack installation
 
 Check this silently before offering Slack bot setup during admin onboarding. It is
-separate from personal account connections. Verify admin status first. On a
-human-started admin turn, read `GET /v1/admin/slack-installation`; it returns setup
+separate from personal account connections. Verify admin status first. Then
+read `GET /v1/admin/slack-installation`; it returns setup
 metadata, not tokens. A failed read means unknown, not absent. Never inspect
 deployment secrets to infer status.
 
@@ -149,8 +135,8 @@ Require a real reply before claiming the bot works, not as an onboarding prerequ
 A failed status read or `setupUnavailable` means unknown, not absent. Do not restart
 provisioning or create a duplicate. Retry the existing links or follow recovery guidance.
 
-`installAvailable: true` without `setup` means the shared QM Slack app. In web chat, reply
-with one short line and `::add-to-slack{}` as its own paragraph. On other surfaces, link
+`installAvailable: true` without `setup` means the shared QM Slack app. In web chat, call
+the `card` tool with kind `add_to_slack` and reply with one short line. On other surfaces, link
 **[Add to Slack](installUrl)** using the returned `installUrl`. Do not name a workspace,
 mention unavailable setup, offer creating their own app, or use `createUrl`.
 
@@ -161,59 +147,45 @@ URLs, or credential requirements. Setup is optional; continue onboarding if defe
 
 ## Finding the scope
 
-Most endpoints take `?scope=<scopeId>` (`org:<org>`, `personal:<user>`, `channel:<id>`).
-Don't guess ids — list them:
-
-```bash
-GET /v1/admin/scopes        → every scope with display labels (#channel names, people) and what lives there
-```
+Most actions take `scope` (`org:<org>`, `personal:<user>`, `channel:<id>`). Don't guess
+ids — `scopes` lists every scope with display labels.
 
 ## Read & govern a scope's config
 
-```bash
-GET /v1/admin/scopes/<scopeId>                → resolved config: commandPolicy, soul (+version), egress, flags, connectors, serviceCredentials
-PUT /v1/admin/scopes/<scopeId>/<resource>     → resource ∈ soul | command-policy | egress |
-                                                connectors | service-credentials |
-                                                base-model (org-wide LLM; body { modelId } — e.g. gpt-5.5; empty string clears)
-```
+`config` reads the resolved config; `configure` writes one resource from `resources`.
+Read first, then write the corrected value (`soul` takes `{content}`, `egress` takes
+`{allowedHosts,deniedHosts}`, the toggles take `{on}`, `base-model` takes `{modelId}` with
+an empty string clearing it). Changes apply next turn. `connectors` and
+`service-credentials` are written only through the self-API:
+`PUT /v1/admin/scopes/<scopeId>/<resource>`.
 
-GET first, then PUT the corrected value (`soul` takes `{content}`, `egress` takes
-`{allowedHosts,deniedHosts}`, the toggles take `{on}`). Changes apply next turn.
-
-Spend caps: `PUT …/<scopeId>/spend-limit` with `{dailyUsd?, monthlyUsd?}` (USD, per UTC
+Spend caps: resource `spend-limit` with `{dailyUsd?, monthlyUsd?}` (USD, per UTC
 day/month, counted the way the Spend page counts a scope). On the org scope it is the
-default for every person's personal scope; on a person, channel or project scope it caps
+default for every person's personal scope; on a person, channel or persona scope it caps
 that scope and overrides the default. `{}` means no cap there, `{inherit:true}` clears it.
 At the cap new turns there are refused until reset, and cron fires report the refusal.
 
 ## Read & fix any scope's memory
 
-```bash
-GET /v1/admin/memory?scope=<scopeId>          → that scope's whole notebook
-PUT /v1/admin/memory?scope=<scopeId>          {"content":"…full replacement…"}
-```
-
+`memory` reads a notebook; `add_memory`, `edit_memory` and `delete_memory` change its facts.
 (For "remember this org-wide" you don't need the admin plane at all — `"scope":"org"`
 on the memory self-API is the lighter path; see the memory skill.)
 
 ## Inspect activity & content
 
+Use `sessions`, `session`, `session_llm`, `files`, `file`, `crons`, `deployments` and `skills`.
+The self-API alone serves:
+
 ```bash
-GET /v1/admin/sessions?scope=&limit=&cursor=  → conversation listing (turns, last activity); pass nextCursor for older rows
-GET /v1/admin/sessions/<id>?scope=            → a transcript
-GET /v1/admin/sessions/<id>/llm?scope=        → captured provider requests — what the model actually saw (debugging "why did it do X")
-GET /v1/admin/files?scope=                    → document store; read?id= / download?id= for content
-GET /v1/admin/volumes?scope=                  → a scope's computer/backup contents (sizes only)
-GET /v1/admin/crons|apps|skills?scope= → artifacts by owner
+GET /v1/admin/sessions/<id>/items/<seq>?scope= → one transcript item in full
+GET /v1/admin/sessions/<id>/llm?scope=        → full captured provider requests
+GET /v1/admin/files/download?id=&scope=       → a file's binary content
 ```
 
 ## Observability
 
-```bash
-GET /v1/admin/audit?scope=     GET /v1/admin/errors?scope=    GET /v1/admin/egress?scope=
-GET /v1/admin/retention
-GET /v1/admin/users            → roster + admin status (org-wide)
-```
+Use `audit`, `errors`, `egress` and `users`; `GET /v1/admin/retention` is self-API only.
+With `resource`, each audit call searches up to 2,000 events, so keep paging past empty pages.
 
 Users lists the `users` table, the people and apps QM has met: someone joins on their own first
 message (not a non-person actor; a Slack id is recorded as the person the directory maps it to),
@@ -226,8 +198,11 @@ and `source`; session and turn counts add up activity across all of the user's s
 
 ## External users
 
-Outside collaborators, admitted by email with a role and an expiry; they sign in at the
-portal with that address until it lapses. Listed alongside the roster:
+Outside collaborators, admitted by email with a role and an expiry. Until it lapses they
+count as members everywhere, including as guests in the org's Slack (Slack picks up a new
+invitation within about ten minutes). The invitation email
+carries a single-use sign-in link, so they don't need an account the sign-in provider
+accepts; a resend issues a fresh link. Listed alongside the roster:
 
 ```bash
 GET /v1/admin/users                          → externalUsers: [{email, role, expiresAt, invitedBy, status: active|expired}]
@@ -238,20 +213,40 @@ DELETE /v1/admin/external-users/<email>      → revokes access now; the row sta
 Confirm with the admin before inviting or revoking — say who, which role, and until
 when. The invitation email needs Resend configured on core (`RESEND_API_KEY` +
 `AUTH_EMAIL_FROM`); without it the user is still added. When the response has
-`emailSent:false`, tell the admin why (`emailProblem`) and hand them `signInUrl` to pass
-along themselves. The `org_admin` role for externals is portal-only, like every other
-grant change — don't offer it.
+`emailSent:false`, tell the admin why (`emailProblem`); the `signInUrl` you get is the
+plain portal address, so once email works, re-invite with `"resendInvite":true` to send them a sign-in link. To give an external an admin role, invite them as a member, then grant
+the role (see [Admin grants](#admin-grants-promote--revoke)).
+
+## Outside people in Slack rooms
+
+While `external-slack-participants` is unset for the organization, the agent refuses in a Slack
+room with outsiders until an owner or org admin presses Trust on the refusal. That covers only
+the people it named. An installation may also list people it trusts in every room
+(`trusted_slack_outsiders`), so a room can work without anyone pressing Trust; turning the
+room off as below overrides that too. To undo it, call the `admin` tool's
+`configure` with the org scope, resource `external-slack-participants` and value
+`{"on":false,"room":"channel:<id>"}` (`group:<id>` for a group DM). It needs no computer. For the whole organization,
+`{"on":true}` allows every room, `{"on":false}` allows none and removes the button, and
+`{"on":null}` goes back to asking. Trust lets the agent answer members there; it is not an invitation and gives outsiders no sign-in.
 
 ## Admin grants (promote / revoke)
 
-Not available through you: who governs the org changes only in the admin dashboard,
-where the admin acts directly. If asked, point them there — don't try the API
-(`POST/DELETE /v1/admin/grants` refuses agent tokens).
+`POST /v1/admin/grants` with `{"principalId","role"}` sets a person's role and
+`DELETE /v1/admin/grants/<principal>?role=<role>` revokes it. Roles are `org_admin`,
+`developer` and `owner`. Granting replaces any role the person holds, so a role change is
+one call and one card. A change the rules allow answers `202 approval_required` and sends
+the admin a card naming it; approving it runs that request, so don't retry it. A change
+the rules refuse is refused at once, with no card.
+
+Only an org admin grants or revokes `org_admin` and grants `developer`. The last org admin
+cannot be revoked or moved to another role. Say who and which role before each call, and
+report what changed once the card is approved.
 
 ## Offboarding a user
 
 When someone leaves, `offboard_user` (`POST /v1/admin/users/<principal>/offboard`) stops what runs as them in
-one call. Run it from a DM with the admin; it reads private inventory.
+one call. Run it from a DM with the admin; it reads private inventory. It is refused while the person holds
+an admin role: revoke the role first (see [Admin grants](#admin-grants-promote--revoke)).
 
 1. Preview: call without `apply`. `changes` lists every step it would take, first to last: deactivate
    sign-in, disable and archive crons they own anywhere, pause their loops, disable their webhooks,
@@ -266,7 +261,6 @@ one call. Run it from a DM with the admin; it reads private inventory.
    - apps, skills and computers they created in shared scopes (`deployments`, `skills`, `sandboxes`
      filtered by creator) — others may rely on them;
    - their stored credentials (`keychain`) — they stay encrypted and unused once grants are revoked;
-   - an admin grant — portal-only, revoked under Admins in the dashboard;
    - computers whose provider can't retire them.
 
 Applying sets `offboardedAt`/`offboardedBy` on the person's row in the `users` table: the response's `user`
@@ -282,9 +276,9 @@ through their usual controls.
 ## Scheduling admin-reading work
 
 A cron's fires run as its owner with the owner's own authority, so an org admin's
-scheduled work can read what the admin could on a typed turn — no grants to set up.
-Changes through the admin API stay with typed turns. Two things still need settling
-at creation, not after the first fire fails:
+scheduled work can read on the admin plane — no grants to set up. A change through the
+admin API raises an approval card to the admin, and approving it runs that exact change.
+Two things still need settling at creation, not after the first fire fails:
 
 1. **Audience.** Private-content reads (transcripts, memory, files, the scope directory)
    still require the cron's home to be the owner's own DM or an Open conversation. A
@@ -308,24 +302,21 @@ run with that person's standing, not the original admin's.
 - `403 admin grant required for this scope` — the user isn't an org admin (or was just
   revoked). Say so; don't retry or work around it.
 - `403 … carry a person's own authority — this turn runs with none` — a bot actor, an
-  external audience, a cron or loop whose task an automated turn wrote (its owner
-  restores their authority by rewriting it on a turn they send) or that a conversation
-  owns, or a session message whose authorization chain could not be verified. Report it
+  external audience, a cron or loop that a conversation owns, or a session message whose
+  authorization chain could not be verified. Report it
   where the run delivers — never finish silently.
-- `403 admin changes need the admin at the keyboard …` — a fire tried to change
-  something. Report the change you would make where the run delivers; the admin
-  confirms it on a turn they send.
+- `202 approval_required` — the change waits on the approval card sent to the admin;
+  approving it runs that exact request, so don't retry it.
 - `403 … returns private content — ask the agent in a DM` — the shared room does not have effective Open access for this admin;
   tell the admin to ask again in a DM with you (or, for reads they want recurring
   on a schedule, to create the cron from their DM so it is homed there).
-- `403 … grant changes (promote/revoke) are portal-only` — point them at the dashboard.
-- `403 granting or removing org admin for an external user is portal-only …` — same
-  answer: the dashboard.
+- `403 this call does not grant or remove an admin role …` — invite without `role`, then
+  grant it; if they hold a role, revoke it first (see [Admin grants](#admin-grants-promote--revoke)).
 - `409 that address already belongs to a member of the org …` — org email domain, Slack
   directory, sign-in allow-list, or someone who has already used the agent. They are not
-  external; to promote them, point the admin at Grant org admin in the dashboard and
-  tell them to enter the email as the principal ID. The person need not appear in Users first.
-- `409 that address holds an org admin grant of its own …` — the admin manages that grant
-  under Admins in the dashboard first.
-- `403 capability token not valid for this route` — this core predates agent admin
-  access; the user must use the admin dashboard.
+  external; to promote them, grant the role with the email as the principal ID (see
+  [Admin grants](#admin-grants-promote--revoke)). The person need not appear in Users first.
+- `409 that address holds an admin role and has no invite …` — an outside address that was
+  given a role before it was invited. Revoke the role, invite them, then grant it again.
+- `409 that address holds an org admin grant of its own …` — revoke that grant first
+  (see [Admin grants](#admin-grants-promote--revoke)).

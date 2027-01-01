@@ -4,10 +4,25 @@
 
 To run and test, see [`README.md`](./README.md).
 
+## Code indexes
+
+Every directory of code has an `INDEX.md` written from the code, starting at the root [`INDEX.md`](./INDEX.md). Before planning a change, read the index of each directory you will touch. Claims cite `path#anchor`. When an index and the code disagree, the code is right and the index is fixed in the same PR.
+
+The indexes are the only docs: do not add READMEs, guides or design notes.
+
+`scripts/index-check.ts` holds each index to its code in `npm run lint:ci` and on every PR; its failures say what to fix. A PR that changes covered code must change the index that covers it: correct what the change made untrue and record what the next reader needs. An index describes the code as it is, not its history.
+
 ## Working on the code
 
-Two habits that keep task-focused changes from scarring the rest of the repo:
+Habits that keep task-focused changes from scarring the rest of the repo:
 
+- **Know which deployments your change reaches.** QM has no single production: package,
+  platform-hosted, source-built and multi-tenant deployments all take their code from
+  `main`, each with different integrations switched on (see
+  [Deployment shapes](./docs/SPEC.md#deployment-shapes)). Before relying on Slack, app
+  connections (Composio), a model gateway, S3, one sandbox or deploy provider, or one
+  organization per database, check [Core and optional](./docs/SPEC.md#core-and-optional):
+  each is optional or differs between deployments, and the code must work without it.
 - **Do not add AI authorship attribution to commits or pull requests.** Omit
   `Co-authored-by` trailers for Codex, Claude, or other AI tools, and omit
   tool-generated attribution footers such as `Generated with Codex`. Preserve
@@ -29,7 +44,7 @@ Two habits that keep task-focused changes from scarring the rest of the repo:
   module instead. Check for an existing helper before writing a new one-liner.
   The helper homes: `src/util/errors.ts` (errMessage/swallow), `src/util/async.ts`
   (sleep, createKeyedQueue), `src/util/sweeper.ts` (periodic loops),
-  `src/sandbox/process-poll.ts` (process polling/liveness), `src/memory/notebook.ts`
+  `src/sandbox/process-poll.ts` (process polling/liveness), `src/memory/facts.ts`
   (memory line grammar). Plugins are separate packages and keep their own local
   copies rather than importing core code — the one exception is the shared
   `plugins/chassis` package (the sanctioned home for the plugin↔core plumbing:
@@ -37,9 +52,11 @@ Two habits that keep task-focused changes from scarring the rest of the repo:
   env), imported by relative path and never importing core. The bar cuts both ways:
   don't manufacture an abstraction for a pattern with one caller.
 - **Land PRs through the merge queue.** When a PR's checks and reviews pass,
-  `gh pr merge <number>` queues it rather than merging it. The queue runs CI on the
-  exact commit that will land, reusing the PR's run when `main` has not moved, and
-  `main`'s own CI then reuses the queue's run. Never bypass the queue with `--admin`.
+  `gh pr merge <number>` queues it rather than merging it. The queue runs the tests the
+  PR's changes can reach (`scripts/select-ci.ts`) on the exact commit that will land,
+  reusing the PR's run when `main` has not moved. `main`'s CI/CD reuses the queue's run, and
+  the Full suite workflow runs everything on each `main` push.
+  Never bypass the queue with `--admin`.
 - **Check the plan against the Wall of shame before writing code.** Before building,
   hold what you plan to add against each lens in the
   [Wall of shame](./docs/SPEC.md#wall-of-shame) below and change the plan where it would
@@ -70,6 +87,8 @@ Two habits that keep task-focused changes from scarring the rest of the repo:
   - **Explaining-away UI:** copy that justifies the UI not doing what the person asked.
   - **Category gate without census:** gating on a category without listing everything
     that falls into it.
+  - **Unrelated changes:** a hunk the PR's stated purpose does not need, however good;
+    it goes in its own PR.
   - **Over-testing:** net test lines above the source lines added; CI counts it.
   - **Prod-like QA:** a behavior change not exercised on the real system and the
     production path before merge.
@@ -82,8 +101,9 @@ Two habits that keep task-focused changes from scarring the rest of the repo:
   [Wall of shame](./docs/SPEC.md#wall-of-shame), and have it mark each lens relevant or
   not, keeping any lens it is unsure about. Lenses marked _always reviewed_ in the spec
   skip triage and always get a reviewer. Then dispatch a separate fresh-context
-  subagent or independent reviewer for each relevant lens. Launch reviews asynchronously
-  and in parallel within available capacity, queuing any overflow. Do not wait for
+  subagent or independent reviewer for each relevant lens. Lenses marked _reviewed on
+  Sonnet_ get a reviewer on the latest Sonnet; the rest use the author's model. Launch
+  reviews asynchronously and in parallel within available capacity, queuing any overflow. Do not wait for
   reviews before opening or updating the PR, running checks, or continuing other work.
   Give each reviewer the raw evidence (diff, commands, logs, provider config), never the
   author's summary of it. Each reviewer reads their lens and examples, examines the diff and affected paths,
@@ -94,8 +114,8 @@ Two habits that keep task-focused changes from scarring the rest of the repo:
   Put each reviewer's actual verdict, score, and concise assessment in the **PR
   description**, labeled by lens and reviewer and tied to the reviewed commit. Update
   the description as reviews arrive; mark pending reviews honestly and never invent
-  results or substitute the author's self-review. After edits, have independent
-  reviewers reassess affected lenses and explicitly carry forward unaffected results.
+  results or substitute the author's self-review. Use the [report template](#wall-of-shame-report-template).
+  After edits, have independent reviewers reassess affected lenses and explicitly carry forward unaffected results.
   These reviews run alongside PR work; before merging, every relevant lens must have accepted
   and all requested changes must be resolved. Only a human maintainer can waive a lens, for
   one PR: keep the reviewer's actual score, set the verdict to `Waived`, and write the
@@ -105,7 +125,9 @@ Two habits that keep task-focused changes from scarring the rest of the repo:
   for the PR head: relevant lenses with an Accept or Waived verdict, and the rest as
   `Not relevant` with the triage model as reviewer and its one-line reason as the
   assessment. Lenses marked _checked by CI_ are computed by that check from the diff: skip
-  them in triage and review, and give them a row only to record a waiver.
+  them in triage and review, and give them a row only to record a waiver, or a reviewer's
+  Accept for Over-testing in the two cases the spec's lens allows: a `security` patch
+  testing untested code, or a PR changing no source file that repairs existing tests.
 - **Disclose configuration changes in the PR description.** Name added, removed,
   or changed settings, flags, modes, and providers, including defaults, precedence,
   and supported combinations. Explain why; keep this proportional to the change.
@@ -117,8 +139,10 @@ Two habits that keep task-focused changes from scarring the rest of the repo:
   transformed, or dropped; explain migration, backfill, rollout, and compatibility
   effects. Distinguish approved design, implemented code, and live schema. A migration
   diff alone is not enough. If configuration or schema is unchanged, say so explicitly.
+  Schema changes are new files in `db/migrations/` plus a regenerated `db/schema.sql`.
 - **Verify locally with the affected tests, not the whole suite.** Run the tests covering
-  what you changed plus typecheck and lint, then push and let CI be the full gate — CI
+  what you changed plus typecheck and `npm run lint:ci` (exactly CI's Lint job, cached),
+  then push and let CI be the full gate — CI
   shards the suite across parallel runners, and reproducing that serially costs several
   times the wall clock for the same signal. Judge "affected" by callers rather than by diff
   size — a one-line edit to a helper with fifty importers reaches all fifty; run everything
@@ -135,7 +159,9 @@ Two habits that keep task-focused changes from scarring the rest of the repo:
   end-to-end — new or changed agent behavior, or anything touching the Slack/web
   surfaces, orchestrator, directory, or cron flows — boot this worktree with the
   `/dev-instance` skill and exercise it through a browser against the configured Slack
-  development workspace before opening a PR. Do this Slack QA in **Firefox**, never the
+  development workspace, or a simulated Slack environment such as the Arga twin, before
+  opening a PR.
+  Do this Slack QA in **Firefox**, never the
   Slack Mac app, and don't ask permission first — do it on your own; don't wait to be
   asked. Skip it for trivial refactors, docs, config, or pure-logic changes already
   covered by tests.
@@ -160,6 +186,22 @@ Two habits that keep task-focused changes from scarring the rest of the repo:
   and then show the after state (before/after for changes to something that existed),
   rendered against realistic data. Attach or externally host these screenshots; never
   commit them to satisfy this requirement.
+
+## Wall of shame report template
+
+Replace the example rows. Use `✅ Accept` and `❌ Request changes` in the Verdict column.
+Leave `Waived`, `Not relevant`, and `Pending` unmarked.
+
+```md
+## Wall of shame review report
+
+Reviewed commit: `<full PR head SHA>`.
+
+| Lens   | Reviewer   | Verdict            | Score   | Assessment   |
+| ------ | ---------- | ------------------ | ------- | ------------ |
+| <lens> | <reviewer> | ✅ Accept          | <N>/100 | <assessment> |
+| <lens> | <reviewer> | ❌ Request changes | <N>/100 | <finding>    |
+```
 
 ## Deployment repositories and source forks
 
@@ -187,6 +229,18 @@ to prepare a clean branch and scrub outgoing content and history. Never referenc
 upstream issue or PR by number in private repository PRs, issues, comments, or commit
 messages: GitHub cross-references can disclose their existence and titles upstream.
 Name upstream work in plain words instead.
+
+## Database
+
+- `db/schema.sql` is the single generated source of truth for the current Postgres schema
+  (never edit by hand); `db/vector.sql` is the optional pgvector schema.
+- To change the schema or add a data migration, add `db/migrations/NNNN-what-it-does.sql`,
+  run `DATABASE_URL=... npm run db:schema` against Postgres 16 (or set `PG_DUMP` to a
+  Postgres 16 `pg_dump`), and commit both files. CI regenerates `db/schema.sql` and fails on
+  any diff.
+- Never edit a migration once merged; add a new one. A file containing only a single
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS` runs outside a transaction automatically; use
+  `SET LOCAL lock_timeout` when altering busy tables.
 
 ## Durable by default
 

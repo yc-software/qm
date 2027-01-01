@@ -1,8 +1,9 @@
 import { html, render } from "lit";
 import type { AdminPage } from "./sections.ts";
 import { spendChart } from "./spend-chart.ts";
-import { pageHeader, table, card } from "./shared.ts";
+import { pageHeader, table, card, skeletonCards } from "./shared.ts";
 import { userHref } from "./user-detail.ts";
+import { providerName } from "../model-options.ts";
 
 const DAY = 86400000;
 const PRESETS = new Map(Object.entries({ "7d": 7, "30d": 30, "90d": 90 }));
@@ -73,6 +74,14 @@ export const spendAsOf = (asOf: number | null | undefined) =>
     ? null
     : html`<p class="subline">Totals as of ${new Date(asOf).toLocaleString()}. Updated every minute.</p>`;
 
+const PAYERS = new Map(
+  Object.entries({
+    model_gateway: "Shared gateway",
+    org_key: "Company key or subscription",
+    personal_account: "Personal account",
+  }),
+);
+
 const COLUMNS = ["Total", "Live", "Background", "Tokens", "Cache hit"];
 const amounts = (row: any) => [
   { text: usd(row.costUsd), cls: "num" },
@@ -85,14 +94,15 @@ const amounts = (row: any) => [
 export async function mount(page: AdminPage) {
   const w = spendWindow({ range: page.params.get("range"), from: page.params.get("from"), to: page.params.get("to") });
   const query = new URLSearchParams({ from: w.from, to: w.to, bucket: w.bucket }).toString();
-  const r = await page.api("GET", "/api/spend?" + query);
-  if (!page.current()) return;
   const header = pageHeader({
     tabs: spendWindowTabs(page, w),
     actions: html`<a class="btn" href=${page.apiBase + "/spend?format=csv&breakdown=entity&" + query} download
       >Export CSV</a
     >`,
   });
+  render(html`${header}${spendCustomRange(page, w)}${skeletonCards("Loading spend…", 3)}`, page.host);
+  const r = await page.api("GET", "/api/spend?" + query);
+  if (!page.current()) return;
   if (!r.ok)
     return render(
       html`${header}
@@ -117,7 +127,9 @@ export async function mount(page: AdminPage) {
         ["Person", ...COLUMNS],
         (d.people || []).map((row: any) => [
           {
-            node: html`<a href=${userHref(page, row)}>${row.displayName || row.principalId}</a>`,
+            node: page.fullAdmin
+              ? html`<a href=${userHref(page, row)}>${row.displayName || row.principalId}</a>`
+              : html`${row.displayName || row.principalId}`,
             cls: "mono",
           },
           ...amounts(row),
@@ -139,11 +151,17 @@ export async function mount(page: AdminPage) {
         ["Cron", "Total", "Tokens", "Cache hit"],
         (d.crons || []).map((row: any) => [
           {
-            node: html`<a
-                href=${page.href("history", { scope: row.info?.ownerScopeId ?? row.scopeId, kind: "cron", cron: row.cronId })}
-                >${row.info?.title || row.info?.message || row.cronId}</a
-              >
-              <div class="subline">${row.scopeName || row.scopeId}${row.info ? "" : " · deleted"}</div>`,
+            node: html`${
+                page.fullAdmin
+                  ? html`<a
+                      href=${page.href("history", { scope: row.info?.ownerScopeId ?? row.scopeId, kind: "cron", cron: row.cronId })}
+                      >${row.info?.title || row.info?.message || row.cronId}</a
+                    >`
+                  : html`${row.info?.title || row.info?.message || "Private cron"}`
+              }
+              <div class="subline">
+                ${row.scopeName || row.scopeId}${page.fullAdmin && !row.info ? " · deleted" : ""}
+              </div>`,
             cls: "mono",
           },
           { text: usd(row.costUsd), cls: "num" },
@@ -159,6 +177,18 @@ export async function mount(page: AdminPage) {
         ["Model", ...COLUMNS],
         (d.models || []).map((row: any) => [{ text: row.model || "Unknown model", cls: "mono" }, ...amounts(row)]),
         "No model breakdown available in this window.",
+      ),
+    )}${card(
+      "Spend by provider and payer",
+      "Same org spend, split by model provider and who paid. Unknown covers calls made before QM recorded this.",
+      table(
+        ["Provider", "Paid by", ...COLUMNS],
+        (d.providers || []).map((row: any) => [
+          { text: row.provider ? providerName(row.provider) : "Unknown", cls: "mono" },
+          PAYERS.get(row.billing) ?? "Unknown",
+          ...amounts(row),
+        ]),
+        "No provider breakdown available in this window.",
       ),
     )}`,
     page.host,

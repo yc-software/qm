@@ -8,15 +8,15 @@ import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { createHash } from "node:crypto";
 import { createInsecureTestServer } from "../src/api/server.ts";
-import { buildApp } from "./support/build-app.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 
-function start(): { base: string; close: () => Promise<void> } {
+function start(requestBodyDeadlineMs?: number): { base: string; close: () => Promise<void> } {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "blobapi-")) }));
-  const server = createInsecureTestServer(built.app, { blobTransfer: built.blobTransfer });
+  const server = createInsecureTestServer(built.app, { ...testCore(built), requestBodyDeadlineMs });
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  return { base, close: () => new Promise<void>((r) => server.close(() => r())) };
+  return { base, close: () => new Promise<void>((r) => server.close(() => r()).closeAllConnections()) };
 }
 
 const sha = (b: Buffer): string => createHash("sha256").update(b).digest("hex");
@@ -69,17 +69,6 @@ test("GET /v1/blobs/:id is 404 for an unknown id", async () => {
   }
 });
 
-function startWithDeadline(deadlineMs: number): { base: string; close: () => Promise<void> } {
-  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "blobapi-")) }));
-  const server = createInsecureTestServer(built.app, {
-    blobTransfer: built.blobTransfer,
-    requestBodyDeadlineMs: deadlineMs,
-  });
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  return { base, close: () => new Promise<void>((r) => server.close(() => r())) };
-}
-
 function slowBody(chunks: Buffer[], gapMs: number): ReadableStream<Uint8Array> {
   let i = 0;
   return new ReadableStream({
@@ -92,7 +81,7 @@ function slowBody(chunks: Buffer[], gapMs: number): ReadableStream<Uint8Array> {
 }
 
 test("POST /v1/blobs from a signed surface (web attachment proxy) outlives the default body deadline", async () => {
-  const s = startWithDeadline(100);
+  const s = start(100);
   try {
     const chunks = Array.from({ length: 6 }, (_, n) => Buffer.alloc(64 * 1024, n));
     const whole = Buffer.concat(chunks);
@@ -115,7 +104,7 @@ test("POST /v1/blobs from a signed surface (web attachment proxy) outlives the d
 });
 
 test("other routes still enforce the default body deadline", async () => {
-  const s = startWithDeadline(100);
+  const s = start(100);
   try {
     const chunks = Array.from({ length: 6 }, () => Buffer.from('{"x":1}'.padEnd(64, " ")));
     const res = await fetch(`${s.base}/v1/sessions/search`, {

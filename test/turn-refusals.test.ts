@@ -1,3 +1,4 @@
+import { storeMembers } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -5,6 +6,7 @@ import { buildApp } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import type { TurnRequest } from "../src/types.ts";
 import { refusalNote } from "../src/surfaces/refusals.ts";
+import { personalScope } from "../src/types.ts";
 
 const webTurn = (actor: string, extra: Partial<TurnRequest> = {}): TurnRequest => ({
   surface: "web",
@@ -25,7 +27,7 @@ test("a company web turn refuses a model the deployment cannot resolve", async (
 
 test("a company web turn refuses when its stored runtime's provider has no key", async () => {
   const built = buildApp(testConfig({}));
-  await built.config.setRuntimeSelection("personal:alice", { modelId: "gpt-5.6-sol" });
+  await built.config.setRuntimeSelection(personalScope("alice"), { modelId: "gpt-5.6-sol" });
   const result = await built.app.turn(webTurn("alice"));
   assert.equal(result.status, "refused");
   assert.equal(result.reason, "that model isn't available on this deployment (its provider isn't configured)");
@@ -54,7 +56,7 @@ test("a web turn starts new threads only under the caller's own IDs and refuses 
   await built.principalLinks.link({ principalId: "sso:b", canonicalId: "B1BOT", evidence: "x", linkedBy: "t" });
   await built.principalLinks.link({ principalId: "sso:c", canonicalId: "B2BOT", evidence: "x", linkedBy: "t" });
   await built.users.markApps(["B1BOT"]);
-  await built.directory.replace([{ principalId: "B2BOT", displayName: "Bot", type: "internal", isBot: true }]);
+  await storeMembers(built.directory, [{ principalId: "B2BOT", displayName: "Bot", type: "internal", isBot: true }]);
   const bot = (id: string) => webTurn(id, { botActor: true, actor: { externalId: id, isBot: true } });
   for (const turn of [bot("B0BOT"), bot("B1BOT"), webTurn("sso:b"), webTurn("sso:c")]) {
     const refused = await built.app.turn(turn);

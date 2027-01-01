@@ -21,6 +21,7 @@ const flush = async () => {
 
 for (const withAttachments of [false, true]) {
   test(`a timed-out send reconnects to its original input${withAttachments ? " with attachments" : ""}`, async (t) => {
+    withWindow(t);
     let time = 0;
     setClock(() => time);
     t.after(() => setClock(() => Date.now()));
@@ -60,13 +61,17 @@ for (const withAttachments of [false, true]) {
   });
 }
 
-function streamingFetch(t: TestContext) {
+function withWindow(t: TestContext) {
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");
-  Object.defineProperty(globalThis, "window", { configurable: true, value: {} });
+  Object.defineProperty(globalThis, "window", { configurable: true, value: new EventTarget() });
   t.after(() => {
     if (original) Object.defineProperty(globalThis, "window", original);
     else Reflect.deleteProperty(globalThis, "window");
   });
+}
+
+function streamingFetch(t: TestContext) {
+  withWindow(t);
   let controller: ReadableStreamDefaultController<Uint8Array>;
   const state = {
     polls: 0,

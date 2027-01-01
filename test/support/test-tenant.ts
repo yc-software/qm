@@ -1,11 +1,10 @@
 import pg from "pg";
-import { applyPgMigrations, definePgMigration } from "../../src/persistence/pg-pool.ts";
-import { TENANCY } from "../../src/tenants/migrations.ts";
+import { migrateDatabase } from "../../src/persistence/pg-pool.ts";
 import { grantAppRole } from "../../src/persistence/app-role-grants.ts";
 import { withTenant } from "../../src/tenants/context.ts";
+import { TEST_TENANT } from "./test-tenant-id.ts";
 
 export { TEST_TENANT } from "./test-tenant-id.ts";
-import { TEST_TENANT } from "./test-tenant-id.ts";
 export const APP_ROLE = "qm_app";
 
 const BINDING = /\s*-c (role|qm\.tenant_id)=\S+/g;
@@ -22,9 +21,9 @@ export function ownerUrl(databaseUrl: string): URL {
   return url;
 }
 
-export function boundUrl(databaseUrl: string, role?: string): string {
+export function boundUrl(databaseUrl: string, role?: string, tenant = true): string {
   const url = ownerUrl(databaseUrl);
-  const options = [otherOptions(url), role ? `-c role=${role}` : "", `-c qm.tenant_id=${TEST_TENANT}`];
+  const options = [otherOptions(url), role ? `-c role=${role}` : "", tenant ? `-c qm.tenant_id=${TEST_TENANT}` : ""];
   url.searchParams.set("options", options.filter(Boolean).join(" "));
   return url.toString();
 }
@@ -42,22 +41,22 @@ async function createAppRole(databaseUrl: string): Promise<void> {
   }
 }
 
-export async function seedTestTenant(databaseUrl: string): Promise<void> {
+export async function seedTestTenant(databaseUrl: string, { vector = false } = {}): Promise<void> {
   await createAppRole(databaseUrl);
-  const pool = new pg.Pool({ connectionString: ownerUrl(databaseUrl).toString(), max: 1 });
+  const client = new pg.Client({ connectionString: ownerUrl(databaseUrl).toString() });
+  await client.connect();
   try {
-    await applyPgMigrations(pool, TENANCY.map(definePgMigration));
-    await pool.query("INSERT INTO tenants(id) VALUES ($1) ON CONFLICT (id) DO NOTHING", [TEST_TENANT]);
-    await grantAppRole(async (text, params) => (await pool.query(text, params)).rows, APP_ROLE, "public");
+    await migrateDatabase(ownerUrl(databaseUrl).toString(), { vector });
+    await client.query("DELETE FROM tenants WHERE id <> $1", [TEST_TENANT]);
+    await client.query("INSERT INTO tenants(id) VALUES ($1) ON CONFLICT (id) DO NOTHING", [TEST_TENANT]);
+    await grantAppRole(async (text, params) => (await client.query(text, params)).rows, APP_ROLE, "public");
   } finally {
-    await pool.end();
+    await client.end();
   }
 }
 
 export function appUrl(databaseUrl: string): string {
-  const url = ownerUrl(databaseUrl);
-  url.searchParams.set("options", [otherOptions(url), `-c role=${APP_ROLE}`].filter(Boolean).join(" "));
-  return url.toString();
+  return boundUrl(databaseUrl, APP_ROLE, false);
 }
 
 export const testTenant = withTenant(TEST_TENANT, (t) => t);

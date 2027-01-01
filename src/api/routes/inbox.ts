@@ -11,10 +11,11 @@ import {
 } from "../../loops/ledger-view.ts";
 import { uiStateId } from "../../surfaces/ui-state.ts";
 import { sendJson } from "../http.ts";
-import { actingPrincipal, forInboxLoopsPeople, inboxPreviewEnabled, loopDeps } from "./loops.ts";
+import { actingPrincipal, forInboxLoopsPeople, inboxPreviewEnabled } from "./loops.ts";
 import { cronSummary } from "./loop-items.ts";
 import { isObj } from "./shared.ts";
 import { withActor, type ApiCtx, type Route } from "./route.ts";
+import { DEFAULT_INBOX_FILTER, INBOX_FILTERS } from "../../surfaces/user-settings.ts";
 
 interface InboxView {
   status: number;
@@ -25,7 +26,7 @@ function reply(status: number, body: Record<string, unknown>): InboxView {
   return { status, body };
 }
 
-type InboxFilter = "human" | "all" | "triaged";
+type InboxFilter = (typeof INBOX_FILTERS)[number];
 
 function inboxItemVisible(item: Pick<LoopItemSummary, "verdict" | "sourcePayload">, filter: InboxFilter): boolean {
   const state = item.verdict?.state;
@@ -64,13 +65,11 @@ function selectedLoopView(
 }
 
 export async function inboxView(ctx: ApiCtx): Promise<InboxView | null> {
-  const deps = loopDeps(ctx);
+  const deps = ctx.deps.loops;
   const preferences = ctx.deps.uiState;
-  if (!deps || !preferences) return reply(503, { error: "inbox_unavailable" });
   const acting = actingPrincipal(ctx);
   if (!acting) return null;
   if (!(await inboxPreviewEnabled(ctx.deps, acting.actorId))) return reply(403, { error: "feature_disabled" });
-  if (ctx.capability && ctx.capability.privateScope !== true) return reply(403, { error: "forbidden" });
   const defaults = await ensureDefaultInboxLoops(deps.store, acting.actorId);
   const id = uiStateId(acting.actorId, "inbox-loops");
   const pref = await preferences.putIfAbsent(id, {
@@ -112,10 +111,10 @@ export async function inboxView(ctx: ApiCtx): Promise<InboxView | null> {
     });
   }
   const requestedFilter = ctx.url.searchParams.get("filter");
-  if (requestedFilter !== null && !["all", "human", "triaged"].includes(requestedFilter))
+  if (requestedFilter !== null && !(INBOX_FILTERS as readonly string[]).includes(requestedFilter))
     return reply(400, { error: "invalid_filter" });
   const savedFilter = requestedFilter ?? (await preferences.get(uiStateId(acting.actorId, "inbox-filter")))?.value;
-  const inboxFilter: InboxFilter = savedFilter === "all" || savedFilter === "triaged" ? savedFilter : "human";
+  const inboxFilter: InboxFilter = INBOX_FILTERS.find((f) => f === savedFilter) ?? DEFAULT_INBOX_FILTER;
   const loopsById = new Map(selected.map((loop) => [loop.id, loop]));
   const handled = ctx.url.searchParams.get("view") === "handled";
   const sent = ctx.url.searchParams.get("view") === "sent";
@@ -165,8 +164,8 @@ export async function inboxView(ctx: ApiCtx): Promise<InboxView | null> {
   const page = feed.slice(0, 40);
   const last = page.at(-1);
   const [crons, ingress] = await Promise.all([
-    deps.crons?.list([...new Set(selected.flatMap((loop) => (loop.cronId ? [loop.cronId] : [])))]) ?? [],
-    ctx.deps.loopIngress?.list(selectedIds) ?? [],
+    deps.crons.list([...new Set(selected.flatMap((loop) => (loop.cronId ? [loop.cronId] : [])))]),
+    ctx.deps.loopIngress.list(selectedIds),
   ]);
   const cronLookup = new Map(crons.map((cron) => [cron.id, cron]));
   const activeIngress = new Set(ingress.filter((source) => source.enabled).map((source) => source.loopId));

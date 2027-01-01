@@ -2,7 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { isBearerSecret, isStrongSigningSecret } from "../../auth/source-auth.ts";
 import { sendJson } from "../http.ts";
 import { isObj } from "./shared.ts";
-import { uuidSchema } from "../../util/ids.ts";
+import { isUuid } from "../../../plugins/chassis/src/uuid.ts";
 import type { ApiCtx, Route } from "./route.ts";
 
 const running = new WeakSet<object>();
@@ -12,11 +12,11 @@ function requireDeploymentControl(ctx: ApiCtx): boolean {
   const secret = ctx.deps.deploymentControlSecret;
   if (
     !ctx.deps.deploymentLiveSmoke ||
-    !ctx.secret ||
+    !ctx.deps.signingSecret ||
     !ctx.auth ||
     !isStrongSigningSecret(secret) ||
     !isBearerSecret(secret) ||
-    secret === ctx.secret
+    secret === ctx.deps.signingSecret
   ) {
     sendJson(ctx.res, 503, { error: "background_control_unavailable" });
     return false;
@@ -41,7 +41,7 @@ async function deploymentLiveSmoke(ctx: ApiCtx): Promise<void> {
     !isObj(body) ||
     !Object.keys(body).every((key) => ["requestId", "expectedDeploymentId"].includes(key)) ||
     typeof body.requestId !== "string" ||
-    !uuidSchema.safeParse(body.requestId).success ||
+    !isUuid(body.requestId) ||
     body.expectedDeploymentId !== smoke.deploymentId
   )
     return sendJson(ctx.res, 400, { error: "invalid_deployment_smoke_request" });

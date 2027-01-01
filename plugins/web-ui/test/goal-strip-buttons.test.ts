@@ -1,15 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { harness, SESSION } from "./deep-link-boot-fixture.ts";
+import { harness, SESSION, settle } from "./deep-link-boot-fixture.ts";
 import { item } from "./item-fixture.ts";
 import { metadata } from "./model-metadata.ts";
 
 type Status = "active" | "paused" | "cancelled";
-
-async function settle(check: () => boolean): Promise<void> {
-  for (let i = 0; i < 200 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.ok(check(), "timed out waiting for the UI to settle");
-}
 
 const goal = (status: Status) => ({ objective: "ship the fix", status, createdAt: 1000, updatedAt: 1000 });
 
@@ -98,7 +93,9 @@ for (const [name, before, after] of [
     try {
       const button = () => bar()?.querySelector<HTMLButtonElement>('[aria-label="Cancel goal"]');
       button()!.click();
-      await settle(() => posts.length > 0 && (after === "cancelled" ? !bar() : button()?.disabled === false));
+      const done = () => posts.length > 0 && (after === "cancelled" ? !bar() : button()?.disabled === false);
+      await settle(done);
+      assert.ok(done());
     } finally {
       await h.close();
     }

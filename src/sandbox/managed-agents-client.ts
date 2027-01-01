@@ -81,6 +81,8 @@ export class ManagedAgentsHitlRejectedError extends Error {
 
 interface ManagedAgentsCreateOpts {
   name: string;
+  egressAllow?: readonly string[];
+  template?: string;
 }
 
 export interface ManagedAgentsClient {
@@ -156,11 +158,13 @@ export function managedAgentsManifest(opts: {
   agent?: string;
   sizeSlug?: string;
   idleTimeoutSec?: number;
+  egressAllow?: readonly string[];
 }): string {
   const lines = [`name: ${JSON.stringify(opts.name)}`, `agent: ${JSON.stringify(opts.agent ?? DEFAULT_AGENT)}`];
   if (opts.template) lines.push(`template: ${JSON.stringify(opts.template)}`);
   if (opts.sizeSlug) lines.push(`size: ${JSON.stringify(opts.sizeSlug)}`);
   if (opts.idleTimeoutSec) lines.push(`idle_timeout: ${JSON.stringify(`${opts.idleTimeoutSec}s`)}`);
+  if (opts.egressAllow?.length) lines.push("egress:", ...opts.egressAllow.map((host) => `  - ${JSON.stringify(host)}`));
   lines.push("permissions:", "  default: allow", "  rules:", "    - tool: bash", "      action: allow");
   return `${lines.join("\n")}\n`;
 }
@@ -341,12 +345,11 @@ export function createSdkManagedAgentsClient(opts: SdkManagedAgentsClientOptions
 
   async function failure(action: string, sessionId: string, res: Response): Promise<Error> {
     const raw = await res.text().catch(swallowAs(`do-managed-agents ${action} ${sessionId}: read error body`, ""));
-    let message = raw.slice(0, 200);
+    let message = raw;
     try {
-      const parsed = JSON.parse(raw) as { error?: { message?: string } };
-      if (parsed.error?.message) message = parsed.error.message;
-    } catch {
-      message = raw.slice(0, 200);
+      message = (JSON.parse(raw) as { error?: { message?: string } } | null)?.error?.message || raw;
+    } catch (e) {
+      if (!(e instanceof SyntaxError)) throw e;
     }
     const detail = withRequestId(`http ${res.status} ${message}`, res.headers);
     if (res.status === 404 || res.status === 410) return new ManagedAgentsSandboxGoneError(sessionId, detail);
@@ -571,7 +574,7 @@ export function createSdkManagedAgentsClient(opts: SdkManagedAgentsClientOptions
               reject(
                 isGuestGone(err)
                   ? new ManagedAgentsCommandLostError(sessionId, detail)
-                  : new Error(`do-managed-agents exec failed: ${detail}`),
+                  : new Error(`do-managed-agents exec failed: ${detail}`, { cause: err }),
               );
             });
           }) as (arg: never) => void);
@@ -631,7 +634,7 @@ export function createSdkManagedAgentsClient(opts: SdkManagedAgentsClientOptions
             reject(
               isGuestGone(err)
                 ? new ManagedAgentsSandboxGoneError(sessionId, detail)
-                : new Error(`do-managed-agents upload ${absPath} failed: ${detail}`),
+                : new Error(`do-managed-agents upload ${absPath} failed: ${detail}`, { cause: err }),
             );
           });
           stream.write({ header: { path: absPath, mode: 0o644, is_archive: false } });
@@ -704,10 +707,11 @@ export function createSdkManagedAgentsClient(opts: SdkManagedAgentsClientOptions
     async create(createOpts): Promise<ManagedAgentsSession> {
       const manifest = managedAgentsManifest({
         name: createOpts.name,
-        template,
+        template: createOpts.template ?? template,
         ...(opts.agent ? { agent: opts.agent } : {}),
         ...(opts.sizeSlug ? { sizeSlug: opts.sizeSlug } : {}),
         ...(opts.idleTimeoutSec ? { idleTimeoutSec: opts.idleTimeoutSec } : {}),
+        ...(createOpts.egressAllow ? { egressAllow: createOpts.egressAllow } : {}),
       });
       const body = await callJson<{ session?: WireSession }>(
         "POST",

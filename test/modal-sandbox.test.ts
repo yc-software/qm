@@ -3,7 +3,7 @@ import { test, after, beforeEach, mock } from "node:test";
 import assert from "node:assert/strict";
 import { createModalSandbox, type StoredModalSandbox } from "../src/sandbox/modal-sandbox.ts";
 import { sandboxScopeName } from "../src/sandbox/exec-sandbox-base.ts";
-import { instrumentedSnapshotStore } from "./support/snapshot-stores.ts";
+import { instrumentedSnapshotStore, testSnapshotStore } from "./support/snapshot-stores.ts";
 import { supportsBlobStaging, supportsProcessSessions } from "../src/sandbox/sandbox.ts";
 import { type DurableMap } from "../src/persistence/durable-map.ts";
 import { createMemoryBlobTransferStore } from "../src/persistence/blob-transfer.ts";
@@ -14,8 +14,8 @@ import { installFakeModal, type FakeModal } from "./support/fake-modal.ts";
 import { ModalSandboxGoneError, type ModalClient, type ModalSession } from "../src/sandbox/modal-client.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
-import { createMemorySnapshotStore } from "../src/sandbox/home-snapshot.ts";
 import { testAdvisoryLock, testCountedAdvisoryLock, testMap } from "./support/test-database.ts";
+import { sleep } from "../src/util/async.ts";
 
 let fake: FakeModal;
 let sandbox: Sandbox;
@@ -24,7 +24,7 @@ const scopeName = (): string => sandboxScopeName("qmt", scope);
 
 function make(extra: Record<string, unknown> = {}): Sandbox {
   return createModalSandbox({
-    snapshots: createMemorySnapshotStore(),
+    snapshots: testSnapshotStore(),
     store: testMap(),
     ...singleProcessDeps(),
     client: fake.client,
@@ -35,11 +35,7 @@ function make(extra: Record<string, unknown> = {}): Sandbox {
 
 type Checkpoint = Awaited<ReturnType<ModalSession["snapshotHome"]>>;
 
-function checkpointing(around: (snapshot: () => Promise<Checkpoint>) => Promise<Checkpoint>): ModalClient {
-  const wrap = (session: ModalSession): ModalSession => ({
-    ...session,
-    snapshotHome: () => around(() => session.snapshotHome()),
-  });
+function wrapClient(wrap: (session: ModalSession) => ModalSession): ModalClient {
   return {
     ...fake.client,
     create: async (options) => wrap(await fake.client.create(options)),
@@ -47,8 +43,12 @@ function checkpointing(around: (snapshot: () => Promise<Checkpoint>) => Promise<
   };
 }
 
+function checkpointing(around: (snapshot: () => Promise<Checkpoint>) => Promise<Checkpoint>): ModalClient {
+  return wrapClient((session) => ({ ...session, snapshotHome: () => around(() => session.snapshotHome()) }));
+}
+
 function gatedCommands(marker: string, gate: Promise<void>, onEnter: () => void): ModalClient {
-  const wrap = (session: ModalSession): ModalSession => ({
+  return wrapClient((session) => ({
     ...session,
     runCommand: async (command, runOpts) => {
       if (command.includes(marker)) {
@@ -57,12 +57,7 @@ function gatedCommands(marker: string, gate: Promise<void>, onEnter: () => void)
       }
       return session.runCommand(command, runOpts);
     },
-  });
-  return {
-    ...fake.client,
-    create: async (options) => wrap(await fake.client.create(options)),
-    fromId: async (id) => wrap(await fake.client.fromId(id)),
-  };
+  }));
 }
 
 async function seedPortableHome(s: Sandbox, files: Record<string, string | Uint8Array>): Promise<void> {
@@ -153,9 +148,10 @@ test("force-through proxy env is set when a proxy url and token are present", as
     "secret",
   );
   const h = await s.provision(scope, { egressToken: token });
-  const r = await s.run(h, "echo PROXY=$HTTPS_PROXY; echo $GIT_HTTP_PROXY_AUTHMETHOD");
+  const r = await s.run(h, "echo PROXY=$HTTPS_PROXY; echo $GIT_HTTP_PROXY_AUTHMETHOD; echo NODE=$NODE_USE_ENV_PROXY");
   assert.match(r.stdout, /PROXY=https?:\/\/[^ ]*proxy\.example\.com/);
   assert.match(r.stdout, /^basic$/m);
+  assert.match(r.stdout, /^NODE=1$/m);
 });
 
 test("large command output survives intact", async () => {
@@ -195,13 +191,7 @@ test("a create race with another core instance adopts the winner instead of erro
     },
   };
   await make().provision(scope);
-  const s = createModalSandbox({
-    snapshots: createMemorySnapshotStore(),
-    store: testMap(),
-    ...singleProcessDeps(),
-    client: racing,
-    namePrefix: "qmt",
-  });
+  const s = make({ client: racing });
   const h = await s.provision(scope);
   assert.equal(h.coldStart, false);
   assert.equal(fake.createdCount(scopeName()), 1);
@@ -580,9 +570,9 @@ test("rotation aborts and keeps the old box when terminating it fails", async ()
   assert.equal(await s.readFile(c, "keep.txt"), "still here\n");
 });
 
-test("portable homes larger than the file chunk size export and restore through chunked transfers", async () => {
-  const s = make({ fileChunkBytes: 8 * 1024 });
-  const big = Buffer.alloc(50 * 1024 + 7);
+test("portable homes larger than one S3 part restore byte for byte", async () => {
+  const s = make();
+  const big = Buffer.alloc(64 * 1024 ** 2 + 7);
   for (let i = 0; i < big.length; i++) big[i] = (i * 31) % 256;
   await seedPortableHome(s, { "big.bin": big });
   const b = await s.provision(scope);
@@ -918,14 +908,14 @@ test("checkpoint writers from separate cores share the durable lifecycle lock", 
   let maximum = 0;
   const snapshots = {
     ...counting.store,
-    createUpload: async (id: string) => {
+    createUpload: async (id: string, signal: AbortSignal) => {
       writers++;
       maximum = Math.max(maximum, writers);
-      const upload = await counting.store.createUpload(id);
+      const upload = await counting.store.createUpload(id, signal);
       return {
         ...upload,
-        complete: async () => {
-          await upload.complete();
+        complete: async (...args: Parameters<typeof upload.complete>) => {
+          await upload.complete(...args);
           writers--;
         },
       };
@@ -986,6 +976,14 @@ test("failed native checkpoints wait for the interval across cleanup and mainten
   await store.merge(scope, { lastSnapshotAttemptMs: 1 });
   await s.teardown(h);
   assert.equal(attempts, 3);
+});
+
+test("a live sandbox that lost its hydration marker reports the refused checkpoint once", async () => {
+  const codes: string[] = [];
+  const s = make({ snapshotIntervalMs: 1, onError: (e: { code: string }) => codes.push(e.code) });
+  await s.run(await s.provision(scope), "rm -f ~/.qm-hydrated");
+  for (const wait of [5, 5, 5]) await sleep(wait).then(() => s.reapDeepIdle!(72 * 3600_000));
+  assert.deepEqual(codes, ["periodic_snapshot_failed"]);
 });
 
 test("a write landing during a deep-idle checkpoint keeps the sandbox running", { timeout: 10000 }, async () => {
@@ -1224,4 +1222,22 @@ test("a computer's memory size reaches every Modal create, and a resize restart 
   assert.equal((await s.run(h, "true")).code, 0);
   assert.deepEqual(sizes, [4, 4, 8, 999, 8]);
   assert.equal(s.profile.sizesMemory, true);
+});
+
+test("a computer's chosen image reaches every Modal create for it, including a resize restart", async () => {
+  const images: unknown[] = [];
+  const s = make({
+    imageFor: async (id: string) => (id === scope ? "toolchain" : undefined),
+    client: {
+      ...fake.client,
+      create: async (options: Parameters<ModalClient["create"]>[0]) => {
+        images.push(options.image);
+        return fake.client.create(options);
+      },
+    },
+  });
+  await s.provision(scope);
+  await s.restartComputer!(scope, 8);
+  await s.provision(scopeId("personal", "other"));
+  assert.deepEqual(images, ["toolchain", "toolchain", undefined]);
 });

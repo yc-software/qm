@@ -12,21 +12,16 @@ import { searchNotebooks } from "../src/memory/cross-scope.ts";
 import { createMcpClient, McpCallError } from "../src/mcp/mcp-client.ts";
 import { createMcpMemoryProvider } from "../src/memory/mcp-memory-provider.ts";
 import { recallText } from "./support/recall-text.ts";
+import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
+import { personalScope } from "../src/types.ts";
+import { memoryStub } from "./support/memory-stub.ts";
+import { settle } from "./support/settle.ts";
 
-const notebook: MemoryService = {
-  async recall() {
-    return [{ text: "notebook fact" }];
-  },
-  async capture(_scope, facts) {
-    return facts.length;
-  },
-  async query() {
-    return [{ text: "notebook hit" }];
-  },
-  async read() {
-    return "";
-  },
-};
+const notebook = memoryStub({
+  recall: async () => [{ text: "notebook fact" }],
+  capture: async (_scope, facts) => facts.length,
+  query: async () => [{ text: "notebook hit" }],
+});
 
 const ENV = { RO_ID: "ro", RO_SECRET: "x", RW_ID: "rw", RW_SECRET: "y" };
 const TOOLS = ["search_knowledge", "write_knowledge"].map((name) => ({
@@ -99,7 +94,9 @@ const external = (outcomes: readonly MemoryProviderOutcome[]) =>
 test("an attested provider sends the canonical person on every request and the same actor argument", async (t) => {
   installPrincipalLinks({
     canonical: (key) => (key === "u1@acme.test" || key === "U1" ? "U1" : undefined),
-    aliases: () => [],
+    aliases: () => ["u1@acme.test"],
+    userId: () => undefined,
+    claim: () => {},
   });
   t.after(() => installPrincipalLinks(null));
   const seen: Array<Record<string, unknown>> = [];
@@ -112,11 +109,11 @@ test("an attested provider sends the canonical person on every request and the s
     },
   });
   const memory = configured(attested.url, { attestActor: true });
-  const audienceScopeId = "personal:U1";
-  await memory.recall("personal:U1", { query: "launch", actorId: "U1", audienceScopeId });
-  await memory.recall("personal:U1", { query: "launch", actorId: "u1@acme.test", audienceScopeId });
+  const audienceScopeId = personalScope("U1");
+  await memory.recall(personalScope("U1"), { query: "launch", actorId: "U1", audienceScopeId });
+  await memory.recall(personalScope("U1"), { query: "launch", actorId: "u1@acme.test", audienceScopeId });
   await memory.capture(
-    "personal:U1",
+    personalScope("U1"),
     ["fact"],
     1,
     { actorId: "u1@acme.test", context: "conversation" },
@@ -125,15 +122,16 @@ test("an attested provider sends the canonical person on every request and the s
 
   assert.ok(attested.requests.length > 0);
   assert.deepEqual(new Set(attested.requests.map((request) => request.actor)), new Set(["U1"]));
+  assert.deepEqual(new Set(attested.requests.map((request) => request.aliases)), new Set(['["u1@acme.test"]']));
   assert.deepEqual(
     seen.map((args) => args.acting_user),
     ["U1", "U1", "U1"],
   );
 
   const plain = await startMcpTestServer(t, { tools: TOOLS, clients: { ro: "x", rw: "y" } });
-  await configured(plain.url).recall("personal:U1", { query: "launch", actorId: "u1@acme.test" });
+  await configured(plain.url).recall(personalScope("U1"), { query: "launch", actorId: "u1@acme.test" });
   assert.deepEqual(
-    plain.requests.filter((request) => request.actor !== undefined),
+    plain.requests.filter((request) => request.actor !== undefined || request.aliases !== undefined),
     [],
   );
 });
@@ -143,9 +141,9 @@ test("an actor QM cannot attest makes no provider call and is recorded as denied
   const memory = configured(mcp.url, { attestActor: true });
   const { outcomes, problems } = await withProviders("search", async (report) => {
     for (const actorId of ["jörg@acme.test", "x".repeat(257), "U 1"]) {
-      assert.equal(recallText(await memory.recall(`personal:${actorId}`, { actorId, report })), "notebook fact");
+      assert.equal(recallText(await memory.recall(personalScope(actorId), { actorId, report })), "notebook fact");
     }
-    assert.equal(recallText(await memory.recall("personal:U1", { report })), "notebook fact");
+    assert.equal(recallText(await memory.recall(personalScope("U1"), { report })), "notebook fact");
   });
   assert.deepEqual(mcp.requests, []);
   assert.deepEqual(external(outcomes), Array(4).fill({ outcome: "denied", code: "invalid_actor" }));
@@ -158,25 +156,27 @@ test("an attested provider is called only for the person whose private conversat
   installPrincipalLinks({
     canonical: (key) => (key === "system:digest" ? "U1" : undefined),
     aliases: () => [],
+    userId: () => undefined,
+    claim: () => {},
   });
   t.after(() => installPrincipalLinks(null));
   const mcp = await startMcpTestServer(t, { tools: TOOLS, clients: { ro: "x", rw: "y" } });
   const memory = configured(mcp.url, { attestActor: true });
   const refused: Array<[string, string | undefined]> = [
-    ["U2", "personal:U1"],
-    ["U1", "personal:U2"],
+    ["U2", personalScope("U1")],
+    ["U1", personalScope("U2")],
     ["U1", "channel:C1"],
     ["U1", undefined],
   ];
   for (const [actorId, audienceScopeId] of refused) {
     const audience = audienceScopeId ? { audienceScopeId } : {};
     assert.equal(
-      recallText(await memory.recall("personal:U1", { query: "launch", actorId, ...audience })),
+      recallText(await memory.recall(personalScope("U1"), { query: "launch", actorId, ...audience })),
       "notebook fact",
     );
     const write = await writeFacts(
       memory,
-      "personal:U1",
+      personalScope("U1"),
       ["fact"],
       { actorId, context: "conversation" },
       { mode: "explicit", ...audience },
@@ -187,11 +187,11 @@ test("an attested provider is called only for the person whose private conversat
     assert.match(write.problems[0]?.fix ?? "", /own private conversation/);
   }
   for (const actorId of ["system:personal:U1", "system:digest"]) {
-    const reader = { actorId, audienceScopeId: "personal:U1" };
-    assert.equal(recallText(await memory.recall("personal:U1", { query: "launch", ...reader })), "notebook fact");
+    const reader = { actorId, audienceScopeId: personalScope("U1") };
+    assert.equal(recallText(await memory.recall(personalScope("U1"), { query: "launch", ...reader })), "notebook fact");
     const skipped = await writeFacts(
       memory,
-      "personal:U1",
+      personalScope("U1"),
       ["fact"],
       { actorId, context: "conversation" },
       { mode: "explicit", audienceScopeId: reader.audienceScopeId },
@@ -202,15 +202,15 @@ test("an attested provider is called only for the person whose private conversat
   }
   const intoAnother = await writeFacts(
     memory,
-    "personal:U2",
+    personalScope("U2"),
     ["fact"],
     { actorId: "U1", context: "conversation" },
-    { mode: "explicit", audienceScopeId: "personal:U1" },
+    { mode: "explicit", audienceScopeId: personalScope("U1") },
     undefined,
   );
   assert.deepEqual(external(intoAnother.outcomes), [{ outcome: "denied", code: "private_only" }]);
   assert.equal(mcp.requests.length, 0);
-  await memory.recall("personal:U1", { query: "launch", actorId: "U1", audienceScopeId: "personal:U1" });
+  await memory.recall(personalScope("U1"), { query: "launch", actorId: "U1", audienceScopeId: personalScope("U1") });
   assert.deepEqual(new Set(mcp.requests.map((request) => request.actor)), new Set(["U1"]));
 });
 
@@ -234,7 +234,7 @@ test("a write refused for its audience is recorded and logged without failing th
     const { outcomes, report } = sink();
     assert.equal(
       await memory.capture(
-        "personal:U1",
+        personalScope("U1"),
         ["fact"],
         1,
         { actorId: "admin", context: "conversation" },
@@ -286,16 +286,16 @@ test("provider refusals, codes and failures are told apart", async (t) => {
   const queries = ["unattested", "mismatch", "unlinked", "refused", "quoted", "broken", "partial", "forged", "nothing"];
   const { outcomes, problems } = await withProviders("search", async (report) => {
     for (const query of queries)
-      texts.push(recallText(await memory.recall("personal:U1", { query, actorId: "U1", report })));
+      texts.push(recallText(await memory.recall(personalScope("U1"), { query, actorId: "U1", report })));
     const forbidden = await startMcpTestServer(t, { tools: TOOLS, status: 403 });
-    await configured(forbidden.url).recall("personal:U1", { query: "q", actorId: "U1", report });
-    await configured(mcp.url, {}, { ...ENV, RO_SECRET: "wrong" }).recall("personal:U1", {
+    await configured(forbidden.url).recall(personalScope("U1"), { query: "q", actorId: "U1", report });
+    await configured(mcp.url, {}, { ...ENV, RO_SECRET: "wrong" }).recall(personalScope("U1"), {
       query: "q",
       actorId: "U1",
       report,
     });
     const outage = await startMcpTestServer(t, { tools: TOOLS, clients: { ro: "x" }, tokenStatus: 503 });
-    await configured(outage.url).recall("personal:U1", { query: "q", actorId: "U1", report });
+    await configured(outage.url).recall(personalScope("U1"), { query: "q", actorId: "U1", report });
   });
 
   assert.deepEqual(external(outcomes), [
@@ -334,7 +334,7 @@ test("provider refusals, codes and failures are told apart", async (t) => {
 test("an unrelated error after a fail-open provider problem still throws", async () => {
   await assert.rejects(
     withProviders("search", async (report) => {
-      report({ provider: "knowledge", scope: "personal:U1", outcome: "failed", ms: 1 });
+      report({ provider: "knowledge", scope: personalScope("U1"), outcome: "failed", ms: 1 });
       throw new Error("session store offline");
     }),
     /session store offline/,
@@ -347,10 +347,8 @@ function stalled() {
   return { gate, release };
 }
 
-async function settled(mcp: { requests: Array<{ method: string }> }, deletes: number) {
-  for (let i = 0; i < 200 && mcp.requests.filter((request) => request.method === "DELETE").length < deletes; i++)
-    await new Promise((resolve) => setTimeout(resolve, 10));
-}
+const settled = (mcp: { requests: Array<{ method: string }> }, deletes: number) =>
+  settle(() => mcp.requests.filter((request) => request.method === "DELETE").length >= deletes);
 
 test("recall timeouts are recorded and the notebook still answers", async (t) => {
   const { gate, release } = stalled();
@@ -367,7 +365,7 @@ test("recall timeouts are recorded and the notebook still answers", async (t) =>
     outcomes,
     problems,
   } = await withProviders("search", (report) =>
-    configured(mcp.url, { timeoutMs: 50 }).recall("personal:U1", { actorId: "U1", report }),
+    configured(mcp.url, { timeoutMs: 50 }).recall(personalScope("U1"), { actorId: "U1", report }),
   );
   release();
   await settled(mcp, 1);
@@ -386,6 +384,9 @@ test("explicit writes record committed, pending and unknown with a stable UUID i
       keys.push(args.request_id);
       if (args.content === "slow") await gate;
       if (args.content === "unlinked") return { content: [], structuredContent: { code: "actor_unlinked" } };
+      if (args.content === "broken") return { isError: true, content: [{ type: "text", text: "database offline" }] };
+      if (args.content === "rejected") throw new McpError(ErrorCode.InvalidParams, "content must be a string");
+      if (args.content === "coded") throw new McpError(ErrorCode.InvalidParams, "refused", { code: "invalid_params" });
       return args.content === "queued"
         ? { content: [], structuredContent: { status: "pending" } }
         : { content: [{ type: "text", text: JSON.stringify({ status: "pending" }) }] };
@@ -393,7 +394,14 @@ test("explicit writes record committed, pending and unknown with a stable UUID i
   });
   const memory = routedWithTimeout(mcp.url, 200);
   const write = (facts: string[], turn?: string) =>
-    writeFacts(memory, "personal:U1", facts, { actorId: "U1", context: "conversation" }, { mode: "explicit" }, turn);
+    writeFacts(
+      memory,
+      personalScope("U1"),
+      facts,
+      { actorId: "U1", context: "conversation" },
+      { mode: "explicit" },
+      turn,
+    );
 
   const committed = await write(["fact"], "run-1");
   const repeated = await write(["fact"], "run-1");
@@ -402,7 +410,7 @@ test("explicit writes record committed, pending and unknown with a stable UUID i
   await write(["fact"]);
   await writeFacts(
     memory,
-    "personal:U2",
+    personalScope("U2"),
     ["fact"],
     { actorId: "U1", context: "conversation" },
     { mode: "explicit" },
@@ -412,6 +420,9 @@ test("explicit writes record committed, pending and unknown with a stable UUID i
   release();
   await settled(mcp, 7);
   const refused = await write(["unlinked"], "run-1");
+  const broken = await write(["broken"], "run-1");
+  const rejected = await write(["rejected"], "run-1");
+  const coded = await write(["coded"], "run-1");
 
   assert.deepEqual(external(committed.outcomes), [{ outcome: "committed", code: undefined }]);
   assert.deepEqual(external(repeated.outcomes), [{ outcome: "committed", code: undefined }]);
@@ -420,11 +431,14 @@ test("explicit writes record committed, pending and unknown with a stable UUID i
   assert.equal(unknown.added, 1);
   assert.deepEqual(
     unknown.problems.map(({ code }) => code),
-    ["memory_provider_timeout"],
+    ["memory_provider_unknown"],
   );
   assert.match(unknown.problems[0]?.detail ?? "", /whether it stored the facts is unknown; QM did not retry/);
   assert.deepEqual(committed.problems, []);
   assert.deepEqual(external(refused.outcomes), [{ outcome: "denied", code: "actor_unlinked" }]);
+  assert.deepEqual(external(broken.outcomes), [{ outcome: "unknown", code: undefined }]);
+  assert.deepEqual(external(rejected.outcomes), [{ outcome: "unknown", code: undefined }]);
+  assert.deepEqual(external(coded.outcomes), [{ outcome: "failed", code: "invalid_params" }]);
   assert.match(refused.problems[0]?.detail ?? "", /refused the request \(actor_unlinked\), so it stored nothing/);
   assert.match(refused.problems[0]?.fix ?? "", /Link this member's QM principal id to their member in knowledge/);
 
@@ -450,10 +464,10 @@ test("timeoutMs bounds reads, and a write slower than it still commits", async (
     },
   });
   const memory = configured(mcp.url, { timeoutMs: 100 });
-  const read = await withProviders("search", (report) => memory.recall("personal:U1", { actorId: "U1", report }));
+  const read = await withProviders("search", (report) => memory.recall(personalScope("U1"), { actorId: "U1", report }));
   const written = await writeFacts(
     memory,
-    "personal:U1",
+    personalScope("U1"),
     ["fact"],
     { actorId: "U1", context: "conversation" },
     { mode: "explicit" },
@@ -478,7 +492,7 @@ test("a failing built-in notebook write stays QM's own error, not a provider pro
   await assert.rejects(
     writeFacts(
       memory,
-      "personal:U1",
+      personalScope("U1"),
       ["fact"],
       { actorId: "U1", context: "conversation" },
       { mode: "explicit" },
@@ -497,7 +511,7 @@ test("ending a session never turns a good call into a failure", async (t) => {
       ...options,
     });
     const { outcomes, report } = sink();
-    const rows = await configured(mcp.url, {}).recall("personal:U1", { actorId: "U1", report });
+    const rows = await configured(mcp.url, {}).recall(personalScope("U1"), { actorId: "U1", report });
     assert.match(recallText(rows), /remembered/);
     assert.deepEqual(external(outcomes), [{ outcome: "ok", code: undefined }]);
     assert.equal(
@@ -532,7 +546,7 @@ test("a notebook failure in another scope still fails a search that a strict pro
   const { outcomes, report } = sink();
   await assert.rejects(
     withProviders("search", (r) =>
-      searchNotebooks(memory, ["personal:U1", "org:acme"], "deploys", 20, undefined, {
+      searchNotebooks(memory, [personalScope("U1"), "org:acme"], "deploys", 20, undefined, {
         actorId: "U1",
         report: (outcome) => {
           report(outcome);
@@ -543,7 +557,7 @@ test("a notebook failure in another scope still fails a search that a strict pro
   );
   assert.deepEqual(outcomes.map(({ provider, scope, outcome }) => [provider, scope, outcome]).sort(), [
     ["default", "org:acme", "failed"],
-    ["default", "personal:U1", "ok"],
-    ["knowledge", "personal:U1", "denied"],
+    ["default", personalScope("U1"), "ok"],
+    ["knowledge", personalScope("U1"), "denied"],
   ]);
 });

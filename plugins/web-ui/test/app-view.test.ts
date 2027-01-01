@@ -3,21 +3,24 @@ import test from "node:test";
 import {
   appAfterRestore,
   appActionView,
-  appArchiveUndoAvailable,
   appCanManage,
   appContextScope,
   appInScope,
   appListAfterRestoreRefresh,
-  appListRefreshCanRedraw,
   appLatestAt,
   appSlug,
   appTab,
   appTabEmptyMessage,
   appTitle,
   filterApps,
-  friendlyPrincipal,
   type AppView,
 } from "../src/app-view.ts";
+import { friendlyPrincipal } from "../src/scope-labels.ts";
+
+const BLAIR = {
+  user: "blair@example.com",
+  personalScope: "personal:blair@example.com",
+};
 
 function publishedApp(patch: Partial<AppView>): AppView {
   return {
@@ -41,6 +44,7 @@ test("app labels prefer friendly metadata and retain durable fallbacks", () => {
   assert.equal(appSlug(publishedApp({ name: undefined, id: "stable-id" })), "stable-id");
   assert.equal(friendlyPrincipal("blair.reeves@example.com"), "Blair Reeves");
   assert.equal(friendlyPrincipal("oidc:5f2a:NzkzOTE"), "Unknown person");
+  assert.equal(friendlyPrincipal("9a4cc3d9-d316-43c8-a524-0282ec0aff08"), "Unknown person");
 });
 
 test("app context prefers its creation scope and filtering accepts either creation or ownership", () => {
@@ -52,18 +56,11 @@ test("app context prefers its creation scope and filtering accepts either creati
   assert.equal(appContextScope(publishedApp({ createdInScope: undefined, ownerScopeId: "org:acme" })), "org:acme");
 });
 
-test("archive Undo remains available when the post-mutation list refresh is stale or missing", () => {
-  const archivedToast = publishedApp({ status: "archived" });
-  assert.equal(appArchiveUndoAvailable(archivedToast), true);
-  assert.equal(appArchiveUndoAvailable(publishedApp({ status: "running" })), false);
-});
-
 test("a restored notification cannot inherit Undo from a stale archived list row", () => {
   const staleArchivedRow = publishedApp({ status: "archived" });
   const restoredToast = appAfterRestore(staleArchivedRow);
-  assert.equal(appArchiveUndoAvailable(restoredToast), false);
   assert.equal(restoredToast.status, "running");
-  assert.equal(appTab(restoredToast, "blair@example.com"), "yours");
+  assert.equal(appTab(restoredToast, BLAIR), "yours");
 });
 
 test("restore ignores a stale archived row when refresh failed", () => {
@@ -74,7 +71,7 @@ test("restore ignores a stale archived row when refresh failed", () => {
   });
   const restored = appAfterRestore(requested, undefined, undefined);
   assert.equal(restored.status, "running");
-  assert.equal(appTab(restored, "blair@example.com"), "shared");
+  assert.equal(appTab(restored, BLAIR), "shared");
 });
 
 test("a superseded restore refresh cannot overwrite a newer authoritative row", () => {
@@ -102,22 +99,22 @@ test("an actual restore refresh failure inserts the optimistic running row", () 
 });
 
 test("tabs separate manageable, shared, and archived apps", () => {
-  assert.equal(appTab(publishedApp({ permission: "write" }), "blair@example.com"), "yours");
+  assert.equal(appTab(publishedApp({ permission: "write" }), BLAIR), "yours");
   assert.equal(
     appTab(
       publishedApp({ permission: "write", createdBy: "casey@example.com", ownerScopeId: "personal:casey@example.com" }),
-      "blair@example.com",
+      BLAIR,
     ),
     "shared",
   );
   assert.equal(
     appTab(
       publishedApp({ permission: "write", createdBy: "blair@example.com", ownerScopeId: "personal:casey@example.com" }),
-      "blair@example.com",
+      BLAIR,
     ),
     "shared",
   );
-  assert.equal(appTab(publishedApp({ permission: "read", status: "archived" }), "blair@example.com"), "archived");
+  assert.equal(appTab(publishedApp({ permission: "read", status: "archived" }), BLAIR), "archived");
 });
 
 test("the empty Yours message stays tab-local when a manageable transfer is Shared", () => {
@@ -126,7 +123,7 @@ test("the empty Yours message stays tab-local when a manageable transfer is Shar
     createdBy: "blair@example.com",
     permission: "write",
   });
-  assert.equal(appTab(transferred, "blair@example.com"), "shared");
+  assert.equal(appTab(transferred, BLAIR), "shared");
   assert.equal(appTabEmptyMessage("yours"), "No apps of your own yet.");
 });
 
@@ -135,18 +132,6 @@ test("management actions fail closed when permission is missing or unknown", () 
   assert.equal(appCanManage(publishedApp({ permission: "read" })), false);
   assert.equal(appCanManage(publishedApp({ permission: undefined })), false);
   assert.equal(appCanManage({ ...publishedApp({}), permission: "admin" as "write" }), false);
-});
-
-test("a restored app returns to its live ownership tab", () => {
-  const restoredPersonal = publishedApp({ status: "running" });
-  const restoredShared = publishedApp({
-    status: "running",
-    ownerScopeId: "personal:casey@example.com",
-    createdBy: "casey@example.com",
-    permission: "write",
-  });
-  assert.equal(appTab(restoredPersonal, "blair@example.com"), "yours");
-  assert.equal(appTab(restoredShared, "blair@example.com"), "shared");
 });
 
 test("last deployed uses the applied version instead of a pending version", () => {
@@ -204,14 +189,12 @@ test("list filtering composes tab, context, search, and newest-first sorting", (
       tab: "yours",
       scope: "channel:eng",
       query: "report",
-      viewer: "blair@example.com",
+      viewer: BLAIR,
     }).map((d) => d.id),
     ["new", "created-in-eng", "old"],
   );
   assert.deepEqual(
-    filterApps(publishedApps, { tab: "shared", scope: null, query: "beta", viewer: "blair@example.com" }).map(
-      (d) => d.id,
-    ),
+    filterApps(publishedApps, { tab: "shared", scope: null, query: "beta", viewer: BLAIR }).map((d) => d.id),
     ["shared"],
   );
 });
@@ -221,7 +204,7 @@ test("sorting supports newest, name, and status without changing the filtered se
     publishedApp({ id: "z", displayName: "Zulu", status: "stopped", versions: [{ version: 1, createdAt: 300 }] }),
     publishedApp({ id: "a", displayName: "Alpha", status: "running", versions: [{ version: 1, createdAt: 200 }] }),
   ];
-  const options = { tab: "yours" as const, scope: null, query: "", viewer: "blair@example.com" };
+  const options = { tab: "yours" as const, scope: null, query: "", viewer: BLAIR };
   assert.deepEqual(
     filterApps(publishedApps, { ...options, sort: "newest" }).map((d) => d.id),
     ["z", "a"],
@@ -236,37 +219,23 @@ test("sorting supports newest, name, and status without changing the filtered se
   );
 });
 
-test("delayed app actions re-check the active detail on resolve and reject", async () => {
-  for (const action of ["edit", "archive", "restore"]) {
-    for (const outcome of ["resolve", "reject"] as const) {
-      let activeId = "A";
-      let finish!: () => void;
-      const pending = new Promise<void>((resolve, reject) => {
-        finish = outcome === "resolve" ? resolve : () => reject(new Error(`${action} failed`));
-      });
-      const settled = pending.then(
-        () => appActionView("A", "apps", activeId),
-        () => appActionView("A", "apps", activeId),
-      );
-      activeId = "B";
-      finish();
-      assert.equal(await settled, "other", `${action} ${outcome} must preserve detail B`);
-    }
-  }
+test("pinned apps sort first, in pin order, ahead of any other sort", () => {
+  const publishedApps = [
+    publishedApp({ id: "new", displayName: "Newest", versions: [{ version: 1, createdAt: 300 }] }),
+    publishedApp({ id: "mid", displayName: "Middle", versions: [{ version: 1, createdAt: 200 }] }),
+    publishedApp({ id: "old", displayName: "Oldest", versions: [{ version: 1, createdAt: 100 }] }),
+  ];
+  const options = { tab: "yours" as const, scope: null, query: "", viewer: BLAIR, pinned: ["old", "mid", "gone"] };
+  assert.deepEqual(
+    filterApps(publishedApps, { ...options, sort: "newest" }).map((d) => d.id),
+    ["old", "mid", "new"],
+  );
+  assert.deepEqual(
+    filterApps(publishedApps, { ...options, query: "e", pinned: ["mid"] }).map((d) => d.id),
+    ["mid", "new", "old"],
+  );
 });
 
-test("list refresh completion leaves a pending detail's loading state untouched", async () => {
-  const state: { activeId?: string; detailLoading: boolean } = { detailLoading: false };
-  let finish!: () => void;
-  const refresh = new Promise<void>((resolve) => {
-    finish = resolve;
-  });
-  const completion = refresh.then(() => {
-    if (appListRefreshCanRedraw(state.activeId)) state.detailLoading = false;
-  });
-  state.activeId = "A";
-  state.detailLoading = true;
-  finish();
-  await completion;
-  assert.equal(state.detailLoading, true);
+test("an app action that finishes after the user opened another detail leaves that detail alone", () => {
+  assert.equal(appActionView("A", "apps", "B"), "other");
 });

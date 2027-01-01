@@ -1,37 +1,59 @@
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import type { CronFireLogEntry } from "../../triggers/types.ts";
+import type { Cron, CronFireLogEntry, CronSchedule } from "../../triggers/types.ts";
+import { submissionHead, WATCH_KEY_MAX_LENGTH } from "../../cron/watch.ts";
+import { effectiveFire, isPullKey, WATCH_ID_LENGTH } from "../../auto-pilot/pull-watch.ts";
+import { intervalEnd } from "../../cron/schedule.ts";
+import { formatCronRuntime } from "../../cron/runtime.ts";
 import { CRON_FIRE_NOTE_MAX_CHARS } from "../../api/control-service.ts";
 import { utcMinute } from "../../util/time.ts";
 import { text, type ToolKit } from "./kit.ts";
 import { listOrder, pageOf, previewText, previewTrims } from "./listing.ts";
 
-function fmtCronSchedule(c: {
-  schedule: { cron?: string; timezone?: string; everyMs?: number; firstFireAt?: number };
-}): string {
+function fmtCronSchedule(c: { schedule: CronSchedule }): string {
   const s = c.schedule;
   if (s.cron) return `${s.cron}${s.timezone ? ` (${s.timezone})` : ""}`;
-  if (s.everyMs != null) return `every ${Math.max(1, Math.round(s.everyMs / 60_000))}m`;
+  if (s.everyMs != null) return `every ${Math.max(1, Math.round(s.everyMs / 60_000))}m${intervalEnd(s)}`;
   if (s.firstFireAt != null) return `once at ${new Date(s.firstFireAt).toISOString()}`;
   return "no schedule";
 }
 
-interface CronLike {
+interface CronLike extends Pick<Cron, "watchKey" | "watchSubmitSha" | "watchedHeadSha" | "directMergeClaimed"> {
   runtime?: import("../agent.ts").RuntimeChoice | null;
   id: string;
   title?: string;
   enabled: boolean;
   archived?: boolean;
-  schedule: { cron?: string; timezone?: string; everyMs?: number; firstFireAt?: number };
+  schedule: CronSchedule;
   action?: string;
   message?: string;
   nextFireAt?: number;
+  deferUntil?: number;
   destination?: { type: string; target: string };
   lastFireNote?: { text: string; at: number; by?: string };
   script?: { command: string };
   botActor?: boolean;
   loopId?: string;
-  taskAuthor?: "automation";
+  sharedFrom?: string;
+  sharedBy?: string;
+  forkedAt?: number;
+  copies?: Array<{ id: string; owner: string; status: string }>;
+}
+
+function fmtSharing(c: CronLike): string {
+  let out = "";
+  if (c.sharedFrom)
+    out += c.forkedAt
+      ? `\n    shared copy of ${c.sharedFrom}${c.sharedBy ? ` (${c.sharedBy})` : ""}, since edited here: the original's edits no longer reach it`
+      : `\n    linked copy of ${c.sharedFrom}${c.sharedBy ? ` (${c.sharedBy})` : ""}: source edits update and pause it until edited here${c.enabled ? "" : "; paused until its owner turns it on"}`;
+  if (c.copies?.length) out += `\n    shared with: ${c.copies.map((k) => `${k.owner} (${k.status})`).join(", ")}`;
+  return out;
+}
+
+function fmtNote({ lastFireNote: n }: Pick<CronLike, "lastFireNote">): string {
+  return n && Number.isFinite(n.at)
+    ? `shift-change note (${utcMinute(n.at)}${n.by ? `, by ${n.by}` : ""}): ${n.text}`
+    : "";
 }
 
 function fmtCronLine(c: CronLike, preview = false): string {
@@ -42,23 +64,23 @@ function fmtCronLine(c: CronLike, preview = false): string {
   let state = " [paused]";
   if (c.archived) state = " [archived]";
   else if (c.enabled) state = "";
+  let limit = "read-only";
+  if (submissionHead(c)) limit = `submit only ${c.watchSubmitSha}`;
+  else if (c.directMergeClaimed) limit += `, direct merge already attempted for ${c.watchSubmitSha}`;
+  else if (c.watchKey && isPullKey(c.watchKey)) limit += `, head ${c.watchedHeadSha ?? "unverified"}`;
+  const watch = c.watchKey ? ` [watch ${c.watchKey}, ${limit}]` : "";
   const dest = c.destination ? ` → ${c.destination.type}:${c.destination.target}` : "";
-  const next = c.nextFireAt ? ` (next ${new Date(c.nextFireAt).toISOString()})` : "";
-  const note =
-    !preview && c.lastFireNote && Number.isFinite(c.lastFireNote.at)
-      ? `\n    shift-change note (${utcMinute(c.lastFireNote.at)}${c.lastFireNote.by ? `, by ${c.lastFireNote.by}` : ""}): ${c.lastFireNote.text}`
-      : "";
-  const runtime = c.runtime
-    ? `\n    runtime: ${c.runtime.modelId}${c.runtime.effortLevel ? ` (${c.runtime.effortLevel})` : ""}`
-    : "";
+  let fire = c.nextFireAt;
+  if (c.watchKey && isPullKey(c.watchKey)) fire = c.enabled && !c.archived ? effectiveFire(c) : undefined;
+  const next = fire ? ` (next ${new Date(fire).toISOString()})` : "";
+  const note = !preview && fmtNote(c) ? `\n    ${fmtNote(c)}` : "";
+  const runtime = c.runtime ? `\n    runtime: ${formatCronRuntime(c.runtime)}` : "";
   const script = c.script && !preview ? `\n    script: ${c.script.command}` : "";
-  let authority = "";
-  if (!preview && c.botActor)
-    authority = `\n    authority: none — bot work made or edited this ${c.loopId ? "loop" : "cron"}; its owner restores theirs only by recreating it`;
-  else if (!preview && c.taskAuthor === "automation")
-    authority =
-      "\n    authority: none — an automated turn wrote this task; its owner restores theirs by rewriting it on a turn they send";
-  return `${c.id}${c.title ? ` "${c.title}"` : ""} — ${fmtCronSchedule(c)}${dest}${state}${next}${what ? `\n    ${what}` : ""}${runtime}${script}${authority}${note}`;
+  const authority =
+    !preview && c.botActor
+      ? `\n    bot-made: bot work made or edited this ${c.loopId ? "loop" : "cron"}, so it carries no person's authority; its owner can recreate it to run it as themselves`
+      : "";
+  return `${c.id}${c.title ? ` "${c.title}"` : ""} — ${fmtCronSchedule(c)}${dest}${state}${watch}${next}${what ? `\n    ${what}` : ""}${runtime}${script}${authority}${preview ? "" : fmtSharing(c)}${note}`;
 }
 
 function fmtCronCreated(r: {
@@ -86,6 +108,7 @@ function fmtCronRunLine(entry: CronFireLogEntry): string {
     `status=${entry.status ?? "unknown"}`,
     lifecycle,
     `fireKey=${entry.fireKey}`,
+    entry.sessionId ? `session=${entry.sessionId}` : null,
     entry.note ? `note=${entry.note}` : null,
     entry.reply ? `reply=${entry.reply}` : null,
   ].filter((bit): bit is string => bit !== null);
@@ -93,15 +116,15 @@ function fmtCronRunLine(entry: CronFireLogEntry): string {
 }
 
 export function cronTools(kit: ToolKit) {
-  const { ref, recordCall, recordResult, unavailable, isUnavailable } = kit;
+  const { ref, recordCall, recordResult, unavailable, isUnavailable, settled } = kit;
   const cron = defineTool({
     name: "cron",
     label: "cron",
     description:
-      "Schedule future or recurring work and manage it. Confirm the timing with the user before creating. One job = one cron: list first and patch an existing one rather than creating a second.\n" +
+      "Schedule future or recurring work and manage it. Confirm the timing with the user before creating. One job = one cron: use watchKey for a bounded watch; otherwise list first and patch an existing job.\n" +
       'create: always set `title`, a distinctive 2-5 word label for what the cron is FOR (e.g. "Gmail unread digest"), never the command or a generic word. ' +
       "Give either `task` (a prompt re-evaluated at each fire) or `text` (exact words to relay). " +
-      "When a task runs a script, first run that exact command once end to end, including what it posts or writes, without marking the work done by other means, so the first fire is not its first real run. " +
+      "When a cron posts something the user reads for its content, like a digest or report, show them a sample right after creating it (a test run, or a preview of what a fire would post, with anything consequential stubbed) so they approve the format before the first real fire; watches, reminders and follow-ups need no demo. When a task runs a script, first run that exact command once end to end without marking its work done by other means. " +
       "`script` hands a task cron's routine work to a command run first at each fire, leaving the agent turn for judgment: exit 0 means it handled the fire and no agent turn runs; exit 1 wakes the agent with its output. " +
       "Setting a script runs it once for real right away, and it is refused unless that run exits 0 or 1. " +
       "Neither `script` nor `task` may run code from a sandbox disk (no `python3 /home/…/x.py`, no `cd ~/workspace/…`): sandboxes get recreated and are per-conversation. " +
@@ -112,8 +135,8 @@ export function cronTools(kit: ToolKit) {
       "DELIVERY: by default a cron posts back to this conversation; keep that for watches and follow-ups on work started here, and don't pick a DM just because this is one. " +
       'Otherwise set `recipient` (teammate → DM), `channel`, `participants` (member ids → an existing group DM; reach it once first), or `destinationKey` (from the "Where scheduled tasks post" menu); ' +
       'scope="personal" runs it at the asker\'s own scope and DMs them. Never put the destination inside `task`. retarget changes the destinationKey.\n' +
-      "AUTHORITY: a fire runs as its owner with the owner's own standing — the same credentials, connections and (for org admins) admin reads the owner's typed turn would have, but no admin changes; private-content admin reads still need the cron to live in the owner's DM or an Open conversation. Before a cron that will read admin data posts anywhere but its owner's DM, tell the owner who will see that output and act only on their explicit yes. Whoever rewrites a shared cron's task becomes its owner. A task a fire, other automated turn or bot work wrote runs without that authority; get says how its owner restores it.\n" +
-      "ACCESS: a cron belongs to its creator and runs as them; everyone here can see it, only the owner can change it unless shared with permission=write; deleted at its next fire if the owner has left its private channel or group.\n" +
+      "AUTHORITY: a fire runs as its owner with the owner's own standing — the same credentials, connections and (for org admins) admin authority the owner has; private-content admin reads still need the cron to live in the owner's DM or an Open conversation. Before a cron that will read admin data posts anywhere but its owner's DM, tell the owner who will see that output and act only on their explicit yes. Rewriting a shared task makes you the owner. Only owners can change scripts. A cron bot work made or edited carries no person's authority.\n" +
+      "ACCESS: a cron belongs to its creator (or active persona) and runs as its owner; everyone here can see it, only the owner, a persona write/owner holder, or a write grantee can rewrite it; org admins can manage schedules; deleted at its next fire if the owner has left its private channel or group.\n" +
       'list: 25 per page. get: one in full. runs: the fire log (a fire shows as "running" from the moment it starts). ' +
       "patch: edit in place; it keeps its destination (after →), so retarget it or create one to post here instead. `task` is the standing instructions; durable run-state goes in this conversation's Files with the file ID left in the note (recurring non-loop crons only), never only in `task` or on sandbox disk; small progress state can live in the note itself. " +
       "delete: remove for good. run: fire once now (refused while a fire is running). disable: pause.\n" +
@@ -132,6 +155,28 @@ export function cronTools(kit: ToolKit) {
         Type.Literal("note"),
       ]),
       id: Type.Optional(Type.String({ description: "The cron id (all actions except create/list)." })),
+      distinctFromWatchIds: Type.Optional(
+        Type.Array(Type.String({ minLength: WATCH_ID_LENGTH, maxLength: WATCH_ID_LENGTH, pattern: "^[0-9a-f]+$" }), {
+          minItems: 1,
+          uniqueItems: true,
+          description:
+            "Create retry only: exact pending watch IDs returned for unrelated work. Never for another check of those PRs.",
+        }),
+      ),
+      watchSubmitSha: Type.Optional(
+        Type.String({
+          description:
+            "create with watchKey: immutable full reviewed head for authorized PR submission only. Omit for PR-only or draft work.",
+        }),
+      ),
+      watchKey: Type.Optional(
+        Type.String({
+          minLength: 1,
+          maxLength: WATCH_KEY_MAX_LENGTH,
+          description:
+            "create: stable printable ASCII key without spaces for one bounded task requiring a final report. Silence on the last check sends a missing-result notice. Reuses the original watch unchanged; check returned task and schedule. No scripts.",
+        }),
+      ),
       title: Type.Optional(
         Type.String({
           description: 'create/patch: distinctive 2-5 word label for what it is FOR, e.g. "Gmail unread digest".',
@@ -149,9 +194,15 @@ export function cronTools(kit: ToolKit) {
                 description: "Interval in ms for sub-day polling; >= 24h rejected.",
               }),
             ),
+            until: Type.Optional(
+              Type.Integer({
+                description:
+                  "With watchKey and everyMs only: last allowed scheduled slot (inclusive epoch ms). Late delivery is possible.",
+              }),
+            ),
             firstFireAt: Type.Optional(Type.Integer({ description: "Epoch ms for a one-shot; past times rejected." })),
           },
-          { description: "create/patch: {cron,timezone} | {everyMs} | {firstFireAt}." },
+          { description: "create/patch: {cron,timezone} | {everyMs,until?} | {firstFireAt}." },
         ),
       ),
       task: Type.Optional(
@@ -218,6 +269,12 @@ export function cronTools(kit: ToolKit) {
           { description: "create/patch: the task cron's script (patch replaces; null removes)." },
         ),
       ),
+      persona: Type.Optional(
+        Type.Union([Type.Null(), Type.String()], {
+          description:
+            "create: persona (name, id or persona:<id>) owning the cron; defaults to the chat's active persona in a DM when you hold write/owner on it (pass null to keep your personal scope).",
+        }),
+      ),
       enabled: Type.Optional(Type.Boolean({ description: "patch: false pauses, true resumes." })),
       archived: Type.Optional(Type.Boolean({ description: "patch: true archives the cron." })),
       limit: Type.Optional(
@@ -232,14 +289,15 @@ export function cronTools(kit: ToolKit) {
       const tc = ref.current;
       if (!tc) return text("[error] no active tool context");
       await recordCall(callId, { tool: "cron", action: params.action, ...(params.id ? { id: params.id } : {}) });
-      const needId = (): string | null => (typeof params.id === "string" && params.id ? params.id : null);
-      const missingId = () =>
-        recordResult(
+      const id = params.id ?? "";
+      if (!id && params.action !== "create" && params.action !== "list")
+        return recordResult(
           callId,
           { tool: "cron", error: "id required" },
           text(`[error] cron ${params.action} requires \`id\`.`),
           true,
         );
+      const { action: _action, id: _id, limit: _limit, offset: _offset, note: _note, task, ...fields } = params;
       switch (params.action) {
         case "create": {
           if (!params.schedule)
@@ -249,7 +307,7 @@ export function cronTools(kit: ToolKit) {
               text("[error] cron create requires `schedule` ({cron,timezone} | {everyMs} | {firstFireAt})."),
               true,
             );
-          if (params.task === undefined && params.text === undefined) {
+          if (task === undefined && params.text === undefined) {
             return recordResult(
               callId,
               { tool: "cron", error: "task or text required" },
@@ -258,19 +316,10 @@ export function cronTools(kit: ToolKit) {
             );
           }
           const r = await tc.cronCreate({
+            ...fields,
             schedule: params.schedule,
-            ...(params.runtime !== undefined ? { runtime: params.runtime } : {}),
-            ...(params.title !== undefined ? { title: params.title } : {}),
-            ...(params.task !== undefined ? { action: params.task } : {}),
-            ...(params.text !== undefined ? { text: params.text } : {}),
-            ...(params.recipient !== undefined ? { recipient: params.recipient } : {}),
-            ...(params.channel !== undefined ? { channel: params.channel } : {}),
-            ...(params.scope !== undefined ? { scope: params.scope } : {}),
-            ...(Array.isArray(params.participants) ? { participants: params.participants } : {}),
-            ...(params.destinationKey !== undefined ? { destinationKey: params.destinationKey } : {}),
-            ...(params.unfurlLinks !== undefined ? { unfurlLinks: params.unfurlLinks } : {}),
-            ...(params.session !== undefined ? { session: params.session } : {}),
-            ...(params.script ? { script: params.script } : {}),
+            action: task,
+            script: params.script ?? undefined,
           });
           if (isUnavailable(r)) return unavailable(callId, "cron");
           if (!r.ok) {
@@ -284,12 +333,14 @@ export function cronTools(kit: ToolKit) {
             {
               tool: "cron",
               id: r.cron.id,
-              created: true,
+              ...(params.watchKey === undefined ? { created: true } : {}),
               ...(r.recipient ? { recipient: r.recipient } : {}),
               ...(r.channel ? { channel: r.channel } : {}),
               ...(r.group ? { group: r.group } : {}),
             },
-            text(fmtCronCreated(r)),
+            text(
+              params.watchKey === undefined ? fmtCronCreated(r) : `Watch (created or reused) ${fmtCronLine(r.cron)}`,
+            ),
           );
         }
         case "list": {
@@ -323,92 +374,68 @@ export function cronTools(kit: ToolKit) {
             r.visible.length ? { provenance: "external", source: "shared crons" } : undefined,
           );
         }
-        case "get": {
-          const id = needId();
-          if (!id) return missingId();
-          const r = await tc.cronGet(id);
-          if (isUnavailable(r)) return unavailable(callId, "cron");
-          if (!r.ok) return recordResult(callId, { tool: "cron", error: r.code }, text(`[error] ${r.message}`), true);
-          return recordResult(callId, { tool: "cron", id }, text(fmtCronLine(r.cron)), false, undefined, false, {
-            provenance: "external",
-            source: "shared crons",
+        case "get":
+          return settled(callId, "cron", await tc.cronGet(id), (r) => {
+            let origin = "";
+            if (r.cron.watchKey && isPullKey(r.cron.watchKey))
+              origin = r.watchHere ? "[same requester, scope and session] " : "[different watch origin] ";
+            return recordResult(
+              callId,
+              { tool: "cron", id },
+              text(origin + fmtCronLine(r.cron)),
+              false,
+              undefined,
+              false,
+              {
+                provenance: "external",
+                source: "shared crons",
+              },
+            );
           });
-        }
-        case "runs": {
-          const id = needId();
-          if (!id) return missingId();
-          const r = await tc.cronRuns(id, params.limit !== undefined ? { limit: params.limit } : undefined);
-          if (isUnavailable(r)) return unavailable(callId, "cron");
-          if (!r.ok) return recordResult(callId, { tool: "cron", error: r.code }, text(`[error] ${r.message}`), true);
-          const lines = r.runs.map(fmtCronRunLine);
-          const suffix =
-            r.runs.length === r.total
-              ? ""
-              : `\n(showing the latest ${r.runs.length} of ${r.total}; pass a larger limit for more)`;
-          const noteLine =
-            r.cron.lastFireNote && Number.isFinite(r.cron.lastFireNote.at)
-              ? `\n(shift-change note (${utcMinute(r.cron.lastFireNote.at)}${r.cron.lastFireNote.by ? `, by ${r.cron.lastFireNote.by}` : ""}): ${r.cron.lastFireNote.text})`
-              : "";
-          return recordResult(
+        case "runs":
+          return settled(
             callId,
-            { tool: "cron", id, count: r.runs.length, total: r.total },
-            text(lines.length ? `${lines.join("\n")}${suffix}${noteLine}` : "(no recorded fires for this cron)"),
-            false,
-            undefined,
-            false,
-            { provenance: "external", source: "shared crons" },
+            "cron",
+            await tc.cronRuns(id, params.limit !== undefined ? { limit: params.limit } : undefined),
+            (r) => {
+              const lines = r.runs.map(fmtCronRunLine);
+              const suffix =
+                r.runs.length === r.total
+                  ? ""
+                  : `\n(showing the latest ${r.runs.length} of ${r.total}; pass a larger limit for more)`;
+              const noteLine = fmtNote(r.cron) ? `\n(${fmtNote(r.cron)})` : "";
+              return recordResult(
+                callId,
+                { tool: "cron", id, count: r.runs.length, total: r.total },
+                text(lines.length ? `${lines.join("\n")}${suffix}${noteLine}` : "(no recorded fires for this cron)"),
+                false,
+                undefined,
+                false,
+                { provenance: "external", source: "shared crons" },
+              );
+            },
           );
-        }
-        case "patch": {
-          const id = needId();
-          if (!id) return missingId();
-          const r = await tc.cronPatch(id, {
-            ...(params.runtime !== undefined ? { runtime: params.runtime } : {}),
-            ...(params.title !== undefined ? { title: params.title } : {}),
-            ...(params.task !== undefined ? { action: params.task } : {}),
-            ...(params.text !== undefined ? { text: params.text } : {}),
-            ...(params.schedule !== undefined ? { schedule: params.schedule } : {}),
-            ...(params.enabled !== undefined ? { enabled: params.enabled } : {}),
-            ...(params.archived !== undefined ? { archived: params.archived } : {}),
-            ...(params.unfurlLinks !== undefined ? { unfurlLinks: params.unfurlLinks } : {}),
-            ...(params.session !== undefined ? { session: params.session } : {}),
-            ...(params.script !== undefined ? { script: params.script } : {}),
-          });
-          if (isUnavailable(r)) return unavailable(callId, "cron");
-          if (!r.ok) return recordResult(callId, { tool: "cron", error: r.code }, text(`[error] ${r.message}`), true);
-          return recordResult(callId, { tool: "cron", id }, text(`Updated cron ${fmtCronLine(r.cron)}`));
-        }
-        case "delete": {
-          const id = needId();
-          if (!id) return missingId();
-          const r = await tc.cronDelete(id);
-          if (isUnavailable(r)) return unavailable(callId, "cron");
-          if (!r.ok) return recordResult(callId, { tool: "cron", error: r.code }, text(`[error] ${r.message}`), true);
-          return recordResult(callId, { tool: "cron", id, deleted: true }, text(`Deleted cron ${id}.`));
-        }
-        case "disable": {
-          const id = needId();
-          if (!id) return missingId();
-          const r = await tc.cronSetEnabled(id, false);
-          if (isUnavailable(r)) return unavailable(callId, "cron");
-          if (!r.ok) return recordResult(callId, { tool: "cron", error: r.code }, text(`[error] ${r.message}`), true);
-          return recordResult(callId, { tool: "cron", id, enabled: false }, text(`Paused cron ${id}.`));
-        }
-        case "run": {
-          const id = needId();
-          if (!id) return missingId();
-          const r = await tc.cronRun(id);
-          if (isUnavailable(r)) return unavailable(callId, "cron");
-          if (!r.ok) return recordResult(callId, { tool: "cron", error: r.code }, text(`[error] ${r.message}`), true);
-          return recordResult(
-            callId,
-            { tool: "cron", id, ran: true },
-            text(`Fired cron ${id} — the run is starting now and delivers on its own when it finishes.`),
+        case "patch":
+          return settled(callId, "cron", await tc.cronPatch(id, { ...fields, action: task }), (r) =>
+            recordResult(callId, { tool: "cron", id }, text(`Updated cron ${fmtCronLine(r.cron)}`)),
           );
-        }
+        case "delete":
+          return settled(callId, "cron", await tc.cronDelete(id), () =>
+            recordResult(callId, { tool: "cron", id, deleted: true }, text(`Deleted cron ${id}.`)),
+          );
+        case "disable":
+          return settled(callId, "cron", await tc.cronSetEnabled(id, false), () =>
+            recordResult(callId, { tool: "cron", id, enabled: false }, text(`Paused cron ${id}.`)),
+          );
+        case "run":
+          return settled(callId, "cron", await tc.cronRun(id), () =>
+            recordResult(
+              callId,
+              { tool: "cron", id, ran: true },
+              text(`Fired cron ${id} — the run is starting now and delivers on its own when it finishes.`),
+            ),
+          );
         case "note": {
-          const id = needId();
-          if (!id) return missingId();
           if (typeof params.note !== "string" || !params.note.trim()) {
             return recordResult(
               callId,
@@ -417,22 +444,19 @@ export function cronTools(kit: ToolKit) {
               true,
             );
           }
-          const r = await tc.cronNote(id, params.note);
-          if (isUnavailable(r)) return unavailable(callId, "cron");
-          if (!r.ok) return recordResult(callId, { tool: "cron", error: r.code }, text(`[error] ${r.message}`), true);
-          return recordResult(
-            callId,
-            { tool: "cron", id, noted: r.applied },
-            text(
-              r.applied
-                ? `Noted — the next fire of ${id} will see it.`
-                : `[not stored] a newer shift-change note for ${id} already exists — the next fire will see that one instead.`,
+          return settled(callId, "cron", await tc.cronNote(id, params.note), (r) =>
+            recordResult(
+              callId,
+              { tool: "cron", id, noted: r.applied },
+              text(
+                r.applied
+                  ? `Noted — the next fire of ${id} will see it.`
+                  : `[not stored] a newer shift-change note for ${id} already exists — the next fire will see that one instead.`,
+              ),
             ),
           );
         }
         case "retarget": {
-          const id = needId();
-          if (!id) return missingId();
           if (typeof params.destinationKey !== "string" || !params.destinationKey) {
             return recordResult(
               callId,
@@ -441,10 +465,9 @@ export function cronTools(kit: ToolKit) {
               true,
             );
           }
-          const r = await tc.cronRetarget(id, params.destinationKey);
-          if (isUnavailable(r)) return unavailable(callId, "cron");
-          if (!r.ok) return recordResult(callId, { tool: "cron", error: r.code }, text(`[error] ${r.message}`), true);
-          return recordResult(callId, { tool: "cron", id }, text(`Retargeted cron ${fmtCronLine(r.cron)}`));
+          return settled(callId, "cron", await tc.cronRetarget(id, params.destinationKey), (r) =>
+            recordResult(callId, { tool: "cron", id }, text(`Retargeted cron ${fmtCronLine(r.cron)}`)),
+          );
         }
       }
     },

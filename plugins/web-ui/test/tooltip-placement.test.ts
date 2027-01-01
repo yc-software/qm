@@ -77,15 +77,22 @@ test("updating text preserves the active target and empty text clears it", () =>
   assert.equal(pane.hasAttribute("data-qm-tooltip-anchor"), false);
 });
 
-test("focus shows and blur or click removes the tooltip and anchor", () => {
+test("keyboard focus shows and blur or click removes the tooltip and anchor", () => {
   attachTooltip(pane, "Keyboard label");
   for (const event of ["blur", "click"]) {
-    pane.dispatchEvent(new dom.window.Event("focus"));
+    pane.focus();
     assert.equal(pane.hasAttribute("data-qm-tooltip-anchor"), true);
     pane.dispatchEvent(new dom.window.Event(event));
     assert.equal(pane.hasAttribute("data-qm-tooltip-anchor"), false);
     assert.equal(document.querySelector(".qm-tooltip")!.classList.contains("visible"), false);
+    pane.blur();
   }
+});
+
+test("focus that is not keyboard-visible shows no tooltip", () => {
+  attachTooltip(pane, "Keyboard label");
+  pane.dispatchEvent(new dom.window.Event("focus"));
+  assert.equal(pane.hasAttribute("data-qm-tooltip-anchor"), false);
 });
 
 test("hoverless devices do not create a visible tooltip or anchor", () => {

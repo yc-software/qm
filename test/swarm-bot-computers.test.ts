@@ -21,7 +21,7 @@ import { createProcessReaper } from "../src/processes/process-reaper.ts";
 import { createPostgresLeaderLease } from "../src/persistence/leader-lease.ts";
 import { createMonitorStore, type MonitorStore } from "../src/monitors/monitor-store.ts";
 import { createMonitorPoller } from "../src/monitors/monitor-poller.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createSwarmService, type SwarmCaller } from "../src/swarms/swarm-service.ts";
 import { claimBarredBotJobs } from "../src/processes/job-computers.ts";
@@ -99,7 +99,7 @@ async function drive(
     async runTurn(turn) {
       const tools = createAgentTools(
         { current: turn.tools, scopeLabel: turn.scopeLabel, emit: turn.emit, pendingApprovals: [] },
-        { sandboxResources: true, sessionTools: false },
+        { sessionTools: false },
       );
       const call: Call = (name, params) =>
         (tools.find((entry) => entry.name === name) as unknown as Tool)
@@ -179,7 +179,8 @@ async function channelTurn(f: Fixture, actor: Principal, botActor: boolean): Pro
         runAttempt: run.attempts,
         runLeaseToken: run.leaseToken!,
         threadRef: f.root.threadRef,
-        liveActor: true,
+        internalAudience: true,
+        personAuthority: true,
         exp: Date.now() + 60_000,
         ...(botActor ? { botActor: true } : {}),
       },
@@ -313,6 +314,42 @@ test("outside a swarm, a Slack bot's turn can use a computer it made only until 
   assert.notEqual((await f.records.get(bots.id))!.state, "retired");
 });
 
+test("a first command with no default creates one on any turn that is not bot work, whatever its origin, and never on bot work", async () => {
+  const f = await channelSwarm();
+  if (f.caller.kind !== "agent") throw new Error("wrong caller");
+  await f.runs.complete(f.caller.claims.runId!, f.caller.claims.runLeaseToken!, { status: "ok", reply: "idle" });
+  const ran = recordRuns(f);
+  const origins: OrchestratorInput["origin"][] = [
+    { kind: "human", messageTs: "1700000000.000100" },
+    { kind: "ambient" },
+    { kind: "automation", fire: true },
+    { kind: "direct" },
+  ];
+  for (const origin of origins)
+    for (const bot of [false, true]) {
+      await f.sandboxes.setDefault(alice.id, f.root.scopeId, null);
+      const actor = bot ? releaseBot : alice;
+      const { run } = await f.runs.enqueue({
+        sessionId: f.root.threadRef,
+        request: { ...channelRequest(f, actor, bot), origin },
+        maxAttempts: 1,
+      });
+      const { out } = await drive(f, run, async (call) => ({
+        out: await call("execute", { command: "ls", purpose: "Listing" }),
+      }));
+      await f.runs.complete(run.id, (await f.runs.get(run.id))!.leaseToken!, { status: "ok", reply: "done" });
+      const created = await f.sandboxes.resolve(f.root.scopeId);
+      if (bot) {
+        assert.equal(created, null, `${origin.kind} bot work`);
+        assert.match(String(out), /no default sandbox/);
+        continue;
+      }
+      assert.ok(created, `${origin.kind}: ${String(out)}`);
+      assert.equal(created.createdBy, alice.id);
+      assert.equal(ran.at(-1)?.on, created.backingScopeId);
+    }
+});
+
 test("outside a swarm, a Slack bot's background job on its own computer is stopped once a person's turn uses that computer, and the person's job there keeps running", async () => {
   const computers = jobComputers();
   const f = await channelSwarm(computers.backend);
@@ -420,6 +457,34 @@ test("a Slack bot that started a swarm cannot list or use its computers once a p
   assertKeptOut(observed);
   await swept;
   assert.deepEqual(stopped, [[worker.sandboxId, botRun.id]]);
+});
+
+test("the process reaper reads a tenant's bot job computers and swarms once per sweep, however many jobs run on them", async (t) => {
+  const f = await botSwarm();
+  const swarm = (await f.store.get(f.root.id))!;
+  const processes = createPostgresProcessRegistry(f.url);
+  const botRun = (await f.runs.list()).find((run) => run.sessionId === f.root.threadRef && run.request.botActor)!;
+  const computers = [swarm.board!.sandboxId, ...swarm.members.flatMap((member) => member.sandboxId ?? [])];
+  for (const [i, sandboxId] of [...computers, ...computers].entries())
+    await processes.register({
+      processId: `job-${f.root.id}-${i}`,
+      scopeId: f.root.scopeId,
+      sandboxId,
+      kind: "background",
+      command: "npm run build",
+      purpose: "the build",
+      ttlMs: 600_000,
+      runId: botRun.id,
+    });
+  const reads = [t.mock.method(f.sandboxes, "get"), t.mock.method(f.store, "get")];
+  assert.deepEqual(await claimBarredBotJobs({ processes, resources: f.sandboxes, swarms: f.service }), []);
+  assert.deepEqual(
+    reads.map((read) => read.mock.callCount()),
+    [0, 0],
+  );
+  await f.records.delete(computers[0]!);
+  const owed = await claimBarredBotJobs({ processes, resources: f.sandboxes, swarms: f.service });
+  assert.deepEqual(owed.map((row) => row.id).sort(), [0, computers.length].map((i) => `job-${f.root.id}-${i}`).sort());
 });
 
 function assertKeptIn(observed: Record<string, unknown>, bot = true): void {
@@ -679,7 +744,7 @@ function jobPoller(f: Fixture, processes: ProcessRegistry, monitors: MonitorStor
     monitors,
     processes,
     sandbox: f.sandbox,
-    deliveries: createDeliveryStore(),
+    deliveries: createMemoryDeliveryStore(),
     idempotency: createIdempotencyStore(testMap()),
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     sandboxResources: f.sandboxes,

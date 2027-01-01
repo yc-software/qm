@@ -22,20 +22,22 @@ import {
 } from "../sessions/items.ts";
 import { deliveryNote } from "../core/attachments.ts";
 import { goalCancelledNote } from "./goal.ts";
-import { messageRevision, renderMessageRevision } from "../slack/message-revisions.ts";
-import { contextSummaryHeader, INTERRUPTED_TOOL_RESULT, unrecordedToolResult } from "./context-compaction.ts";
+import { messageRevision, renderMessageRevision } from "../sessions/message-revisions.ts";
+import {
+  contextSummaryHeader,
+  INTERRUPTED_TOOL_RESULT,
+  stoppedToolResult,
+  unrecordedToolResult,
+} from "./context-compaction.ts";
 import { contextSummary } from "../sessions/session-store.ts";
-import { isoFromTs, messageTag } from "../util/message-tag.ts";
+import { isoFromTs, messageTag, speakerAttrs } from "../util/message-tag.ts";
+import { flatText } from "../util/text.ts";
 import { isObj } from "../util/objects.ts";
 import { DEFAULT_CRON_TIMEZONE } from "../cron/schedule.ts";
 import { zeroUsage } from "../model/model-runtime.ts";
 
 function turnStoppedNote(reason: string): string {
   return `[system] Turn stopped ${reason}.`;
-}
-
-function stoppedToolResult(reason: string): string {
-  return `[system] Turn stopped ${reason} while this call was running; its outcome wasn't recorded. Check what happened before retrying.`;
 }
 
 function cutOffByStop(result: Item | undefined): boolean {
@@ -61,8 +63,6 @@ function stoppedToolCalls(
   return { reasons, folded };
 }
 
-export { INTERRUPTED_TOOL_RESULT };
-
 export interface SeededMessage {
   role: "user" | "assistant";
   text: string;
@@ -74,6 +74,7 @@ export interface OverheardEntryPayload {
   ts: string;
   changeTime?: string;
   name?: string;
+  speakerId?: string;
   text: string;
   files?: string[];
   mentions?: Record<string, string>;
@@ -127,6 +128,7 @@ export function selectOverheardToImport(
       ...(m.role === "user" ? {} : { sourceRole: m.role === "self" ? ("agent" as const) : ("bot" as const) }),
       ts: m.ts,
       ...(m.name ? { name: m.name } : {}),
+      ...(m.speakerId ? { speakerId: m.speakerId } : {}),
       text,
       ...(m.files?.length ? { files: m.files } : {}),
       ...(m.mentions && Object.keys(m.mentions).length ? { mentions: m.mentions } : {}),
@@ -156,12 +158,13 @@ export function dayMarkerPrefix(previous: Item | undefined, e: Item): string {
 
 export function renderOverheard(p: OverheardEntryPayload): string {
   const body = p.text || (p.files?.length ? "(shared file)" : "");
+  const from = p.sourceRole ?? "human";
   return messageTag(
     {
       overheard: true,
-      from: p.sourceRole ?? "human",
+      from,
       ...(p.ts ? { id: p.ts, sentAt: isoFromTs(p.ts) } : {}),
-      ...(p.name?.trim() ? { author: p.name.trim() } : {}),
+      ...speakerAttrs(p.name, from),
       ...(p.mentions && Object.keys(p.mentions).length ? { mentions: p.mentions } : {}),
     },
     body,
@@ -179,7 +182,10 @@ type ReplayUserMessage = Omit<UserMessage, "content"> & {
 };
 export type PiReplayMessage = ReplayUserMessage | AssistantMessage | ToolResultMessage;
 
-export type ReplayStep = Pick<AssistantMessage, "api" | "provider" | "model" | "stopReason"> & {
+export type ReplayStep = Pick<
+  AssistantMessage,
+  "api" | "provider" | "model" | "stopReason" | "providerThinkingLevel"
+> & {
   id: string;
   index?: number;
 };
@@ -193,6 +199,12 @@ export const AGENT_OPENED_TEXT = "[The agent opened this conversation.]";
 
 export const OMITTED_IMAGE_TEXT = "[image omitted from replay]";
 
+export const replayText = Symbol("replayText");
+
+export function toolReplayText(result: object): string | undefined {
+  return replayText in result && typeof result[replayText] === "string" ? result[replayText] : undefined;
+}
+
 export function userPromptText(payload: {
   text?: unknown;
   environment?: unknown;
@@ -203,10 +215,6 @@ export function userPromptText(payload: {
   return [payload.goalNote, payload.text, payload.environment]
     .filter((s): s is string => typeof s === "string" && !!s.trim())
     .join("\n\n");
-}
-
-function itemText(e: Item): string {
-  return (e.text ?? "").trim();
 }
 
 function itemStep(e: Item): ReplayStep | null {
@@ -250,7 +258,10 @@ function stepBlocks(e: Item, step: ReplayStep): Positioned[] {
       type: "toolCall",
       id: e.callId,
       name: e.tool ?? "tool",
-      arguments: argumentsJson === undefined ? recordedToolArguments(e) : recordedWireArguments(argumentsJson, e),
+      arguments:
+        argumentsJson === undefined
+          ? (recordedToolArguments(e) as ToolCall["arguments"])
+          : recordedWireArguments(argumentsJson, e),
       ...wire,
     };
     return [{ index: at, block }];
@@ -268,7 +279,7 @@ function recordedWireArguments(argumentsJson: string, call: Item): ToolCall["arg
     return JSON.parse(argumentsJson) as ToolCall["arguments"];
   } catch (e) {
     swallow(`replay: unparseable recorded arguments for ${String(call.tool)} call ${String(call.callId)}`, e);
-    return recordedToolArguments(call);
+    return recordedToolArguments(call) as ToolCall["arguments"];
   }
 }
 
@@ -320,6 +331,7 @@ function toolResultMessage(
     content: wire?.content ? resultContent(wire.content) : text(re.text ?? ""),
     isError: wire?.isError ?? re.isError === true,
     timestamp: re.createdAt,
+    ...(Array.isArray(re.body.guides) ? { details: { guides: re.body.guides } } : {}),
   };
 }
 
@@ -368,6 +380,7 @@ export function reconstructMessagesFromHistory(
           api: step.api,
           provider: step.provider,
           model: step.model,
+          ...(step.providerThinkingLevel ? { providerThinkingLevel: step.providerThinkingLevel } : {}),
           timestamp: e.createdAt,
           stopReason: step.stopReason,
           usage: zeroUsage(),
@@ -401,12 +414,12 @@ export function reconstructMessagesFromHistory(
           });
       }
     } else if (isAgentReply(e)) {
-      const t = itemText(e);
+      const t = (e.text ?? "").trim();
       const via = typeof e.body.via === "string" ? e.body.via : undefined;
       if (t && via) raw.push(userMsg(messageTag({ from: "agent", via }, t), e.createdAt));
       else if (t) raw.push(legacyAssistant([{ type: "text", text: t }], e.createdAt));
     } else if (e.kind === "AgentMessage" && e.variant === "files_delivered") {
-      const t = itemText(e);
+      const t = (e.text ?? "").trim();
       if (t) raw.push(userMsg(deliveryNote(t), e.createdAt));
     } else if (e.kind === "Retraction") {
       const revision = messageRevision(e);
@@ -425,7 +438,7 @@ export function reconstructMessagesFromHistory(
         type: "toolCall",
         id: e.callId,
         name: e.tool ?? "tool",
-        arguments: recordedToolArguments(e),
+        arguments: recordedToolArguments(e) as ToolCall["arguments"],
       };
       if (prior?.kind === "ToolCall" && batch && raw.at(-1) === batch) batch.content.push(block);
       else {
@@ -469,24 +482,20 @@ export function reconstructMessagesFromHistory(
   return out;
 }
 
-function normalizeForDedup(text: string): string {
-  return text.replace(/\s+/g, " ").trim();
-}
-
 export function seedPriorTurns(
   turns: readonly ConversationTurn[],
   existingTexts: readonly string[] = [],
 ): SeededMessage[] {
-  const seen = new Set(existingTexts.map(normalizeForDedup).filter(Boolean));
+  const seen = new Set(existingTexts.map(flatText).filter(Boolean));
   const reconciled: SeededMessage[] = [];
   for (const t of turns) {
     const text = String(t.text ?? "").trim();
     if (!text) continue;
-    if (seen.has(normalizeForDedup(text))) continue;
-    const tag =
-      t.role === "assistant"
-        ? messageTag({ from: "agent", ...(t.name ? { via: t.name } : {}) }, text)
-        : messageTag({ from: t.role === "bot" ? "bot" : "human", ...(t.name ? { author: t.name } : {}) }, text);
+    if (seen.has(flatText(text))) continue;
+    let from: "agent" | "bot" | "human" = "human";
+    if (t.role === "assistant") from = "agent";
+    else if (t.role === "bot") from = "bot";
+    const tag = messageTag({ from, ...speakerAttrs(t.name, from) }, text);
     reconciled.push({ role: "user", text: tag });
   }
   const merged: SeededMessage[] = [];

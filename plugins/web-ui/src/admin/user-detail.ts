@@ -1,14 +1,17 @@
-import { withBase } from "../core-bridge.ts";
+import { withBase } from "../core-fetch.ts";
 import { html, render } from "lit";
 import { formatMessageTime } from "../message-time.ts";
 import type { AdminPage } from "./sections.ts";
 import { offboardingCard } from "./offboarding.ts";
-import { pageHeader, card, table, badge, stacked, subline } from "./shared.ts";
+import { pageHeader, card, table, badge, skeletonCards, stacked, subline } from "./shared.ts";
+import { errChain } from "../../../chassis/src/errors.ts";
 
 export const userHref = (page: AdminPage, row: { userId?: string | null; principalId?: string | null }) =>
   page.href("user", { user: row.userId || row.principalId });
 
 export const labelRole = (role: string) => (role === "org_admin" ? "admin" : String(role || "").replace(/_/g, " "));
+
+export const grantOf = (admin: any) => (admin?.developer ? "developer" : admin?.role);
 
 const ONBOARDING_KIND: Record<string, string> = {
   completed: "ok",
@@ -28,7 +31,7 @@ async function openWebUiAs(target: string) {
       return alert("Couldn't start impersonation: " + (j?.message || "Failed (" + res.status + ")"));
     }
   } catch (e) {
-    return alert("Couldn't start impersonation: " + ((e as Error)?.message || e));
+    return alert("Couldn't start impersonation: " + errChain(e));
   }
   window.open(withBase("/"), "_blank", "noopener");
 }
@@ -42,7 +45,7 @@ export async function detail(page: AdminPage) {
         <div class="detail">${body}</div>`,
       page.host,
     );
-  show("Loading…");
+  show(skeletonCards("Loading user…", 3));
   const [r, kc] = await Promise.all([
     page.api("GET", "/api/users/" + encodeURIComponent(requested)),
     page.api("GET", "/api/keychain?principal=" + encodeURIComponent(requested)),
@@ -55,7 +58,7 @@ export async function detail(page: AdminPage) {
   const d = r.data || {};
   const principal = d.principalId || requested;
   const aliases: string[] = d.user?.aliases || [];
-  const personalScope = d.scopeId || "personal:" + principal;
+  const personalScope = d.scopeId;
   let [onboarding, busy, hint, resetHint] = [d.onboarding || "not_started", false, "", ""];
   const creds = kc.data?.credentials || [];
   const credName = (id: string) => {
@@ -184,7 +187,7 @@ export async function detail(page: AdminPage) {
         )}
         ${offboarding()}`,
       d.displayName || principal,
-      [d.user?.kind === "app" ? "app" : "", d.admin?.isAdmin ? labelRole(d.admin.role) : "member", d.scopeId]
+      [d.user?.kind === "app" ? "app" : "", d.admin?.isAdmin ? labelRole(grantOf(d.admin)) : "member", d.scopeId]
         .filter(Boolean)
         .join(" · "),
     );

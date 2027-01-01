@@ -1,18 +1,22 @@
 import type { CredentialFile } from "./keychain.ts";
 
-const EXPIRY_FIELDS: ReadonlyArray<{ directory: string; field: readonly string[] }> = [
-  { directory: ".aws/sso/cache/", field: ["expiresAt"] },
-  { directory: ".aws/cli/cache/", field: ["Credentials", "Expiration"] },
+const TOKEN_CACHES: ReadonlyArray<{ directory: string; expiry: readonly string[] }> = [
+  { directory: ".aws/sso/cache/", expiry: ["expiresAt"] },
+  { directory: ".aws/cli/cache/", expiry: ["Credentials", "Expiration"] },
 ];
 
+const tokenCache = (file: CredentialFile) => TOKEN_CACHES.find(({ directory }) => file.path.startsWith(directory));
+const parsed = (file: CredentialFile): unknown =>
+  JSON.parse(Buffer.from(file.contentBase64, "base64").toString("utf8"));
+
 export function credentialFileExpiry(file: CredentialFile): number | undefined {
-  const declared = EXPIRY_FIELDS.find(({ directory }) => file.path.startsWith(directory));
+  const declared = tokenCache(file)?.expiry;
   if (!declared) return undefined;
   let value: unknown;
   try {
-    value = declared.field.reduce<unknown>(
+    value = declared.reduce<unknown>(
       (node, key) => (node && typeof node === "object" ? (node as Record<string, unknown>)[key] : undefined),
-      JSON.parse(Buffer.from(file.contentBase64, "base64").toString("utf8")),
+      parsed(file),
     );
   } catch {
     value = file.path.endsWith(".json") ? "unparseable" : undefined;

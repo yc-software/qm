@@ -193,7 +193,7 @@ test("a replayed magic link is refused", async (t) => {
   assert.equal(replay.status, 400);
   const stale = await replay.text();
   assert.match(stale, /no longer works/);
-  assert.match(stale, /href="https:\/\/agent\.example\.test\/auth\/login"/);
+  assert.match(stale, /href="https:\/\/agent\.example\.test\/auth\/login\?provider=primary"/);
 });
 
 test("a replayed authorization code is refused", async (t) => {
@@ -215,7 +215,7 @@ test("an expired magic link is refused", async (t) => {
   h.now.ms += (h.cfg.linkTtlS + 60) * 1000;
   const late = await openLink(h, link);
   assert.equal(late.status, 400);
-  assert.match(await late.text(), /href="https:\/\/agent\.example\.test\/auth\/login"/);
+  assert.match(await late.text(), /href="https:\/\/agent\.example\.test\/auth\/login\?provider=primary"/);
   assert.equal(
     h.claims.calls.some((ids) => ids[0]?.startsWith("link:")),
     false,
@@ -413,7 +413,7 @@ test("an email domain allowlist admits the domain and nothing else", async (t) =
 });
 
 test("link sends are rate limited per mailbox and per client address", async (t) => {
-  const h = await startHarness({ env: { AUTH_SEND_LIMIT_PER_EMAIL: "2", AUTH_SEND_LIMIT_PER_IP: "50" } });
+  const h = await startHarness({ cfg: { sendLimitPerEmail: 2, sendLimitPerIp: 50 } });
   t.after(() => h.close());
   for (let attempt = 0; attempt < 4; attempt++) await requestLink(h);
   assert.equal(h.mailer.sent.length, 2, "the third and fourth link for one mailbox must be dropped");
@@ -422,7 +422,8 @@ test("link sends are rate limited per mailbox and per client address", async (t)
   assert.equal(h.mailer.sent.length, 3, "a fresh window lets sending resume");
 
   const perIp = await startHarness({
-    env: { AUTH_SEND_LIMIT_PER_IP: "1", AUTH_ALLOWED_EMAIL_DOMAIN: "example.com", AUTH_ALLOWED_EMAILS: undefined },
+    env: { AUTH_ALLOWED_EMAIL_DOMAIN: "example.com", AUTH_ALLOWED_EMAILS: undefined },
+    cfg: { sendLimitPerIp: 1 },
   });
   t.after(() => perIp.close());
   await requestLink(perIp, { email: "one@example.com" });
@@ -611,7 +612,7 @@ test("a confirmation page reached without a fragment cannot mint anything", asyn
 });
 
 test("the per-mailbox send limit holds when the client address changes", async (t) => {
-  const h = await startHarness({ env: { AUTH_SEND_LIMIT_PER_EMAIL: "2", AUTH_SEND_LIMIT_PER_IP: "50" } });
+  const h = await startHarness({ cfg: { sendLimitPerEmail: 2, sendLimitPerIp: 50 } });
   t.after(() => h.close());
   for (const clientIp of ["203.0.113.1", "203.0.113.2", "203.0.113.3", "203.0.113.4"]) {
     await requestLink(h, { clientIp });
@@ -669,7 +670,7 @@ test("remembered browsers silently reauthorize with fresh PKCE and the original 
 });
 
 test("fresh-auth requests, expired sessions, revocation and invalid requests cannot silently sign in", async (t) => {
-  const h = await startHarness({ env: { AUTH_SESSION_IDLE_S: "60", AUTH_SESSION_ABSOLUTE_S: "180" } });
+  const h = await startHarness({ cfg: { sessionIdleS: 60, sessionAbsoluteS: 180 } });
   t.after(() => h.close());
   await requestLink(h);
   const verified = await openLink(h, linkFrom(h.mailer));
@@ -777,14 +778,12 @@ test("trusted sign-in is available throughout the email flow only when configure
   }
 });
 
-test("trusted sign-in remains available when email is unavailable", async () => {
+test("sign-in goes straight to the trusted provider when email is unavailable", async () => {
   const h = await startHarness({ trustedSignInLabel: "Company SSO", env: { RESEND_API_KEY: undefined } });
   try {
-    const response = await fetch(`${h.base}/authorize?${authorizeQuery()}`);
-    assert.equal(response.status, 200);
-    const html = await response.text();
-    assert.match(html, /href="\/auth\/trusted\/login"/);
-    assert.doesNotMatch(html, /Email delivery isn't configured|<form/);
+    const response = await fetch(`${h.base}/authorize?${authorizeQuery()}`, { redirect: "manual" });
+    assert.equal(response.status, 302);
+    assert.equal(response.headers.get("location"), "/auth/trusted/login");
   } finally {
     await h.close();
   }

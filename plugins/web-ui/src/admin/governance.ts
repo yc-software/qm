@@ -4,8 +4,11 @@ import { classMap } from "lit/directives/class-map.js";
 import { repeat } from "lit/directives/repeat.js";
 import { states, load, patternError, type GovernanceState } from "./governance-state.ts";
 import { putSetting } from "./setting-state.ts";
-import { pageHeader } from "./shared.ts";
+import { pageHeader, skeletonCards } from "./shared.ts";
 import type { AdminPage } from "./sections.ts";
+import { errMessage } from "../../../chassis/src/errors.ts";
+import { brandName } from "../ui.ts";
+import { loadAdminScopeLabels, shortName } from "./history.ts";
 
 const cards: Record<string, (s: GovernanceState) => TemplateResult> = {
   "security-posture": (s) =>
@@ -20,7 +23,7 @@ const cards: Record<string, (s: GovernanceState) => TemplateResult> = {
             name: "security-posture-choice",
             value: s.draft.posture,
             choiceFor: "security-posture",
-            onChange: (event: Event) => changeField(s, "security-posture", event),
+            onChange: (event: Event) => changeField(s, "posture", event),
           },
           [
             [
@@ -78,10 +81,8 @@ const cards: Record<string, (s: GovernanceState) => TemplateResult> = {
         <h2>Ambient reply policy</h2>
         <p>
           What the agent proactively acts on in this channel. The standing order is plain prose the ambient judge weighs
-          each batch of new messages against. Empty means it stays silent unless addressed. The bot ledger says how each
-          automated poster is treated: <b>ignore</b> never wakes the judge, <b>rollup</b> batches its posts (judged at
-          most once per the given hours), <b>action</b> marks its posts as triggers to act on, <b>user</b> reads it like
-          a person.
+          each batch of new messages against. Empty means it stays silent unless addressed. Bot posts are context when a
+          person speaks and never wake the agent on their own, except from bots switched on below as triggers.
         </p>
         ${viewLink("judgments", "View judgment log ›")}
       </div>
@@ -95,7 +96,8 @@ const cards: Record<string, (s: GovernanceState) => TemplateResult> = {
           id="ambient-enabled"
           style="margin-bottom: 14px"
           .value=${s.draft.ambientEnabled == null ? "default" : String(s.draft.ambientEnabled ? "on" : "off")}
-          @change=${(event: Event) => changeField(s, "ambient-enabled", event)}
+          @change=${(event: Event) =>
+            changeField(s, "ambientEnabled", event, (value) => (value === "default" ? null : value === "on"))}
         >
           <option value="default">Default (by channel size)</option>
           <option value="on">On</option>
@@ -105,17 +107,16 @@ const cards: Record<string, (s: GovernanceState) => TemplateResult> = {
         <textarea
           id="ambient-orders"
           placeholder="(none, the agent stays silent here unless addressed)"
-          .value=${s.value("ambient-orders")}
-          @input=${(event: Event) => changeField(s, "ambient-orders", event)}
+          .value=${s.draft.orders ?? ""}
+          @input=${(event: Event) => changeField(s, "orders", event)}
         ></textarea>
         <div class="tablewrap" style="margin-top: 14px">
           <table class="rules">
             <thead>
               <tr>
-                <th style="width: 34%">Bot (author name)</th>
-                <th style="width: 30%">Handling</th>
-                <th>Rollup hours</th>
-                <th></th>
+                <th style="width: 34%">Bot</th>
+                <th style="width: 30%">Slack bot ID</th>
+                <th>Trigger</th>
               </tr>
             </thead>
             <tbody id="ambient-bots">
@@ -128,10 +129,10 @@ const cards: Record<string, (s: GovernanceState) => TemplateResult> = {
           </table>
         </div>
         <p class=${classMap({ hint: true, "rules-empty": true, hidden: s.bots.length > 0 })} id="ambient-bots-empty">
-          No bots in the ledger yet.
+          No bots have posted here recently.
         </p>
         <button class="btn" id="add-bot" type="button" @click=${() => addBot(s)} style="margin-top: 10px">
-          + Add bot
+          + Add bot by ID
         </button>
       </div>
       <div class="foot">${saveButton(s, "Save", s.disabled)}${settingStatus(s)}</div>
@@ -149,14 +150,14 @@ const cards: Record<string, (s: GovernanceState) => TemplateResult> = {
             name: "sharing-posture-choice",
             value: s.draft.posture,
             choiceFor: "sharing-posture",
-            onChange: (event: Event) => changeField(s, "sharing-posture", event),
+            onChange: (event: Event) => changeField(s, "posture", event),
           },
           [
             ["isolated", "Isolated", "Resources stay in their own scope unless explicitly shared."],
             [
               "open",
               "Open",
-              "QM can use your saved memories, files, and skills across conversations when you ask it for help. In a group conversation, this could risk revealing private information to others.",
+              `${brandName()} can use your saved memories, files, and skills across conversations when you ask it for help. In a group conversation, this could risk revealing private information to others.`,
             ],
           ],
         )}
@@ -168,7 +169,7 @@ const cards: Record<string, (s: GovernanceState) => TemplateResult> = {
           type="button"
           id="sharing-posture-inherit"
           @click=${inheritSharing}
-          ?hidden=${s.scope.startsWith("org:") || s.context.sharingPostureOverride == null}
+          ?hidden=${orgScope(s.scope) || s.context.sharingPostureOverride == null}
         >
           Follow organization
         </button>
@@ -229,8 +230,8 @@ const cards: Record<string, (s: GovernanceState) => TemplateResult> = {
           <textarea
             id="egress-deny"
             placeholder="ads.example.com&#10;pastebin.com"
-            .value=${s.value("egress-deny")}
-            @input=${(event: Event) => changeField(s, "egress-deny", event)}
+            .value=${s.draft.deniedHosts ?? ""}
+            @input=${(event: Event) => changeField(s, "deniedHosts", event)}
             ?disabled=${s.disabled}
           ></textarea>
         </div>
@@ -239,8 +240,8 @@ const cards: Record<string, (s: GovernanceState) => TemplateResult> = {
           <textarea
             id="egress"
             placeholder="example.com&#10;api.internal"
-            .value=${s.value("egress")}
-            @input=${(event: Event) => changeField(s, "egress", event)}
+            .value=${s.draft.allowedHosts ?? ""}
+            @input=${(event: Event) => changeField(s, "allowedHosts", event)}
             ?disabled=${s.disabled}
           ></textarea>
         </div>
@@ -263,7 +264,7 @@ const cards: Record<string, (s: GovernanceState) => TemplateResult> = {
             name: "ambient-reply-choice",
             value: ({ true: "on", false: "off" } as Record<string, string>)[String(s.draft.on)] || "",
             choiceFor: "governance-org-ambient",
-            onChange: (event: Event) => changeField(s, "governance-org-ambient", event),
+            onChange: (event: Event) => changeField(s, "on", event, (value) => value === "on"),
           },
           [
             ["on", "Reply when useful", "Agent judges all messages and replies when useful"],
@@ -284,15 +285,12 @@ function govClass(s: GovernanceState, row = false) {
   });
 }
 
-function changeField(s: GovernanceState, id: string, event: Event) {
+function changeField(s: GovernanceState, field: string, event: Event, convert = (value: unknown): unknown => value) {
   const input = event.currentTarget as HTMLInputElement;
-  let value: unknown = input.type === "checkbox" ? input.checked : input.value;
-  if (id === "governance-org-ambient") value = value === "on";
-  if (id === "ambient-enabled") value = value === "default" ? null : value === "on";
-  s.change(id, value);
+  s.change(field, convert(input.type === "checkbox" ? input.checked : input.value));
 }
 function sharingLabel(s: GovernanceState): string {
-  const inherited = s.scope.startsWith("org:") ? "Default" : "Following organization";
+  const inherited = orgScope(s.scope) ? "Default" : "Following organization";
   return (
     (s.context.sharingPostureOverride == null
       ? inherited
@@ -309,7 +307,7 @@ function addRule(s: GovernanceState) {
   document.querySelector<HTMLInputElement>("#rules .policy-pattern")?.focus();
 }
 function addBot(s: GovernanceState) {
-  s.bots.push({ id: --rowId, name: "", mode: "ignore", hours: "" });
+  s.bots.push({ id: --rowId, botId: "", name: "", on: true });
   s.changed();
   document.querySelector<HTMLInputElement>("#ambient-bots tr:last-child input")?.focus();
 }
@@ -322,11 +320,7 @@ function ruleTemplate(s: GovernanceState, r: GovernanceState["rules"][number], i
   };
   return html`<div class=${classMap({ "policy-rule": true, hidden: !s.expanded && index >= 3 })}>
     <select class=${"policy-effect effect-control effect-" + r.decision} @change=${(e: Event) => change("decision", e)}>
-      ${[
-        ["allow", "Allow"],
-        ["deny", "Deny"],
-        ["require_approval", "Require approval"],
-      ].map(([value, label]) => html`<option value=${value} ?selected=${value === r.decision}>${label}</option>`)}
+      ${Object.entries(EFFECT_LABELS).map(([value, label]) => html`<option value=${value} ?selected=${value === r.decision}>${label}</option>`)}
     </select>
     <input
       class="policy-pattern"
@@ -371,54 +365,38 @@ function ruleTemplate(s: GovernanceState, r: GovernanceState["rules"][number], i
   </div>`;
 }
 function botTemplate(s: GovernanceState, b: GovernanceState["bots"][number]) {
-  const change = (key: "name" | "mode" | "hours", e: Event) => {
-    b[key] = (e.currentTarget as HTMLInputElement).value;
-    s.changed();
-  };
   return html`<tr>
+    <td>${b.name || "Unnamed bot"}</td>
     <td>
-      <input
-        type="text"
-        .value=${b.name}
-        placeholder="e.g. GitHub"
-        spellcheck="false"
-        @input=${(e: Event) => change("name", e)}
-      />
+      ${
+        b.id < 0
+          ? html`<input
+              type="text"
+              .value=${b.botId}
+              placeholder="e.g. B0123456789"
+              spellcheck="false"
+              aria-label="Slack bot ID"
+              @input=${(e: Event) => {
+                b.botId = (e.currentTarget as HTMLInputElement).value;
+                s.changed();
+              }}
+            />`
+          : html`<code>${b.botId}</code>`
+      }
     </td>
     <td>
-      <select @change=${(e: Event) => change("mode", e)}>
-        ${[
-          ["ignore", "ignore (never wakes the judge)"],
-          ["rollup", "rollup (batch, judge periodically)"],
-          ["action", "action (posts are triggers)"],
-          ["user", "user (read like a person)"],
-        ].map(([value, label]) => html`<option value=${value} ?selected=${b.mode === value}>${label}</option>`)}
-      </select>
-    </td>
-    <td>
-      <input
-        type="number"
-        min="1"
-        step="1"
-        placeholder="24"
-        .value=${b.hours}
-        ?disabled=${b.mode !== "rollup"}
-        @input=${(e: Event) => change("hours", e)}
-      />
-    </td>
-    <td class="rule-action">
-      <button
-        type="button"
-        class="btn compact rowbtn danger"
-        title="Remove this bot from the ledger"
-        aria-label="Remove bot ledger entry"
-        @click=${() => {
-          s.bots = s.bots.filter((bot) => bot !== b);
-          s.changed();
-        }}
+      <label
+        ><input
+          type="checkbox"
+          .checked=${b.on}
+          aria-label=${`Let ${b.name || b.botId || "this bot"}'s posts wake the agent`}
+          @change=${(e: Event) => {
+            b.on = (e.currentTarget as HTMLInputElement).checked;
+            s.changed();
+          }}
+        />
+        Posts wake the agent</label
       >
-        Remove
-      </button>
     </td>
   </tr>`;
 }
@@ -427,9 +405,12 @@ function egressExplanation(s: GovernanceState) {
   const enforcement = s.context.egressEnforcement || { backend: "unknown" };
   if (enforcement.reason === "control_plane_unconfigured")
     return "Egress enforcement has not been activated for agent computers.";
-  const backend = String(enforcement.backend).replace(/(^|[-_ ])\w/g, (value) =>
-    value.replace(/[-_]/, " ").toUpperCase(),
-  );
+  const backend = String(enforcement.backend)
+    .replaceAll("-", " ")
+    .replaceAll("_", " ")
+    .split(" ")
+    .map(titleCase)
+    .join(" ");
   return (
     "Agent computers use " +
     backend +
@@ -437,10 +418,9 @@ function egressExplanation(s: GovernanceState) {
   );
 }
 
-const titleCase = (value: string) => value[0]!.toUpperCase() + value.slice(1);
+const titleCase = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
 const EFFECT_LABELS: Record<string, string> = { allow: "Allow", deny: "Deny", require_approval: "Require approval" };
-const ORDER = ["security-posture", "sharing-posture", "org-ambient", "ambient-policy", "command-policy", "egress"];
-const shown = () => ORDER.filter((key) => states.get(key)!.available);
+const shown = () => [...states.keys()].filter((key) => states.get(key)!.available);
 
 let page: AdminPage;
 let data: Record<string, any> | null = null;
@@ -448,31 +428,27 @@ let loadedScope = "";
 let failure = "";
 let generation = 0;
 let policyPresent = false;
-let labels: Record<string, string> | null = null;
 const tester = { sample: "", result: "Enter a sample command to test the scope policy.", tone: "", busy: false };
 
 const scopePath = (scope: string) => "/api/scopes/" + encodeURIComponent(scope);
-const orgScope = () => page.scope.startsWith("org:");
+const orgScope = (scope = page.scope) => scope.startsWith("org:");
 const stale = (scope: string, token: number) => page.scope !== scope || generation !== token || !page.host.isConnected;
 const viewLink = (view: string, label: string) =>
   html`<a class="viewlink" href=${page.href(view, { scope: orgScope() || view === "judgments" ? null : page.scope })}
     >${label}</a
   >`;
 
-function scopeName(scope = page.scope) {
-  const [kind, ...rest] = scope.split(":");
-  const id = rest.join(":");
-  if (kind === "org") return "Organization · " + id;
-  if (labels?.[scope]) return labels[scope]!;
-  if (kind === "channel" || kind === "group") return id.startsWith("#") ? id : "#" + id;
-  if (kind === "personal") return id.split("@")[0]!.replace(/^[a-z]/, (c) => c.toUpperCase());
-  return id || scope;
-}
+const scopeName = (scope = page.scope) => (orgScope(scope) ? "Organization · " + page.org : shortName(scope));
 
 function draw() {
   if (!page?.host.isConnected) return;
   render(view(), page.host);
 }
+
+const pending = () =>
+  failure
+    ? html`<p id="governance-loading" class="hint" role="status">${failure}</p>`
+    : skeletonCards("Loading governance…", 5);
 
 function view() {
   const ready = data && loadedScope === page.scope;
@@ -485,7 +461,7 @@ function view() {
         ? html`${environmentNotice(data!)}
             <div class="governance-content">${shown().map((key) => cards[key]!(states.get(key)!))}</div>
             ${testerDialog()}`
-        : html`<p id="governance-loading" class="hint" role="status">${failure || "Loading settings…"}</p>`
+        : pending()
     }
   </div>`;
 }
@@ -573,7 +549,7 @@ async function simulate() {
   try {
     policy = state.collect();
   } catch (error) {
-    return say(error instanceof Error ? error.message : "Policy is invalid.", "danger");
+    return say(errMessage(error, "Policy is invalid."), "danger");
   }
   tester.busy = true;
   say("Evaluating with the server’s command scanner…");
@@ -620,10 +596,10 @@ function review(key: string, body: Record<string, any>) {
     const open = body.posture === "open";
     return reviewChange({
       title: open ? "Enable Open sharing?" : "Return to Isolated sharing?",
-      subtitle: "This applies to future live human turns in the selected scope.",
+      subtitle: "This applies to future turns in the selected scope.",
       facts,
       warning: open
-        ? "Open can reveal a speaker's private information in shared replies. It does not carry credentials, history, writes, automation, or another person's resources. Organization, personal, and room policy must all allow it."
+        ? "Open can reveal a speaker's private information in shared replies. It does not carry credentials, history, writes, or another person's resources. Organization, personal, and room policy must all allow it."
         : "Cross-context resources will again require explicit shares or grants.",
       confirmLabel: open ? "Enable Open" : "Use Isolated",
       danger: open,
@@ -644,7 +620,7 @@ async function save(key: string) {
   try {
     body = state.collect();
   } catch (error) {
-    state.message = error instanceof Error ? error.message : "Could not save.";
+    state.message = errMessage(error, "Could not save.");
     state.tone = "err";
     return draw();
   }
@@ -704,12 +680,6 @@ export async function mount(next: AdminPage) {
   const token = ++generation;
   if (scope !== loadedScope) failure = "";
   draw();
-  if (!orgScope() && !labels)
-    void page.api("GET", "/api/scopes").then((r) => {
-      if (!r.ok) return;
-      labels = Object.fromEntries((r.data.scopes || []).map((row: any) => [row.scopeId, row.label || ""]));
-      draw();
-    });
   const r = await page.api("GET", scopePath(scope) + "?view=governance");
   if (stale(scope, token)) return;
   if (!r.ok) {
@@ -724,4 +694,6 @@ export async function mount(next: AdminPage) {
   policyPresent = r.data.commandPolicy != null;
   load(r.data, scope);
   draw();
+  if (!orgScope())
+    void loadAdminScopeLabels(page, [scope, r.data.environmentAttachment?.environmentId ?? scope]).then(draw);
 }

@@ -48,10 +48,9 @@ test("goals are validated, and any member can give any worker, itself included, 
   const next = { objective: "Pick the next lane" };
   const self = await f.service.send(peer, { requestId: "self", audience: [first!.id], text: "next", goal: next });
   await f.service.sweep();
-  const runFor = async (id: string) => (await f.runs.list()).find((run) => run.request.swarm?.messageId === id);
-  assert.deepEqual((await runFor(sibling.id))?.request.swarmGoal, { ...goal, assignedAt: sibling.createdAt });
-  assert.equal((await runFor(self.id))?.request.swarm?.recipientId, first!.id);
-  assert.deepEqual((await runFor(self.id))?.request.swarmGoal, { ...next, assignedAt: self.createdAt });
+  assert.deepEqual((await f.runForMessage(sibling.id))?.request.swarmGoal, { ...goal, assignedAt: sibling.createdAt });
+  assert.equal((await f.runForMessage(self.id))?.request.swarm?.recipientId, first!.id);
+  assert.deepEqual((await f.runForMessage(self.id))?.request.swarmGoal, { ...next, assignedAt: self.createdAt });
 });
 
 test("each goal message installs once, and a later goal message wins", () => {
@@ -78,18 +77,12 @@ test("a running goal turn takes its worker's queued messages once, under its lea
   const [worker] = await f.service.spawn(f.caller, { requestId: "initial", text: "lane A", goal });
   await f.service.sweep();
   const first = (await f.runs.list()).find((run) => run.request.swarm)!;
-  const claimed = (await f.runs.claimById(first.id, "worker", 60_000))!;
-  const input = {
-    ...claimed.request,
-    runId: claimed.id,
-    runLeaseToken: claimed.leaseToken!,
-    attempt: claimed.attempts,
-  };
+  const { claimed, input } = await f.claimTurn(first.id);
   const send = (requestId: string, text: string, extra = {}) =>
     f.service.send(f.caller, { requestId, audience: [worker!.id], text, wake: true, ...extra });
   const earlier = await send("earlier", "already handled in its own turn");
   await f.service.sweep();
-  const earlierRun = (await f.runs.list()).find((run) => run.request.swarm?.messageId === earlier.id)!;
+  const earlierRun = (await f.runForMessage(earlier.id))!;
   await f.runs.withdraw(earlierRun.id);
   const replacement = await f.service.send(await f.workerCaller(worker!.id), {
     requestId: "replace",
@@ -100,8 +93,7 @@ test("a running goal turn takes its worker's queued messages once, under its lea
   const note = await send("note", "lane B starts at the north gate");
   await f.service.sweep();
   const unacknowledged = await send("late", "not delivered yet");
-  const runFor = async (id: string) => (await f.runs.list()).find((run) => run.request.swarm?.messageId === id);
-  const noteRun = (await runFor(note.id))!;
+  const noteRun = (await f.runForMessage(note.id))!;
   const withdraw = f.runs.withdraw.bind(f.runs);
   f.runs.withdraw = async (runId, options) => runId !== noteRun.id && withdraw(runId, options);
   assert.deepEqual(
@@ -116,10 +108,10 @@ test("a running goal turn takes its worker's queued messages once, under its lea
     [replacement.id, note.id],
   );
   assert.deepEqual(handed[0]!.goal, { objective: "Survey lane B" });
-  assert.equal(await runFor(replacement.id), undefined, "the handed message's queued run is withdrawn");
+  assert.equal(await f.runForMessage(replacement.id), undefined, "the handed message's queued run is withdrawn");
   assert.deepEqual(await f.service.handOver(input, [replacement.id, note.id]), []);
   await f.service.sweep();
-  assert.equal(await runFor(replacement.id), undefined, "a handed message is never delivered again");
+  assert.equal(await f.runForMessage(replacement.id), undefined, "a handed message is never delivered again");
   await f.runs.complete(claimed.id, claimed.leaseToken!, { status: "ok" });
   const straggler = (await f.runs.claimById(noteRun.id, "late-worker", 60_000))!;
   await assert.rejects(
@@ -134,13 +126,7 @@ test("the goal inbox holds a blocked message and everything after it, and settle
   const [worker] = await f.service.spawn(f.caller, { requestId: "initial", text: "lane A", goal });
   await f.service.sweep();
   const first = (await f.runs.list()).find((run) => run.request.swarm)!;
-  const claimed = (await f.runs.claimById(first.id, "worker", 60_000))!;
-  const input = {
-    ...claimed.request,
-    runId: claimed.id,
-    runLeaseToken: claimed.leaseToken!,
-    attempt: claimed.attempts,
-  };
+  const { input } = await f.claimTurn(first.id);
   const send = (requestId: string, text: string) =>
     f.service.send(f.caller, { requestId, audience: [worker!.id], text, wake: true });
   const ok = await send("ok", "first note");
@@ -172,13 +158,7 @@ test("a goal message is still handed over when saving its adopted goal fails mid
   const [worker] = await f.service.spawn(f.caller, { requestId: "initial", text: "lane A", goal });
   await f.service.sweep();
   const first = (await f.runs.list()).find((run) => run.request.swarm)!;
-  const claimed = (await f.runs.claimById(first.id, "worker", 60_000))!;
-  const input = {
-    ...claimed.request,
-    runId: claimed.id,
-    runLeaseToken: claimed.leaseToken!,
-    attempt: claimed.attempts,
-  };
+  const { input } = await f.claimTurn(first.id);
   const replacement = await f.service.send(f.caller, {
     requestId: "replace",
     audience: [worker!.id],
@@ -232,15 +212,14 @@ test("pausing a worker withdraws its unstarted deliveries and resuming delivers 
   await f.service.sweep();
   const note = await f.service.send(f.caller, { requestId: "n", audience: [worker!.id], text: "next", wake: true });
   await f.service.sweep();
-  const runFor = async () => (await f.runs.list()).find((run) => run.request.swarm?.messageId === note.id);
-  assert.ok(await runFor());
+  assert.ok(await f.runForMessage(note.id));
   await f.service.control(f.caller, { memberId: worker!.id, state: "paused" });
-  assert.equal(await runFor(), undefined, "the queued run is withdrawn while paused");
+  assert.equal(await f.runForMessage(note.id), undefined, "the queued run is withdrawn while paused");
   await f.service.sweep();
-  assert.equal(await runFor(), undefined, "nothing is delivered while paused");
+  assert.equal(await f.runForMessage(note.id), undefined, "nothing is delivered while paused");
   await f.service.control(f.caller, { memberId: worker!.id, state: "active" });
   await f.service.sweep();
-  assert.ok(await runFor(), "the message is delivered once resumed");
+  assert.ok(await f.runForMessage(note.id), "the message is delivered once resumed");
 });
 
 test("a message a paused goal turn already saw is handed over, not delivered again on resume", async () => {
@@ -248,13 +227,7 @@ test("a message a paused goal turn already saw is handed over, not delivered aga
   const [worker] = await f.service.spawn(f.caller, { requestId: "initial", text: "lane A", goal });
   await f.service.sweep();
   const first = (await f.runs.list()).find((run) => run.request.swarm)!;
-  const claimed = (await f.runs.claimById(first.id, "worker", 60_000))!;
-  const input = {
-    ...claimed.request,
-    runId: claimed.id,
-    runLeaseToken: claimed.leaseToken!,
-    attempt: claimed.attempts,
-  };
+  const { input } = await f.claimTurn(first.id);
   const note = await f.service.send(f.caller, { requestId: "n", audience: [worker!.id], text: "next", wake: true });
   await f.service.sweep();
   assert.deepEqual(
@@ -268,10 +241,7 @@ test("a message a paused goal turn already saw is handed over, not delivered aga
   );
   await f.service.control(f.caller, { memberId: worker!.id, state: "active" });
   await f.service.sweep();
-  assert.equal(
-    (await f.runs.list()).find((run) => run.request.swarm?.messageId === note.id),
-    undefined,
-  );
+  assert.equal(await f.runForMessage(note.id), undefined);
 });
 
 test("a message handed over while its run is being withdrawn by a pause stays handed", async () => {
@@ -279,13 +249,7 @@ test("a message handed over while its run is being withdrawn by a pause stays ha
   const [worker] = await f.service.spawn(f.caller, { requestId: "initial", text: "lane A", goal });
   await f.service.sweep();
   const first = (await f.runs.list()).find((run) => run.request.swarm)!;
-  const claimed = (await f.runs.claimById(first.id, "worker", 60_000))!;
-  const input = {
-    ...claimed.request,
-    runId: claimed.id,
-    runLeaseToken: claimed.leaseToken!,
-    attempt: claimed.attempts,
-  };
+  const { input } = await f.claimTurn(first.id);
   const note = await f.service.send(f.caller, { requestId: "n", audience: [worker!.id], text: "next", wake: true });
   await f.service.sweep();
   const withdraw = f.runs.withdraw.bind(f.runs);
@@ -298,10 +262,7 @@ test("a message handed over while its run is being withdrawn by a pause stays ha
   f.runs.withdraw = withdraw;
   await f.service.control(f.caller, { memberId: worker!.id, state: "active" });
   await f.service.sweep();
-  assert.equal(
-    (await f.runs.list()).find((run) => run.request.swarm?.messageId === note.id),
-    undefined,
-  );
+  assert.equal(await f.runForMessage(note.id), undefined);
 });
 
 test("a pause that loses its process mid-withdraw still delivers the message on resume", async () => {
@@ -310,8 +271,7 @@ test("a pause that loses its process mid-withdraw still delivers the message on 
   await f.service.sweep();
   const note = await f.service.send(f.caller, { requestId: "n", audience: [worker!.id], text: "next", wake: true });
   await f.service.sweep();
-  const runFor = async () => (await f.runs.list()).find((run) => run.request.swarm?.messageId === note.id);
-  assert.ok(await runFor());
+  assert.ok(await f.runForMessage(note.id));
   const withdraw = f.runs.withdraw.bind(f.runs);
   f.runs.withdraw = async (runId, options) => {
     await withdraw(runId, options);
@@ -319,8 +279,8 @@ test("a pause that loses its process mid-withdraw still delivers the message on 
   };
   await f.service.control(f.caller, { memberId: worker!.id, state: "paused" });
   f.runs.withdraw = withdraw;
-  assert.equal(await runFor(), undefined);
+  assert.equal(await f.runForMessage(note.id), undefined);
   await f.service.control(f.caller, { memberId: worker!.id, state: "active" });
   await f.service.sweep();
-  assert.ok(await runFor(), "the message is delivered once resumed");
+  assert.ok(await f.runForMessage(note.id), "the message is delivered once resumed");
 });

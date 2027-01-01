@@ -3,8 +3,8 @@ import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
-import { type BuiltApp } from "../src/wiring.ts";
-import { buildApp } from "./support/build-app.ts";
+import { type Core } from "../src/wiring.ts";
+import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer } from "../src/api/server.ts";
 import { scopeId, type TurnRequest } from "../src/types.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS, CONTROL_PLANE_AUD } from "../src/auth/capability-token.ts";
@@ -21,7 +21,7 @@ function dm(externalId: string, text: string, thread: string): TurnRequest {
 describe("conversation pins self-API", async () => {
   let server: Server;
   let base: string;
-  let built: BuiltApp;
+  let built: Core;
   let sessionId: string;
   const THREAD = "web:U1:pins";
 
@@ -32,7 +32,8 @@ describe("conversation pins self-API", async () => {
         scopeId: scopeId("personal", actorId),
         aud: CONTROL_PLANE_AUD,
         exp: Date.now() + CAPABILITY_TTL_MS,
-        liveActor: true,
+        internalAudience: true,
+        personAuthority: true,
         ...(threadRef ? { threadRef } : {}),
         ...(botActor ? { botActor } : {}),
       },
@@ -52,9 +53,9 @@ describe("conversation pins self-API", async () => {
   before(async () => {
     built = buildApp(testConfig({ signingSecret: SECRET }));
     server = createServer(built.app, {
+      ...testCore(built),
       replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
       signingSecret: SECRET,
-      sessions: built.sessions,
     });
     await new Promise<void>((resolve) => server.listen(0, resolve));
     base = `http://localhost:${(server.address() as AddressInfo).port}`;
@@ -203,6 +204,11 @@ describe("conversation pins self-API", async () => {
       actor: { externalId: "U9" },
       conversation: { kind: "dm", threadRef: SLACK_DM },
       origin: { kind: "human", messageTs: "1723497600.000100" },
+      surfaceOrigin: {
+        author: { surface: "slack", account: "persona:a", id: "U9" },
+        workspace: "T1",
+        audience: "internal",
+      },
       text: "the venue is booked for Sept 4",
     };
     await built.app.turn(slackTurn);
@@ -214,6 +220,11 @@ describe("conversation pins self-API", async () => {
     assert.equal(queued.length, 1, "the DM entry pin enqueues one native pin action");
     assert.deepEqual(queued[0]!.destination.pin, { messageTs: "1723497600.000100" });
     assert.equal(queued[0]!.destination.target, "D0PINCHAN");
+    assert.deepEqual(
+      queued[0]!.destination.account,
+      { id: "persona:a", workspace: "T1" },
+      "through the app the DM is with",
+    );
     await built.deliveries.ack(queued[0]!.id, Date.now());
 
     const noteRes = await call("POST", "/v1/pins", { text: "just a note" }, token);
