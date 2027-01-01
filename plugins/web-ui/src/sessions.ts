@@ -1936,8 +1936,12 @@ export function showsUnread(s: CoreSession): boolean {
 function markOpenSessionsRead(): void {
   if (impersonating()) return;
   const open = new Set(openConversationIds());
-  for (const s of sessionsState.list) {
-    if (s.unread && open.has(s.id) && s.id !== keptUnreadId) void persistSessionPatch(s.id, { unread: false });
+  const seen = sessionsState.list.filter((s) => s.unread && open.has(s.id) && s.id !== keptUnreadId);
+  if (!seen.length) return;
+  sessionsState.list = sessionsState.list.map((s) => (seen.includes(s) ? { ...s, unread: false } : s));
+  for (const { id } of seen) {
+    const saved = queueSessionPatch(id, { unread: false });
+    void saved.then(renderList, swallowAs("web-ui: mark chat read", undefined));
   }
 }
 
