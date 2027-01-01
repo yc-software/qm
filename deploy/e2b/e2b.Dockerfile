@@ -28,13 +28,13 @@ RUN curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /etc/apt/tr
   && pg_ctlcluster ${PG_MAJOR} main stop
 
 RUN npm install -g --allow-scripts=@anthropic-ai/claude-code \
-      @anthropic-ai/claude-code@2.1.210 \
-      @openai/codex@0.144.4 \
+      @anthropic-ai/claude-code@2.1.303 \
+      @openai/codex@0.165.0 \
   && claude --version \
   && codex --version
 
-ARG GH_VERSION=2.93.0
-ARG GH_SHA256=02d1290eba130e0b896f3709ffff22e1c75a51475ddb70476a85abc6b5807af0
+ARG GH_VERSION=2.108.0
+ARG GH_SHA256=09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e
 RUN curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz" -o /tmp/gh.tgz \
   && echo "${GH_SHA256}  /tmp/gh.tgz" | sha256sum -c - \
   && tar xzf /tmp/gh.tgz -C /tmp \
@@ -42,8 +42,8 @@ RUN curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_$
   && rm -rf /tmp/gh* \
   && gh --version
 
-ARG AWSCLI_VERSION=2.34.54
-ARG AWSCLI_SHA256=de278754dec97e0f6e9b4e8167d4bd1a27004c3e56e9c2da10002597f76ca35a
+ARG AWSCLI_VERSION=2.39.7
+ARG AWSCLI_SHA256=707a900fde102f486d92e79f979493c747f475b9e2b94f2a42687d5d95129fb7
 RUN curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-${AWSCLI_VERSION}.zip" -o /tmp/awscliv2.zip \
   && echo "${AWSCLI_SHA256}  /tmp/awscliv2.zip" | sha256sum -c - \
   && unzip -q /tmp/awscliv2.zip -d /tmp \
