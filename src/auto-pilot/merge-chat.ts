@@ -3,8 +3,8 @@ import { answersPersonInChat, isSessionTurn, runStarter, typedText } from "../co
 import { samePerson } from "../directory/person.ts";
 import type { ChatInput, RunSignalStore, UnansweredBoundary } from "../runs/run-signal-store.ts";
 import type { Run } from "../runs/run-store.ts";
-import { isAgentReply, isHidden, isOverheard, isUserItem, messageTs, typedBy, type Item } from "../sessions/items.ts";
-import { closesPosts, postFailed, visibleMessages } from "../sessions/session-share.ts";
+import { isHidden, isOverheard, isUserItem, messageTs, typedBy, type Item } from "../sessions/items.ts";
+import { messageReader, visibleMessages } from "../sessions/session-share.ts";
 import { PARENT_INTERRUPT } from "../sessions/session-syscalls.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -52,73 +52,28 @@ export async function recordedMessage(
   return { session, reply };
 }
 
-function withoutSilentPosts(items: Item[], posted: boolean): Item[] {
-  const calls = new Map<Item["callId"], Item>();
-  return items.flatMap((item) => {
-    if (item.kind === "ToolCall") calls.set(item.callId, item);
-    if (item.kind !== "ToolCall" && item.kind !== "ToolResult")
-      return closesPosts(item) || (item.variant === "files_delivered" && !isHidden(item)) ? [item] : [];
-    const call = calls.get(item.callId);
-    if (item.kind === "ToolCall" || !call || call.turnId !== item.turnId) return [];
-    calls.delete(item.callId);
-    if (posted && !visibleMessages([call, item]).length) return [];
-    posted = true;
-    return [call, item];
-  });
-}
-
 export async function requestChat(
   sessions: Pick<SessionStore, "getItems">,
   { session, reply }: { session: { id: string }; reply: Item },
   room: number,
 ) {
-  const everyone: ReturnType<typeof saidBy> = [];
+  const { messages, read, openPosts } = messageReader();
   const unnamed: Item[] = [];
   let tokens = 0;
-  let carried: Item[][] = [];
-  let carriedTokens = 0;
-  let carriedPost = false;
-  let endSeq = reply.seq;
-  const count = (items: Item[]) =>
-    countTokensUntilOverBudget(
-      visibleMessages(items)
-        .map(({ text }) => text)
-        .join("\n\n"),
-      room - tokens - carriedTokens,
-    );
-  for (let beforeSeq = reply.seq, more = true; more;) {
-    const page = await sessions.getItems(session.id, { beforeSeq, limit: CHAT_PAGE * 10, messagesOnly: "chat" });
-    if (!page.length) more = false;
-    else {
-      more = page.length === CHAT_PAGE * 10;
-      beforeSeq = page[0]!.seq;
-    }
-    const results = (await postResults(sessions, session.id, page, endSeq)).filter((item) => !postFailed(item));
-    const sent = new Set(results.map(({ callId }) => callId));
-    const read = [...page.filter(({ kind, callId }) => kind !== "ToolCall" || sent.has(callId)), ...results];
-    const start = page.find((item, i) => isUserItem(item) || (i > 0 && closesPosts(page[i - 1]!)))?.seq;
-    const last = page.at(-1);
-    const from = more ? (start ?? (last && closesPosts(last) ? last.seq + 1 : Infinity)) : 0;
-    if (from !== Infinity) {
-      const turns = [...read.filter(({ seq }) => seq >= from), ...carried.flat()].sort((a, b) => a.seq - b.seq);
-      unnamed.unshift(...turns.filter((item) => spoke(item) && !typedBy(item)));
-      everyone.unshift(...saidBy(visibleMessages(turns), typedBy(reply)));
-      carried = [];
-      carriedTokens = 0;
-      carriedPost = false;
-      tokens += count(turns);
-      endSeq = from;
-    }
-    const rest = withoutSilentPosts(
-      read.filter(({ seq }) => seq < from).sort((a, b) => a.seq - b.seq),
-      carriedPost,
-    );
-    carriedPost ||= rest.some(({ kind }) => kind === "ToolResult");
-    carried.push(rest);
-    carriedTokens += count(rest.filter((item) => !isAgentReply(item)));
-    if (tokens + carriedTokens > room)
+  for (let sinceSeq = 0; sinceSeq < reply.seq; sinceSeq += CHAT_PAGE * 10) {
+    const range = { sinceSeq, beforeSeq: Math.min(sinceSeq + CHAT_PAGE * 10, reply.seq) };
+    const page = await sessions.getItems(session.id, { ...range, messagesOnly: "chat" });
+    const resultsFor = [...openPosts(), ...page.flatMap((item) => (item.kind === "ToolCall" ? [item.callId] : []))];
+    const results = resultsFor.length ? await sessions.getItems(session.id, { ...range, resultsFor }) : [];
+    const seen = messages.length;
+    read([...page, ...results].sort((a, b) => a.seq - b.seq));
+    unnamed.push(...page.filter((item) => spoke(item) && !typedBy(item)));
+    const added = messages.slice(seen).map(({ text }) => text);
+    tokens += countTokensUntilOverBudget(added.join("\n\n"), room - tokens);
+    if (tokens > room)
       return { why: `the conversation before this request is longer than the ${room} tokens the judge reads` };
   }
+  const everyone = saidBy(messages, typedBy(reply));
   const text = quote(everyone.filter(({ from }) => from !== "someone else"));
   return { sessionId: session.id, reply, everyone, text, unnamed };
 }

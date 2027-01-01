@@ -48,13 +48,13 @@ export function sharedMessages(items: Item[], deliveredAttachments?: ReadonlyMap
   );
 }
 
-export const postFailed = ({ isError, body }: Pick<Item, "isError" | "body">) => isError === true || body.ok === false;
-export const closesPosts = (item: Item) => isUserItem(item) || isAgentReply(item);
+export function visibleMessages(items: Item[], deliveredAttachments?: ReadonlyMap<number, string[]>) {
+  const reader = messageReader(deliveredAttachments);
+  reader.read(items);
+  return reader.messages;
+}
 
-export function visibleMessages(
-  items: Item[],
-  deliveredAttachments: ReadonlyMap<number, string[]> = new Map(),
-): ProjectedMessage[] {
+export function messageReader(deliveredAttachments: ReadonlyMap<number, string[]> = new Map()) {
   const messages: ProjectedMessage[] = [];
   const posts = new Map<string, Item>();
   let posted = false;
@@ -76,44 +76,46 @@ export function visibleMessages(
       ...(files.length ? { attachmentIds: [...new Set(files)] } : {}),
     });
   };
-  for (const item of items) {
-    const body = item.body;
-    const hidden = isHidden(item);
-    if (isUserItem(item) || (hidden && isAgentReply(item))) {
-      posted = false;
-      posts.clear();
-      if (hidden || isOverheard(item)) continue;
-      const text = typeof body.display === "string" && body.display.trim() ? body.display : (item.text ?? "");
-      emit("user", text, attachmentIds(body.attachments), item.createdAt, null, typedBy(item));
-    } else if (item.kind === "ToolCall" && body.action === "post") {
-      if (item.callId) posts.set(item.callId, item);
-    } else if (item.kind === "ToolResult") {
-      const callId = item.callId ?? "";
-      const post = posts.get(callId);
-      if (!post || post.turnId !== item.turnId || post.seq >= item.seq) continue;
-      posts.delete(callId);
-      if (postFailed(item)) continue;
-      posted = true;
-      if (!post.turnId || hidden || isHidden(post)) continue;
-      const text = typeof post.body.text === "string" ? post.body.text : "";
-      emit("assistant", text, attachmentIds(body.files), post.createdAt, item.turnId);
-    } else if (isAgentReply(item)) {
-      emit(
-        "assistant",
-        posted ? "" : (item.text ?? ""),
-        deliveredAttachments.get(item.seq) ?? [],
-        item.createdAt,
-        item.turnId,
-      );
-      posted = false;
-      posts.clear();
-    } else if (!hidden && item.kind === "AgentMessage" && item.variant === "files_delivered") {
-      const ids = attachmentIds(body.files);
-      const last = messages.at(-1);
-      if (ids.length && last?.role === "assistant")
-        last.attachmentIds = [...new Set([...(last.attachmentIds ?? []), ...ids])];
-      else emit("assistant", "", ids, item.createdAt);
+  const read = (items: Item[]) => {
+    for (const item of items) {
+      const body = item.body;
+      const hidden = isHidden(item);
+      if (isUserItem(item) || (hidden && isAgentReply(item))) {
+        posted = false;
+        posts.clear();
+        if (hidden || isOverheard(item)) continue;
+        const text = typeof body.display === "string" && body.display.trim() ? body.display : (item.text ?? "");
+        emit("user", text, attachmentIds(body.attachments), item.createdAt, null, typedBy(item));
+      } else if (item.kind === "ToolCall" && body.action === "post") {
+        if (item.callId) posts.set(item.callId, item);
+      } else if (item.kind === "ToolResult") {
+        const callId = item.callId ?? "";
+        const post = posts.get(callId);
+        if (!post || post.turnId !== item.turnId || post.seq >= item.seq) continue;
+        posts.delete(callId);
+        if (item.isError === true || body.ok === false) continue;
+        posted = true;
+        if (!post.turnId || hidden || isHidden(post)) continue;
+        const text = typeof post.body.text === "string" ? post.body.text : "";
+        emit("assistant", text, attachmentIds(body.files), post.createdAt, item.turnId);
+      } else if (isAgentReply(item)) {
+        emit(
+          "assistant",
+          posted ? "" : (item.text ?? ""),
+          deliveredAttachments.get(item.seq) ?? [],
+          item.createdAt,
+          item.turnId,
+        );
+        posted = false;
+        posts.clear();
+      } else if (!hidden && item.kind === "AgentMessage" && item.variant === "files_delivered") {
+        const ids = attachmentIds(body.files);
+        const last = messages.at(-1);
+        if (ids.length && last?.role === "assistant")
+          last.attachmentIds = [...new Set([...(last.attachmentIds ?? []), ...ids])];
+        else emit("assistant", "", ids, item.createdAt);
+      }
     }
-  }
-  return messages;
+  };
+  return { messages, read, openPosts: () => [...posts.keys()] };
 }
