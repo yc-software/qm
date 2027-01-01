@@ -146,7 +146,7 @@ export function createLoopIngress(deps: LoopIngressDeps) {
           const entry = ledgerEntry(raw, prior);
           if (!entry) return [];
           if (prior && (entry.sourceAt ?? 0) > (prior.sourceAt ?? 0)) refreshed.push(prior.id);
-          return [entry];
+          return [source.kind === "webhook" ? { ...entry, webhookOrigin: true as const } : entry];
         });
         if ((await deps.outputs.byItem(refreshed)).some(awaitingConfirmation))
           throw new Error("Confirm the previous output before refreshing this conversation");

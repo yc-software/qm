@@ -64,7 +64,7 @@ import { actorAssertionActive } from "../identity/identity-service.ts";
 import type { PublishedApp } from "../deploy/deploy-store.ts";
 import { errMessage, reportFailureAs, swallow, swallowAs } from "../util/errors.ts";
 import { adminSessionUrl } from "../util/admin-links.ts";
-import { isSessionTurn, sessionTurnOrigin, withMessageId } from "../core/turn-origin.ts";
+import { fromWebhook, isSessionTurn, sessionTurnOrigin, withMessageId } from "../core/turn-origin.ts";
 import { entitledScopes, isOwnScopeBotWork, loadsScopeContext } from "../resolution/context-filter.ts";
 import { reachDirectory, resolveReachTarget, type ReachResolution, type ReachTarget } from "../reach/reach.ts";
 import { createSurfaceContextPuller } from "./surface-context-puller.ts";
@@ -205,6 +205,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       requestId: key,
       sessionId: session.id,
       ...(r.kind === "approval" ? { kind: r.kind } : {}),
+      ...(fromWebhook(r.request?.origin) ? { webhookOrigin: true } : {}),
       ...approvalDetails(r),
     }));
   }

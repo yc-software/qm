@@ -74,11 +74,12 @@ test("cron credential approval resumes the original fire once and delivers to th
   };
   await f.crons.setDestination(f.cron.id, destination);
 
-  await fireAskResolution(f.deps, f.ask);
+  await fireAskResolution(f.deps, { ...f.ask, webhookOrigin: true });
   await fireAskResolution(f.deps, f.ask);
 
   assert.equal(f.requests.length, 1);
   const request = f.requests[0]!;
+  assert.equal(automationOrigin(request)?.webhookOrigin, true);
   assert.equal(request.origin?.kind, "automation");
   assert.equal(request.actor.externalId, "U_ALICE");
   assert.equal(request.conversation.threadRef, f.ask.requesterThreadRef);

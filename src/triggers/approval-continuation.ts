@@ -35,6 +35,7 @@ export function createApprovalContinuation(
       approval: decision,
       ...(origin?.destination ? { destination: origin.destination } : {}),
       ...(origin?.requireCronApprovals ? { requireCronApprovals: true } : {}),
+      ...(origin?.webhookOrigin ? { webhookOrigin: true } : {}),
       ...(request.botActor ? { botActor: true } : {}),
     }).catch(reportFailureAs("approval continuation", undefined, decision.requestId));
     return { status: "queued" };

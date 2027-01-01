@@ -32,8 +32,9 @@ function setup(now = Date.now) {
       },
     },
   });
-  const create = () =>
+  const create = (webhookOrigin?: true) =>
     harness.create({
+      webhookOrigin,
       owner: "U1",
       createdBy: "U1",
       ownerScopeId: scopeId("personal", "U1"),
@@ -57,7 +58,7 @@ const until = async (check: () => boolean) => {
 
 test("a bridge sync acks its events once, wakes the conversation on a question and hands back commands", async () => {
   const { harness, calls, deliveries, create } = setup();
-  const s = await create();
+  const s = await create(true);
   const events = [
     { seq: 1, at: 1, kind: "started", sessionId: "cc-1" },
     { seq: 2, at: 2, kind: "progress", tool: "AskUserQuestion", input: { questions: [{ question: "Which test?" }] } },
@@ -70,6 +71,7 @@ test("a bridge sync acks its events once, wakes the conversation on a question a
   await until(() => calls.length > 0);
   assert.equal(calls.length, 1);
   assert.equal(calls[0]!.conversation.threadRef, "thread-1");
+  assert.partialDeepStrictEqual(calls[0]!.origin, { kind: "automation", webhookOrigin: true });
   assert.match(calls[0]!.text, /Which test\?/);
 
   const waiting = harness.sync((await harness.get(s.id))!, { events, commandCursor: 0, wait: true });

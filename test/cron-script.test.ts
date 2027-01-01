@@ -7,7 +7,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "./support/build-app.ts";
-import { selectDefaultSandbox } from "./support/default-sandbox.ts";
+import { creatorComputer, selectDefaultSandbox } from "./support/default-sandbox.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { createControlService } from "../src/api/control-service.ts";
 import type { CronScript } from "../src/triggers/types.ts";
@@ -39,6 +39,38 @@ async function setup() {
   const control = createControlService(built.app, built.scheduler);
   return { built, control: { ...control, createCron: control.createCron.bind(control, testTenant) } };
 }
+
+test("script trials and scheduled work retain the caller's computer restrictions", async () => {
+  const { built, control } = await setup();
+  const box = await creatorComputer(built, OWNER, HOME);
+  const script = { command: "true", sandboxId: box.id };
+  const task = { schedule: { everyMs: 3_600_000 }, action: "check", session: false };
+  const webhook = { ...claims(), origin: "webhook" as const };
+  const refused = (result: unknown) => assert.match(JSON.stringify(result), /acts as the person who created it/);
+  refused(await control.createCron({ ...task, script }, webhook));
+  const own = await control.createCron({ ...task, script }, claims());
+  assert.ok(own.ok);
+  refused(await control.patchCron(own.cron.id, { script: { ...script, command: "echo check" } }, webhook));
+  const latest = async () => (await built.crons.listFires(own.cron.id)).runs.at(-1);
+  await runNowSettled(built.scheduler, own.cron.id);
+  assert.equal((await latest())?.status, "silent");
+  assert.ok((await control.patchCron(own.cron.id, { action: "check again" }, webhook)).ok);
+  await runNowSettled(built.scheduler, own.cron.id);
+  refused(await latest());
+  const ordinary = await control.createCron({ ...task, script: { command: "true" } }, webhook);
+  assert.ok(ordinary.ok && ordinary.cron.webhookOrigin);
+  refused(await control.patchCron(ordinary.cron.id, { script }, claims()));
+  const plain = await built.crons.create({ ...task, owner: OWNER, createdBy: OWNER, ownerScopeId: HOME });
+  const copy = await built.crons.create({ ...plain, sharedFrom: plain.id });
+  assert.partialDeepStrictEqual(await control.noteCron(plain.id, "hi", webhook), { code: "forbidden" });
+  const marks = () => Promise.all([plain, copy].map(async ({ id }) => (await built.crons.get(id))?.webhookOrigin));
+  await control.patchCron(plain.id, { enabled: false }, webhook);
+  assert.deepEqual(await marks(), [undefined, undefined]);
+  await control.setCronEnabled(plain.id, true, webhook);
+  assert.deepEqual(await marks(), [true, undefined]);
+  await control.patchCron(plain.id, { action: "v2" }, webhook);
+  assert.deepEqual(await marks(), [true, true]);
+});
 
 async function fireOnce(script: CronScript) {
   const { built, control } = await setup();

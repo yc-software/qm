@@ -17,6 +17,28 @@ export function spokenByPerson(origin: TurnOrigin): boolean {
   return origin.kind === "human" || (origin.kind === "ambient" && origin.live === true);
 }
 
+export function fromWebhook(origin: TurnOrigin | undefined): boolean {
+  return origin?.kind === "automation" && origin.webhookOrigin === true;
+}
+
+export function asWebhookWork(origin: TurnOrigin | undefined): Extract<TurnOrigin, { kind: "automation" }> {
+  return { ...(origin?.kind === "automation" ? origin : { kind: "automation" }), webhookOrigin: true };
+}
+
+export function webhookMark(caller: { origin?: string; webhookOrigin?: true } | null | undefined): {
+  webhookOrigin?: true;
+} {
+  return caller?.webhookOrigin || caller?.origin === "webhook" ? { webhookOrigin: true } : {};
+}
+
+export function webhookEditMark(
+  caller: Parameters<typeof webhookMark>[0],
+  { enabled, archived, state, ...content }: { enabled?: boolean; archived?: boolean; state?: string },
+): ReturnType<typeof webhookMark> {
+  const stops = enabled === false || archived === true || (state !== undefined && state !== "enabled");
+  return stops && Object.keys(content).length === 0 ? {} : webhookMark(caller);
+}
+
 function sentViaToken(origin: TurnOrigin): boolean {
   return origin.kind === "human" && origin.viaToken === true;
 }

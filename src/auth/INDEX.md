@@ -19,6 +19,7 @@ Primitives that prove who is calling core. Nothing here decides which route acce
 - `src/auth/self-read-audience.ts#selfReadAudience`: classifies a caller as in their own private conversation or in a room; called from API routes and services (for example `src/api/control-service.ts#selfReadAudience`).
 - `src/auth/self-read-audience.ts#canManageWatchers`: whether a token may list and set up watches; gates `src/api/routes/watchers.ts#manage` and whether the agent API catalog lists the watcher routes (`src/api/agent-api-catalog.ts#canManageWatchers`). True only for a token with `personAuthority`, no `botActor` and no `deployment`, either in their own private conversation with `ownerConnections`, or in an internal-only group room.
 - Authority helpers in `src/auth/capability-token.ts`: `asOrgAdmin`, `asScopeAdmin`, `personOrOwningBot`, `botWorkInPersonsName`. Callers are in `src/api/` and a few services (for example `src/deploy/deploy-service.ts#personOrOwningBot`).
+- `CapabilityClaims.webhookOrigin` (`src/auth/capability-token.ts#webhookOrigin?: true`) says the turn is webhook work. `origin` stays the session's own. Read both through `src/core/turn-origin.ts#webhookMark`.
 
 ## Can and can't
 

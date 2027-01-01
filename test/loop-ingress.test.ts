@@ -49,7 +49,7 @@ async function world() {
         _cronId: string | undefined,
         options?: { enumerate?: boolean },
       ) => {
-        assert.equal(options?.enumerate, false);
+        assert.deepEqual(options, { enumerate: false }, "only the items carry a webhook's mark");
         fires.push(loopId);
         for (const item of await items.queued(loopId))
           await items.recordAction(item.id, { kind: "reviewed", outcome: "dismissed" });
@@ -88,6 +88,7 @@ test("signed webhooks persist before ack, survive restart, deduplicate, and bypa
   assert.equal(w.fires.length, 1);
   const [item] = await w.items.byLoop(w.loop.id);
   assert.deepEqual(item?.sourcePayload?.event, { title: "New ticket", text: "Review this" });
+  assert.equal(item?.webhookOrigin, true);
   assert.ok((await w.deliveries.all())[0]?.completedAt);
   await restarted.receive(source.id, req);
   await restarted.process(source.id);
@@ -169,6 +170,7 @@ test("Slack validates signatures, challenge, workspace, channels, bot exclusion 
   });
   assert.equal(items[0]?.sourcePayload?.context, undefined);
   assert.equal(items[0]?.sourcePayload?.snippet, event.event.text);
+  assert.equal(items[0]?.webhookOrigin, undefined, "a Slack source is not webhook work");
 });
 
 test("concurrent workers only fire a durable event once", async () => {

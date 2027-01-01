@@ -1,6 +1,6 @@
 import { inTenant } from "../tenants/claim.ts";
 import type { ModelAccount } from "../resolution/config-store.ts";
-import { isSystemActor, personaSlackAccount } from "../types.ts";
+import { type PendingApproval, isSystemActor, personaSlackAccount } from "../types.ts";
 import { AUTOMATION_SESSION_SURFACES } from "../../plugins/chassis/src/session-surfaces.ts";
 import { surfaceClient } from "../../plugins/chassis/src/client-surface.ts";
 import { externalSlackRequestAllowed } from "../resolution/external-slack.ts";
@@ -40,6 +40,7 @@ import type { OrchestratorInput } from "../core/orchestrator.ts";
 import { replayableRequest } from "../core/orchestrator/turn-helpers.ts";
 import { rosterChanged } from "../core/orchestrator/admit.ts";
 import {
+  fromWebhook,
   desktopClientForTurn,
   isOwnWork,
   isPersonAuthored,
@@ -373,6 +374,7 @@ export function createTurnMethods(
         const liveRoot = liveLinked && (liveLinked === true ? live.id : liveLinked.sourceRunId);
         if (linked && (linked === true || linked.sourceRunId !== liveRoot)) return null;
         const liveOrigin = live.request.origin;
+        if (fromWebhook(record.request?.origin) !== fromWebhook(liveOrigin)) return null;
         if (
           !samePerson(live.request.actor.id, actorId) ||
           isSessionTurn(live.request) ||
@@ -405,7 +407,9 @@ export function createTurnMethods(
         const shown = session
           ? await pendingApprovalForSession(session.id, { blockingOnly: false, viewer: actor.id })
           : [];
-        const runnable = new Set(shown.filter((a) => a.executesOnApprove).map((a) => a.requestId));
+        const decided = shown.find((a) => a.requestId === decision.requestId);
+        const joins = (a: PendingApproval) => !decision.approved || a.webhookOrigin === decided?.webhookOrigin;
+        const runnable = new Set(shown.filter((a) => a.executesOnApprove && joins(a)).map((a) => a.requestId));
         runnable.delete(decision.requestId);
         const also = [...new Set(asked)].filter((requestId) => runnable.has(requestId));
         req = { ...req, approval: also.length ? { ...decision, also } : decision };

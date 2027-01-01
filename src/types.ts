@@ -457,6 +457,7 @@ export type TurnOrigin =
       kind: "automation";
       requireCronApprovals?: true;
       mixedAmbientBatch?: true;
+      webhookOrigin?: true;
       requiredGrantId?: string;
       watch?: WatchBinding;
       screenData?: string;
@@ -607,6 +608,7 @@ export interface PendingApproval extends ApprovalDisclosure {
   blocksInput?: boolean;
   kind?: "approval" | "input";
   executesOnApprove?: boolean;
+  webhookOrigin?: true;
   call?: ApprovedToolCallSpec & { complete?: true };
   grantCovers?: string;
   grantCaution?: string;

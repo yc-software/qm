@@ -34,6 +34,7 @@ import { currentTenant, type Tenant } from "../tenants/context.ts";
 
 const conflicts = {
   ownership: "ownership or destination changed",
+  webhook: "was made or changed by webhook work; delete it and create it again",
   submission: "has different submission limits",
   head: "has a different or unverified read-only head",
   inactive: "is stopped, expired or has no next run",
@@ -67,6 +68,7 @@ export interface CreateCronInput extends CreateTriggerInput {
 }
 
 export interface CronPatch {
+  webhookOrigin?: true;
   expectedAuthority?: Pick<Cron, "owner" | "ownerScopeId">;
   titleEditor?: string;
   runtime?: Cron["runtime"];
@@ -222,6 +224,7 @@ function cronFields(patch: CronPatch): Partial<Cron> {
   if (patch.forkedAt !== undefined) fields.forkedAt = patch.forkedAt;
   if (patch.sharedFrom === null) fields.sharedFrom = undefined;
   if (patch.fullAutonomy !== undefined) fields.fullAutonomy = patch.fullAutonomy ?? undefined;
+  if (patch.webhookOrigin) fields.webhookOrigin = true;
   return fields;
 }
 
@@ -259,6 +262,7 @@ export function createCronStore(
               ...(input.runtime ? [contentPart(input.runtime)] : []),
               ...(input.script ? [contentPart(input.script)] : []),
               ...(input.sharedFrom ? [contentPart(input.sharedFrom)] : []),
+              ...(input.webhookOrigin ? ["webhook"] : []),
             ]);
       const cron = await createDeduped<Cron>(backing, contentId, (id) => ({
         ...buildTriggerBase(input, id, input.watchCreatedAt ?? now),
@@ -290,6 +294,7 @@ export function createCronStore(
           contentPart(cron.destination) !== contentPart(input.destination)
         )
           throw new WatchConflict(contentId, "ownership");
+        if (cron.webhookOrigin && !input.webhookOrigin) throw new WatchConflict(contentId, "webhook");
         assertWatch(cron);
         if (cron.watchSubmitSha !== input.watchSubmitSha) throw new WatchConflict(contentId, "submission");
         if (input.watchedHeadSha !== undefined && cron.watchedHeadSha !== input.watchedHeadSha)
@@ -360,6 +365,7 @@ export function createCronStore(
               else Object.assign(next, { [key]: sourceNext[key] });
             }
             if (next.message !== undefined || !next.action?.trim()) delete next.runtime;
+            if (sourceNext.webhookOrigin) next.webhookOrigin = true;
             delete next.ownerTitleHash;
             delete next.fullAutonomy;
             assertCronRuntime(next);

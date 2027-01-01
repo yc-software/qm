@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { Cron } from "../../triggers/types.ts";
 import type { Loop, LoopItem, LoopSourcePayload } from "../../loops/types.ts";
 import { isAccountType } from "../../connectors/oauth.ts";
+import { webhookMark } from "../../core/turn-origin.ts";
 import { canonicalJson } from "../../../cli/src/canonical-json.ts";
 import { errMessage } from "../../util/errors.ts";
 import { MAX_INBOUND_FILES } from "../../core/attachments.ts";
@@ -148,7 +149,11 @@ async function ingestItems(ctx: ApiCtx): Promise<void> {
     if ("error" in parsed) {
       return sendJson(ctx.res, 400, { error: "bad_request", message: `items[${at}]: ${parsed.error}` });
     }
-    entries.push(sessionId && parsed.proposal ? { ...parsed, proposal: { ...parsed.proposal, sessionId } } : parsed);
+    entries.push({
+      ...parsed,
+      ...(sessionId && parsed.proposal ? { proposal: { ...parsed.proposal, sessionId } } : {}),
+      ...webhookMark(ctx.capability),
+    });
   }
   sendJson(ctx.res, 200, await deps.items.ingest(entries));
 }
@@ -182,6 +187,12 @@ async function ownerInstructs(ctx: ApiCtx, loop: Loop, actorId: string): Promise
     message: "a loop's agent works with its owner's authority, so only its owner can instruct it",
   });
   return false;
+}
+
+async function carriedItem(ctx: ApiCtx, deps: LoopServiceDeps, item: LoopItem): Promise<LoopItem> {
+  const mark = webhookMark(ctx.capability);
+  if (mark.webhookOrigin && !item.webhookOrigin) await deps.items.markWebhookOrigin(item.id);
+  return { ...item, ...mark };
 }
 
 const IMAGE_MAX_BYTES = 8_000_000;
@@ -297,6 +308,7 @@ async function actOnItem(ctx: ApiCtx): Promise<void> {
     if (!data) return sendJson(ctx.res, 400, { error: "bad_request", message: "proposal is not valid for this item" });
     if (expectedAt !== undefined && item.proposal && item.proposal.at !== expectedAt) return draftChanged();
     if (sameProposalData(item, data)) return sendJson(ctx.res, 200, await itemDetail(ctx, deps, loop, item));
+    await carriedItem(ctx, deps, item);
     const next = await deps.items.setProposal(
       item.id,
       { data, by: proposalAuthor },
@@ -334,6 +346,7 @@ async function actOnItem(ctx: ApiCtx): Promise<void> {
   }
 
   if (kind === "reopen") {
+    await carriedItem(ctx, deps, item);
     const next = await deps.items.reopen(item.id);
     if (!next) return sendJson(ctx.res, 409, { error: "conflict", message: "this item is not dismissed" });
     return sendJson(ctx.res, 200, await itemDetail(ctx, deps, loop, next));
@@ -352,6 +365,7 @@ async function actOnItem(ctx: ApiCtx): Promise<void> {
     const data = proposalFrom(item, args.proposal);
     if (!data) return sendJson(ctx.res, 400, { error: "bad_request", message: "proposal is not valid for this item" });
     if (!sameProposalData(item, data)) {
+      await carriedItem(ctx, deps, item);
       const revised = await deps.items.setProposal(
         item.id,
         { data, by: proposalAuthor },
@@ -402,7 +416,7 @@ async function actOnItem(ctx: ApiCtx): Promise<void> {
 
   if (!(await requireLoopAuthority(ctx, deps, loop))) return;
   if (!(await ownerInstructs(ctx, loop, loaded.actorId))) return;
-  const turn = await deps.fire.itemAction(loop, item, kind, args);
+  const turn = await deps.fire.itemAction(loop, await carriedItem(ctx, deps, item), kind, args);
   if (!turn.ok) {
     return sendJson(ctx.res, 502, { error: "action_failed", message: turn.userNote ?? "the agent turn did not run" });
   }
@@ -456,7 +470,7 @@ async function followUpOnItem(ctx: ApiCtx): Promise<void> {
   try {
     const next = await deps.fire.followUp(
       loop,
-      item,
+      await carriedItem(ctx, deps, item),
       message || "Please review the attached files.",
       loaded.actorId,
       options,
