@@ -70,6 +70,14 @@ test("script trials and scheduled work retain the caller's computer restrictions
   assert.ok(ordinary.ok && ordinary.cron.webhookOrigin);
   const patch = await control.patchCron(ordinary.cron.id, { script }, claims());
   assert.match(patch.ok ? "" : patch.message, /acts as the person who created it/);
+  const plain = await control.createCron(task, claims());
+  assert.ok(plain.ok);
+  const note = await control.noteCron(plain.cron.id, "from a webhook", webhook);
+  assert.equal(note.ok ? "" : note.code, "forbidden");
+  const paused = await control.patchCron(plain.cron.id, { enabled: false }, webhook);
+  assert.ok(paused.ok && !paused.cron.webhookOrigin);
+  const resumed = await control.setCronEnabled(plain.cron.id, true, webhook);
+  assert.ok(resumed.ok && resumed.cron.webhookOrigin);
 });
 
 async function fireOnce(script: CronScript) {

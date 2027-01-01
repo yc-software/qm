@@ -136,7 +136,7 @@ async function agent(opts?: {
 
 test("new output wakes the agent as a first-class live turn in the arming conversation", async () => {
   const h = await agent();
-  const m = await h.arm();
+  const m = await h.arm({ webhookOrigin: true });
   h.append("p-1", "compiling...\n");
   await h.poller.tick();
 
@@ -147,6 +147,7 @@ test("new output wakes the agent as a first-class live turn in the arming conver
   assert.match(h.calls[0]?.text ?? "", /compiling\.\.\./);
   assert.match(h.calls[0]?.text ?? "", /watching background job p-1/);
   assert.equal(automationOrigin(h.calls[0])?.screenData, "compiling...\n");
+  assert.equal(automationOrigin(h.calls[0])?.webhookOrigin, true);
   assert.doesNotMatch(automationOrigin(h.calls[0])?.screenData ?? "", /Act on this|watching background job/);
   assert.equal(h.calls[0]?.surfaceTools, true);
   assert.equal(h.calls[0]?.addressed, true);
@@ -164,26 +165,6 @@ test("new output wakes the agent as a first-class live turn in the arming conver
   const after = await h.monitors.get(m.id);
   assert.equal(after?.cursor, "compiling...\n".length);
   assert.equal(after?.enabled, true);
-});
-
-test("a watch armed by webhook work wakes with the webhook restriction, separate from a member's watch", async () => {
-  const h = await agent();
-  const arm = (webhookOrigin?: true) =>
-    createMonitorBroker({
-      store: h.monitors,
-      registry: h.processes,
-      readOutputTail: async () => ({ outputTail: "" }),
-      scopeId: SCOPE,
-      owner: "U1",
-      ownerScopeId: SCOPE,
-      threadRef: "thread-1",
-      webhookOrigin,
-    }).watch("p-1");
-  await arm();
-  await arm(true);
-  h.append("p-1", "done\n");
-  await h.poller.tick();
-  assert.deepEqual(h.calls.map((call) => automationOrigin(call)?.webhookOrigin === true).sort(), [false, true]);
 });
 
 test("the wake is an escaped <wake> envelope the job's output cannot break out of", async () => {

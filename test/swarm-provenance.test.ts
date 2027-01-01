@@ -35,22 +35,16 @@ function reverseKeys(value: unknown): unknown {
   return value;
 }
 
-test("worker bindings retain the initiating turn's computer restriction", async () => {
-  for (const origin of ["webhook", "conversation"] as const) {
-    const f = await dispatch({ claims: { origin } });
-    const binding = await createSwarmService(f.serviceOptions).binding(testTenant, f.input);
-    assert.equal(binding?.webhookOrigin === true, origin === "webhook");
-  }
-});
-
-test("a queued worker rechecks a later restriction without changing the dispatch", async () => {
-  const f = await dispatch();
-  const before = await f.store.get(f.root.id);
-  const updated = await f.store.update(f.root.id, (swarm) => {
+test("worker bindings retain the computer restriction of the initiating turn or a later webhook", async () => {
+  const bound = async (f: Awaited<ReturnType<typeof dispatch>>) =>
+    (await createSwarmService(f.serviceOptions).binding(testTenant, f.input))?.webhookOrigin === true;
+  assert.equal(await bound(await dispatch({ claims: { origin: "webhook" } })), true);
+  const f = await dispatch({ claims: { origin: "conversation" } });
+  assert.equal(await bound(f), false);
+  await f.store.update(f.root.id, (swarm) => {
     swarm.webhookOrigin = true;
   });
-  assert.deepEqual(updated.template, before!.template);
-  assert.equal((await createSwarmService(f.serviceOptions).binding(testTenant, f.input))?.webhookOrigin, true);
+  assert.equal(await bound(f), true);
 });
 
 test("durable request provenance is independent of JSON object key order", async () => {

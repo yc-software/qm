@@ -316,9 +316,7 @@ export function createMessagingMethods(
     async setCronFireNote(id, note, by) {
       const before = await deps.crons.get(id);
       if (!before) return "missing";
-      const outcome = await deps.crons.setFireNote(id, note, {
-        editor: by.actorId,
-      });
+      const outcome = await deps.crons.setFireNote(id, note, { editor: by.actorId });
       if (outcome === "applied") auditCron("cron_note", before, by);
       return outcome;
     },

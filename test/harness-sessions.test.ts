@@ -58,7 +58,7 @@ const until = async (check: () => boolean) => {
 
 test("a bridge sync acks its events once, wakes the conversation on a question and hands back commands", async () => {
   const { harness, calls, deliveries, create } = setup();
-  const s = await create();
+  const s = await create(true);
   const events = [
     { seq: 1, at: 1, kind: "started", sessionId: "cc-1" },
     { seq: 2, at: 2, kind: "progress", tool: "AskUserQuestion", input: { questions: [{ question: "Which test?" }] } },
@@ -71,6 +71,7 @@ test("a bridge sync acks its events once, wakes the conversation on a question a
   await until(() => calls.length > 0);
   assert.equal(calls.length, 1);
   assert.equal(calls[0]!.conversation.threadRef, "thread-1");
+  assert.partialDeepStrictEqual(calls[0]!.origin, { kind: "automation", webhookOrigin: true });
   assert.match(calls[0]!.text, /Which test\?/);
 
   const waiting = harness.sync((await harness.get(s.id))!, { events, commandCursor: 0, wait: true });
@@ -102,13 +103,6 @@ test("a bridge sync acks its events once, wakes the conversation on a question a
   });
   const [edit] = await deliveries.pending("slack");
   assert.equal(edit?.destination.edit?.messageTs, "9.9");
-});
-
-test("a session webhook work started wakes with the webhook restriction", async () => {
-  const { calls, create, sync } = setup();
-  await sync((await create(true)).id, [{ seq: 1, kind: "turn_done" }]);
-  await until(() => calls.length > 0);
-  assert.partialDeepStrictEqual(calls[0]?.origin, { kind: "automation", webhookOrigin: true });
 });
 
 test("a long tool input reaches a waiting reader clipped but still structured", async () => {
