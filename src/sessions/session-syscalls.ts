@@ -5,6 +5,7 @@ import {
   isPersonAuthored,
   isSessionTurn,
   sessionTurnOrigin,
+  webhookMark,
 } from "../core/turn-origin.ts";
 import type { FeatureFlagStore } from "../feature-flags.ts";
 import type { ScopePinResult } from "../api/app-types.ts";
@@ -1670,7 +1671,10 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           const out = await conversations
             .start(binding.request.actor.id, {
               scopeId: binding.scopeId,
-              origin: binding.request.origin,
+              origin:
+                webhookMark(binding.capability).webhookOrigin && !fromWebhook(binding.request.origin)
+                  ? { kind: "automation", webhookOrigin: true }
+                  : binding.request.origin,
               sessionSenderId: binding.session.id,
               ...(binding.request.runId ? { delegatingRunId: binding.request.runId } : {}),
               ...(input.fork ? { forkOf: binding.session.id } : {}),

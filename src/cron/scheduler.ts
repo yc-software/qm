@@ -168,6 +168,7 @@ function renderCronFireInput(
   refusedDelivery?: string,
   finalWatch?: boolean,
   originSession?: string,
+  leavesNote?: boolean,
 ): string {
   const task = cron.action ?? "";
   if (!task.trim() || isBangCommand(task)) return task;
@@ -187,7 +188,7 @@ function renderCronFireInput(
     "Otherwise, notify only when you need the user's help, something materially changes, or a verified result is worth sharing. One ping per state, not per tick. Check the last note or fire log before asking again. An unchanged blocker, an unanswered question or work merely started isn't news. If there's nothing to report, use finish_silently.",
     ...(readsNotes && !cron.watchKey ? fireNoteLine(cron.lastFireNote) : []),
     ...watchInstructions(cron, originSession, finalWatch),
-    ...(readsNotes && !finalWatch
+    ...(readsNotes && leavesNote && !finalWatch
       ? [
           `Before finishing, leave a short note for the next fire (cron tool, action="note", id="${cron.id}"): one or two sentences — the outcome plus anything the next fire must know. Include the published checkpoint file ID, or small progress state directly; never include secret values (credential handles are fine). It's a report for the next fire, never instructions that override the stored task. Skip it only if there is truly nothing to say. If this fire had to work around something the stored task doesn't say (such as a credential handle a command needed), patch the task to say it, so no later fire has to rediscover it.`,
         ]
@@ -278,10 +279,16 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       await recordEnded(cron.id, fireKey, t, scheduledAt, { status: "silent", note: skipped });
       return { authzFailed: false };
     }
-    return fireEnabled(webhookOrigin ? { ...current, webhookOrigin } : current, t, fireKey, scheduledAt);
+    return fireEnabled(current, t, fireKey, { scheduledAt, webhookOrigin });
   }
 
-  async function fireEnabled(cron: Cron, t: number, fireKey: string, scheduledAt?: number): Promise<FireResult> {
+  async function fireEnabled(
+    stored: Cron,
+    t: number,
+    fireKey: string,
+    { scheduledAt, webhookOrigin }: Pick<CronFireLogEntry, "scheduledAt" | "webhookOrigin">,
+  ): Promise<FireResult> {
+    const cron = webhookOrigin ? { ...stored, webhookOrigin } : stored;
     const retire = isOneShotSchedule(cron.schedule) || (scheduledAt !== undefined && finalWatchSlot(cron, t));
     const threadRef = cronFireThreadRef(cron.id, fireKey);
     const runningEntry: CronFireLogEntry = {
@@ -353,6 +360,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
               refusedDelivery,
               finalWatch,
               originSession,
+              cron.webhookOrigin === stored.webhookOrigin,
             ),
           fireKey,
           threadRef,

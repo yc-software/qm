@@ -190,7 +190,9 @@ async function ownerInstructs(ctx: ApiCtx, loop: Loop, actorId: string): Promise
 }
 
 async function carriedItem(ctx: ApiCtx, deps: LoopServiceDeps, item: LoopItem): Promise<LoopItem> {
-  return webhookMark(ctx.capability).webhookOrigin ? ((await deps.items.markWebhookOrigin(item.id)) ?? item) : item;
+  const mark = webhookMark(ctx.capability);
+  if (mark.webhookOrigin) await deps.items.markWebhookOrigin(item.id);
+  return { ...item, ...mark };
 }
 
 const IMAGE_MAX_BYTES = 8_000_000;

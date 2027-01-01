@@ -21,8 +21,10 @@ export function fromWebhook(origin: TurnOrigin | undefined): boolean {
   return origin?.kind === "automation" && origin.webhookOrigin === true;
 }
 
-export function webhookMark(caller: { origin?: string } | null | undefined): { webhookOrigin?: true } {
-  return caller?.origin === "webhook" ? { webhookOrigin: true } : {};
+export function webhookMark(caller: { origin?: string; webhookOrigin?: true } | null | undefined): {
+  webhookOrigin?: true;
+} {
+  return caller?.webhookOrigin || caller?.origin === "webhook" ? { webhookOrigin: true } : {};
 }
 
 function sentViaToken(origin: TurnOrigin): boolean {

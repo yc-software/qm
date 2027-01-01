@@ -827,7 +827,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
         return {
           ok: false,
           code: "forbidden",
-          message: `cron ${id} wasn't created or changed by a webhook, so a run a webhook started can't leave it a note — put the outcome in your reply instead`,
+          message: `cron ${id} wasn't created or changed by a webhook, so a run a webhook started can't leave it a note. Its fire log already records how this run went`,
         };
       }
       const fireEntry = ownFire ? await app.latestCronFireForThread(id, capability.threadRef!) : undefined;

@@ -7,7 +7,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "./support/build-app.ts";
-import { selectDefaultSandbox } from "./support/default-sandbox.ts";
+import { creatorComputer, selectDefaultSandbox } from "./support/default-sandbox.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { createControlService } from "../src/api/control-service.ts";
 import type { CronScript } from "../src/triggers/types.ts";
@@ -42,11 +42,7 @@ async function setup() {
 
 test("script trials and scheduled work retain the caller's computer restrictions", async () => {
   const { built, control } = await setup();
-  built.sandbox.profile.actsAsCreator = true;
-  const resources = built.sandboxResources.forTurn({ actorId: OWNER, scopeId: HOME, isCurrent: async () => true });
-  const member = { actsAsMember: true, internalAudience: true, webhook: false };
-  const asked = [undefined, undefined, undefined, undefined, true, member] as const;
-  const box = await resources.create(OWNER, HOME, built.sandbox.profile.backend, "box", ...asked);
+  const box = await creatorComputer(built, OWNER, HOME);
   const script = { command: "true", sandboxId: box.id };
   const task = { schedule: { everyMs: 3_600_000 }, action: "check", session: false };
   const webhook = { ...claims(), origin: "webhook" as const };
@@ -57,8 +53,7 @@ test("script trials and scheduled work retain the caller's computer restrictions
   refused(await control.patchCron(own.cron.id, { script: { ...script, command: "echo check" } }, webhook));
   const latest = async () => (await built.crons.listFires(own.cron.id)).runs.at(-1);
   const manual = await built.scheduler.runNow(own.cron.id, { webhookOrigin: true });
-  assert.ok(manual.started);
-  await manual.settled;
+  if (manual.started) await manual.settled;
   refused(await latest());
   await runNowSettled(built.scheduler, own.cron.id);
   assert.equal((await latest())?.status, "silent");

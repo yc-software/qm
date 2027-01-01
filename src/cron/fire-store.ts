@@ -50,12 +50,9 @@ const FIRE_COLUMN_DEFS: readonly FireColumn[] = [
 ];
 
 const FIRE_COLUMNS = FIRE_COLUMN_DEFS.map((c) => c.name).join(", ");
-const VALUE_COLUMN_DEFS = FIRE_COLUMN_DEFS.filter((c) => c.name !== "cron_id" && c.name !== "fire_key");
-const UPSERT_SET = VALUE_COLUMN_DEFS.map((c) =>
-  c.name === "webhook_origin"
-    ? "webhook_origin = cron_fires.webhook_origin OR EXCLUDED.webhook_origin"
-    : `${c.name} = EXCLUDED.${c.name}`,
-).join(", ");
+const INSERT_ONLY = new Set(["cron_id", "fire_key", "webhook_origin"]);
+const VALUE_COLUMN_DEFS = FIRE_COLUMN_DEFS.filter((c) => !INSERT_ONLY.has(c.name));
+const UPSERT_SET = VALUE_COLUMN_DEFS.map((c) => `${c.name} = EXCLUDED.${c.name}`).join(", ");
 
 const UPSERT_FIRE = `INSERT INTO cron_fires (${FIRE_COLUMNS})
    VALUES (${FIRE_COLUMN_DEFS.map((_c, i) => `$${i + 1}`).join(", ")})
