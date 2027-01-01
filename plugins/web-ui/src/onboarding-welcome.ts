@@ -560,7 +560,7 @@ export class OnboardingWelcome extends LitElement {
       this.toolkit ? toolkit === this.toolkit : toolkit !== "slack",
     );
     const name = this.services.find((service) => service.id === this.toolkit)?.name ?? this.toolkit;
-    const empty = name ? `${name} isn’t connected.` : "No other connected apps to show.";
+    const empty = name ? `No ${name} connection to show.` : "No other connected apps to show.";
     let status: TemplateResult | string = empty;
     if (this.connectionError)
       status = html`${this.connectionError}

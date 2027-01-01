@@ -1,10 +1,10 @@
-import { html, type TemplateResult } from "lit";
+import { html, nothing, type TemplateResult } from "lit";
 import { api } from "./core-fetch";
 import { deepLinkPath, UI_BASE } from "./deep-link";
 import { formatMessageTime } from "./message-time";
 import { reportHandledError } from "./browser-errors";
 import { sessionTitle, type TitledSession } from "./sessions";
-import { can } from "./shell-state";
+import { can, impersonating } from "./shell-state";
 import { errMessage } from "../../chassis/src/errors";
 
 interface ApprovalGrant {
@@ -81,14 +81,18 @@ export function approvalGrantRows(redraw: () => void): TemplateResult {
             <div class="settings-row-title" dir="auto">${grant.covers}</div>
             <div class="settings-row-note">${lasts(grant)}</div>
           </div>
-          <button
-            class="btn settings-row-action"
-            type="button"
-            ?disabled=${state.revoking.has(grant.id)}
-            @click=${() => void revoke(grant, redraw)}
-          >
-            Revoke
-          </button>
+          ${
+            impersonating()
+              ? nothing
+              : html`<button
+                  class="btn settings-row-action"
+                  type="button"
+                  ?disabled=${state.revoking.has(grant.id)}
+                  @click=${() => void revoke(grant, redraw)}
+                >
+                  Revoke
+                </button>`
+          }
         </div>
       `,
     )}
