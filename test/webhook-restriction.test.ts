@@ -12,6 +12,7 @@ import { verifyCapabilityToken } from "../src/auth/capability-token.ts";
 import type { OrchestratorInput } from "../src/core/orchestrator.ts";
 import { fromWebhook } from "../src/core/turn-origin.ts";
 import { createScheduler } from "../src/cron/scheduler.ts";
+import { PARENT_INTERRUPT, stopSessionRuns } from "../src/sessions/session-syscalls.ts";
 import { createLoopFireService } from "../src/loops/loop-fire.ts";
 import type { TurnRequest, TurnResult } from "../src/types.ts";
 import { buildApp } from "./support/build-app.ts";
@@ -61,6 +62,7 @@ test("a message, or a conversation started from a webhook's thread, carries the 
     return { context, session: await recordContext(r.sessions, session, { ...context, deliveryTarget: name }) };
   };
   const [sender, target] = [await peer("hook"), (await peer("person")).session];
+  const { session: unhooked } = await peer("typed");
   const request = { ...sender.context, origin: webhookOrigin };
   const { session: helper } = await peer("helper", "agent:main:subagent:helper");
   const { session: opener, context } = await peer("opener");
@@ -73,7 +75,7 @@ test("a message, or a conversation started from a webhook's thread, carries the 
   for (const [binding, { id, threadRef }, mark] of [
     [from, target, true],
     [reply, (await peer("replied")).session, true],
-    [typed, (await peer("typed")).session, false],
+    [typed, unhooked, false],
     [reply, helper, true],
     [watched, opener, true],
   ] as const) {
@@ -88,6 +90,15 @@ test("a message, or a conversation started from a webhook's thread, carries the 
   await r.mailbox.settle(target.id, task!.id);
   const [data] = await read({ kind: "human" });
   assert.deepEqual([task?.peerDepth, data?.id, data?.peerDepth], [1, task!.id, undefined]);
+  for (const [binding, to, mark] of [
+    [from, target, true],
+    [typed, unhooked, undefined],
+  ] as const) {
+    await testSessionSyscalls(r).forTurn(binding).write({ peer: true, wake: false, target: to.id, text: "fyi" });
+    await stopSessionRuns(r, to, { reason: PARENT_INTERRUPT, scope: "run" }, { by: "another", mailbox: r.mailbox });
+    const kept = (await r.mailbox.pending(to.id)).map((mail) => mail.webhookOrigin);
+    assert.deepEqual(kept, [mark, mark, mark], "sent waking, sent quietly and put back when its run is interrupted");
+  }
   const origins: unknown[] = [];
   const start = async (_actor: string, input: object) => ({ session: target, sent: origins.push(input) });
   const api = testSessionSyscalls({ ...r, conversations: { start } as never });

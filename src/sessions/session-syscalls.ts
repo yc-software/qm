@@ -709,6 +709,7 @@ export async function stopSessionRuns(
         senderId: sender,
         actor: run.request.actor,
         ...(run.request.botActor ? { botActor: true } : {}),
+        ...(fromWebhook(run.request.origin) ? { webhookOrigin: true } : {}),
         text: run.request.text,
         createdAt: run.createdAt,
       });
@@ -1368,6 +1369,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                   senderId: binding.session.id,
                   actor: caller.actor,
                   ...(caller.botActor ? { botActor: true } : {}),
+                  ...(fromWebhook(caller.origin) ? { webhookOrigin: true } : {}),
                   createdAt: Date.now(),
                 });
                 const reason = notWoken ? { notWoken } : {};

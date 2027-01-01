@@ -8,7 +8,7 @@ import type { AdvisoryLock } from "../../persistence/advisory-lock.ts";
 import type { Loop, LoopState, LoopTriageConfig } from "../../loops/types.ts";
 import { scopeId, type ScopeId } from "../../types.ts";
 import { asOrgAdmin, type CapabilityClaims } from "../../auth/capability-token.ts";
-import { webhookMark } from "../../core/turn-origin.ts";
+import { webhookEditMark, webhookMark } from "../../core/turn-origin.ts";
 import type { LoopStore, CreateLoopInput, LoopPatch } from "../../loops/loop-store.ts";
 import { DECISION_LEASE_MS, type LoopItemLedger } from "../../loops/item-ledger.ts";
 import type { LoopOutputStore } from "../../loops/output-store.ts";
@@ -436,9 +436,8 @@ async function patchLoop(ctx: ApiCtx): Promise<void> {
     if (!(await requireSignOff(ctx, `Change where loop "${loop.name}" posts`, true))) return;
     patch.destination = destination;
   }
-  if (patch.state === "enabled" || Object.keys(patch).some((key) => key !== "state"))
-    Object.assign(patch, webhookMark(ctx.capability));
-  const updated = Object.keys(patch).length > 0 ? await deps.store.update(loop.id, patch) : loop;
+  const marked = { ...patch, ...webhookEditMark(ctx.capability, patch) };
+  const updated = Object.keys(patch).length > 0 ? await deps.store.update(loop.id, marked) : loop;
   if (!updated) return sendJson(ctx.res, 404, { error: "not_found", message: "no such loop" });
   if (patch.state !== undefined) {
     try {
