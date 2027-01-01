@@ -167,7 +167,8 @@ async function command(ctx: ApiCtx) {
   if (!session) return;
   const parsed = commandBody.safeParse(ctx.body);
   if (!parsed.success) return sendJson(ctx.res, 400, { error: "bad_request", message: parsed.error.message });
-  if (ctx.capability!.origin === "webhook") {
+  const fromWebhook = ctx.capability!.origin === "webhook";
+  if (fromWebhook) {
     const [computer] = session.sandboxId ? await ctx.deps.sandboxResources.getMany([session.sandboxId]) : [];
     const refusal = computer
       ? capabilityComputerRefusal(computer, ctx.capability!)
@@ -176,7 +177,7 @@ async function command(ctx: ApiCtx) {
   }
   const sent = { ...parsed.data, by: "qm", onBehalfOf: ctx.capability!.actorId };
   const continuesRunId = samePerson(session.owner, ctx.capability!.actorId) ? ctx.capability!.runId : undefined;
-  const added = await ctx.deps.harness.command(session.id, sent, continuesRunId);
+  const added = await ctx.deps.harness.command(session.id, sent, continuesRunId, fromWebhook);
   if (!added) return sendJson(ctx.res, 409, { error: "session_ended" });
   return sendJson(ctx.res, 201, { command: added });
 }

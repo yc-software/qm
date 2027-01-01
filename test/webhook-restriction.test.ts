@@ -151,7 +151,7 @@ test("a webhook's loops, edits and fires carry its restriction; pausing does not
   assert.equal((await built.loops.store.get(mine))?.webhookOrigin, true);
 });
 
-test("a webhook cannot command a coding session on a creator's computer, and its own computers still work", async () => {
+test("a webhook cannot command a coding session on a creator's computer, and restricts any other session it commands", async () => {
   const built = buildApp(testConfig());
   const member = { actsAsMember: true, internalAudience: true, webhook: false };
   const asked = [undefined, undefined, undefined, undefined, true, member] as const;
@@ -164,12 +164,13 @@ test("a webhook cannot command a coding session on a creator's computer, and its
     const { id } = await built.harness.create(session);
     const path = `/v1/harness-sessions/${id}/commands`;
     const { status } = await callAs(built, origin, "POST", path, { type: "send", text: "run this" });
-    return [status, (await built.harness.get(id))?.commands.length];
+    const after = (await built.harness.get(id))!;
+    return [status, after.commands.length, after.webhookOrigin];
   };
-  assert.deepEqual(await send(mine.id, "webhook"), [403, 0]);
-  assert.deepEqual(await send("not-on-record", "webhook"), [403, 0]);
-  assert.deepEqual(await send(mine.id), [201, 1]);
-  assert.deepEqual(await send(plain.id, "webhook"), [201, 1]);
+  assert.deepEqual(await send(mine.id, "webhook"), [403, 0, undefined]);
+  assert.deepEqual(await send("not-on-record", "webhook"), [403, 0, undefined]);
+  assert.deepEqual(await send(mine.id), [201, 1, undefined]);
+  assert.deepEqual(await send(plain.id, "webhook"), [201, 1, true]);
 });
 
 test("a signed event delivered to a loop restricts the item and its turns", async () => {
