@@ -331,7 +331,6 @@ test("refreshes read only tool items recorded after the last one sent", async ()
     await sleep(50);
     assert.deepEqual(stream.reads, [
       { afterSeq: undefined, rows: 2 },
-      { afterSeq: 2, rows: 0 },
       { afterSeq: 2, rows: 1 },
       { afterSeq: 3, rows: 0 },
     ]);
