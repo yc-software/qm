@@ -9,7 +9,6 @@ import { join } from "node:path";
 import { buildApp } from "./support/build-app.ts";
 import type { TurnRequest } from "../src/types.ts";
 import type { Item } from "../src/sessions/items.ts";
-import { settle } from "./support/settle.ts";
 import { testConfig } from "./support/test-config.ts";
 import { personalScope } from "../src/types.ts";
 
@@ -109,7 +108,6 @@ test("each tool entry nudges the run stream once it is durable", async () => {
   const log: string[] = [];
   const append = built.sessions.append.bind(built.sessions);
   built.sessions.append = async (writer, entry) => {
-    if (log.at(-1)?.startsWith("Tool")) await settle(() => log.at(-1) === "refresh");
     const appended = await append(writer, entry);
     log.push(appended.kind);
     return appended;
@@ -121,16 +119,13 @@ test("each tool entry nudges the run stream once it is durable", async () => {
       if (event.kind === "refresh") log.push("refresh");
     });
     built.runtime.start();
-    await settle(() => {
-      for (const type of ["ToolCall", "ToolResult"]) {
-        const at = log.indexOf(type);
-        assert.ok(at >= 0, `${type} was appended`);
-        assert.equal(log[at + 1], "refresh", `${type} gets its own refresh`);
-      }
-      return true;
-    });
     await settled(built, turn.runId!);
     unsubscribe();
+    for (const type of ["ToolCall", "ToolResult"]) {
+      const at = log.indexOf(type);
+      assert.ok(at >= 0, `${type} was appended`);
+      assert.equal(log[at + 1], "refresh", `${type} is followed by a refresh before anything else is appended`);
+    }
   } finally {
     await built.runtime.stop();
   }
