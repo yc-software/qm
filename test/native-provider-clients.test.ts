@@ -135,10 +135,10 @@ const fakeE2bSandbox = (sandboxId: string) => ({
     e2bCalls.push(["updateNetwork", network]);
   },
   commands: {
-    async run(cmd: string, options: { background?: boolean }) {
+    async run(cmd: string, options: { background?: boolean; envs: { QM_SCRIPT: string } }) {
       e2bCalls.push(["run", cmd, options]);
       if (options?.background !== true) throw new Error("the client must start commands in the background");
-      onDispatch?.(cmd);
+      onDispatch?.(options.envs.QM_SCRIPT);
       if (startError) throw startError;
       return {
         pid: 7,
@@ -446,8 +446,11 @@ test("E2B refuses to re-run a command lost mid-flight and classifies gone sandbo
   const session = await client.create({ metadata: {}, autoPause: true });
   startError = new FakeSandboxNotFoundError("Sandbox is probably not running anymore");
   const beforeDispatch = e2bCalls.filter(([kind]) => kind === "run").length;
-  await assert.rejects(session.runCommand("echo"), E2bCommandLostError);
+  await assert.rejects(session.runCommand("export TOKEN=fake-token"), E2bCommandLostError);
   assert.equal(e2bCalls.filter(([kind]) => kind === "run").length, beforeDispatch + 1);
+  const [, sent, options] = e2bCalls.at(-1) as [string, string, { envs: object }];
+  assert.ok(!sent.includes("fake-token"), "E2B quotes the command in its errors, so it is given no part of the script");
+  assert.deepEqual(options.envs, { QM_SCRIPT: "export TOKEN=fake-token" });
   startError = new Error("upstream returned 410: resource not found");
   await assert.rejects(
     session.runCommand("echo"),

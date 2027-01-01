@@ -36,6 +36,8 @@ export function loginCallback(value, pending, now = Date.now()) {
       url.password ||
       url.port ||
       url.hash ||
+      url.searchParams.getAll("iss").length !== 1 ||
+      url.searchParams.get("iss") !== new URL(pending.instance).origin ||
       url.searchParams.getAll("state").length !== 1 ||
       url.searchParams.getAll("code").length !== 1 ||
       url.searchParams.get("state") !== pending.state ||

@@ -260,7 +260,7 @@ test("a brain forget reports each ref done, pending, unknown or failed, and a re
       mostInFlight = Math.max(mostInFlight, ++inFlight);
       await sleep(5);
       inFlight--;
-      if (args.id === 2 && sent.filter(({ id }) => id === 2).length === 1) await sleep(300);
+      if (args.id === 2 && sent.filter(({ id }) => id === 2).length === 1) await new Promise(() => {});
       if (args.id === 9) throw new McpCallError("mcp tools/call failed (HTTP 502)", { status: 502 });
       if (args.id === 7) throw new McpCallError("Fact id 7 already expired.", { code: "fact_already_expired" });
       const state = states[args.id as number];
@@ -270,8 +270,8 @@ test("a brain forget reports each ref done, pending, unknown or failed, and a re
   };
   const forgetting = (client: McpClient) =>
     createMcpMemoryProvider({
-      read: { client, tool: "memory_recall", timeoutMs: 100 },
-      forget: { client, tool: "forget_fact", idempotencyArg: "request_id", timeoutMs: 100 },
+      read: { client, tool: "memory_recall", timeoutMs: 1_000 },
+      forget: { client, tool: "forget_fact", idempotencyArg: "request_id", timeoutMs: 1_000 },
       attestActor: true,
       url: "https://brain.example/mcp",
     });
@@ -318,7 +318,7 @@ test("a brain forget reports each ref done, pending, unknown or failed, and a re
     { actorId: "U1", context: "conversation", personAuthority: true },
     {
       audienceScopeId: personalScope("U1"),
-      startedAt: Date.now() - 1000,
+      startedAt: Date.now() - 10_000,
       report: ({ ref, outcome }) => late.push(`${ref} ${outcome}`),
     },
   );
@@ -513,7 +513,8 @@ test("a split write is pending when any of its batches is, with its last batch's
   );
 });
 
-test("a split write sends no batch once its deadline has passed", async () => {
+test("a split write sends no batch once its deadline has passed", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 0 });
   let calls = 0;
   const blocking: McpClient = {
     async listTools() {
@@ -521,8 +522,7 @@ test("a split write sends no batch once its deadline has passed", async () => {
     },
     callTool() {
       calls++;
-      const until = Date.now() + 70;
-      while (Date.now() < until);
+      t.mock.timers.tick(70);
       return Promise.resolve({ content: [], structuredContent: { status: "committed" } });
     },
   };

@@ -29,6 +29,8 @@ Example: a person writes while a turn is running. The run signal poll calls `src
 
 In an opted-in guest chat, `src/agent/agent-tools.ts#ref.current?.manageApp` adds the operations in `src/tools/primitives.ts#APP_MANAGEMENT_ACTIONS` to apps. Only apps offer sharing in those guest turns, keyed on `manageApp` being present (`src/agent/agent-tools.ts#const sharing`). Their share action omits `move` (`src/agent/agent-tools/control.ts#function sharingTool`); other descriptions and schemas are the same as in other chats.
 
+The computer options that shape the `sandbox` tool (`memorySizedBackends`, `sandboxImages`, `imageRestartBackends`) come from wiring, which reads them off the backends' profiles; `createTurnTools` passes them through (`src/agent/agent-run.ts#imageRestartBackends`).
+
 Tools the model gets (`src/agent/agent-tools.ts#createAgentTools`, decided once per turn):
 
 - Can't use `cron`, `webhook`, `admin`, skill `save`/`edit`/`share`, files `share` or apps `share` unless the config has both `signingSecret` and `apiBaseUrl` (`src/agent/agent-tools.ts#controlTools: Boolean(config.signingSecret && config.apiBaseUrl)`). Skill `save`/`edit` also need `ref.current.selfApi`. `guidance` needs `controlTools` or `surfaceTools`.

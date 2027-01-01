@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { externalTools } from "../src/core/orchestrator/external-tools.ts";
 import { createAgentTools } from "../src/agent/agent-tools.ts";
@@ -175,8 +175,17 @@ test("a review looks up the host of a git credential only when this turn may use
   const looked: string[] = [];
   const { ctx } = agent({
     extra: {
-      sandbox: { run: async (_h: SandboxHandle, c: string) => ({ stdout: sh(c), stderr: "", code: 0 }) } as never,
+      provision: async () => ({ id: "default", rootDir: dir }),
+      sandbox: {
+        run: async (_h: SandboxHandle, c: string) => ({ stdout: sh(c), stderr: "", code: 0 }),
+        writeFile: async (h: SandboxHandle, path: string, data: string) => writeFileSync(join(h.rootDir, path), data),
+      } as never,
       commandCredentials: [{ handle: "org-git" }],
+      controlClaims: { scopeId: conversation, actorId: "U1", exp: 1 },
+      memory: { read: async () => "" } as never,
+      memoryScopeId: conversation,
+      memoryAccess: { read: [conversation, "org:demo"] } as never,
+      config: { captureSoulSnapshot: async () => null } as never,
       autoPilot: {
         store: testMap(),
         gitProxy: "https://core.test/git/",
@@ -184,7 +193,10 @@ test("a review looks up the host of a git credential only when this turn may use
           looked.push(handle);
           return "gitlab.com";
         },
-        ask: async () => ({ answer: '{"verdict":"accept","findings":[]}', model: "test" }),
+        ask: async () => ({
+          answer: '{"verdict":"accept","findings":[],"label":"low-risk","reason":"ok"}',
+          model: "test",
+        }),
       },
     },
   });
@@ -195,6 +207,8 @@ test("a review looks up the host of a git credential only when this turn may use
   const { record } = await ctx.autoPilot!.review({ dir, base: "HEAD~1" });
   assert.partialDeepStrictEqual(record.subject, { repo: "gitlab.com/g/sub/r" });
   assert.deepEqual(looked, ["org-git"]);
+  assert.deepEqual(record.tier, { decision: "low-risk", reason: "ok" });
+  assert.deepEqual(readdirSync(dir), [".git", "a"]);
 });
 
 test("manage an app only from its guest chat as its owner", async () => {

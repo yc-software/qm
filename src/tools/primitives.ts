@@ -12,7 +12,7 @@ import {
 } from "../credentials/execute-files.ts";
 import { disclosedMemory } from "../memory/disclosure.ts";
 import { lookupText } from "../memory/mcp-memory-provider.ts";
-import { MaskedExecutionError, createSecretValueMasker } from "../security/secret-masking.ts";
+import { createSecretValueMasker, maskExecutionError } from "../security/secret-masking.ts";
 import { withAbort, withTimeout } from "../util/async.ts";
 import type { RuntimeRequest, RuntimeResult } from "../agent/runtime-types.ts";
 import { readContextFile, type SharedFileErrorCode } from "../resolution/context-files.ts";
@@ -20,7 +20,7 @@ import type { TurnContext } from "../resolution/turn-context.ts";
 import { canReadNotebook, readNotebook, searchNotebooks } from "../memory/cross-scope.ts";
 import type { MemberTurn, SandboxAccessPlan, SandboxResource, SandboxResources } from "../sandbox/sandbox-resources.ts";
 import { posix } from "node:path";
-import { posixJoin, workspacePathOf } from "../sandbox/exec-file-ops.ts";
+import { posixJoin, tempPathBeside, workspacePathOf } from "../sandbox/exec-file-ops.ts";
 import { shq } from "../util/shell.ts";
 import { DROPPED_PROXY_ENV } from "../sandbox/sandbox-env.ts";
 import { interpolateSplitEnv } from "../deployment/deployment-layer.ts";
@@ -260,7 +260,7 @@ export interface ToolContext extends SurfaceToolDeps {
     },
   ): Promise<unknown>;
   computerStatus(sandboxId?: string): Promise<ComputerStatus>;
-  restartComputer(sandboxId?: string, memoryGb?: number): Promise<void>;
+  restartComputer(sandboxId?: string, memoryGb?: number, image?: string | null): Promise<void>;
   read(path: string, signal?: AbortSignal, sandboxId?: string): Promise<ReadResult>;
   listSkills(
     query?: string,
@@ -957,17 +957,18 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       }
       return probe(await deps.sandbox.computerStatus(writableScopeId, fallback), deps.provision);
     },
-    async restartComputer(requested?: string, memoryGb?: number): Promise<void> {
+    async restartComputer(requested?: string, memoryGb?: number, image?: string | null): Promise<void> {
       const named = requested ?? deps.boundSandboxId;
       const fallback = named === undefined ? (await deps.defaultComputer?.())?.id : undefined;
-      const sandboxId = named ?? (memoryGb === undefined ? undefined : fallback);
+      const changed = memoryGb !== undefined || image !== undefined;
+      const sandboxId = named ?? (changed ? fallback : undefined);
       if (sandboxId !== undefined) {
         const resources = deps.sandboxResources;
         if (!resources) throw new Error("sandbox inventory unavailable");
         await accessSandbox(sandboxId);
-        return resources.restart(deps.createdBy, sandboxId, memoryGb);
+        return resources.restart(deps.createdBy, sandboxId, memoryGb, image);
       }
-      if (memoryGb !== undefined) throw new Error("a memory size needs a computer from sandbox list");
+      if (changed) throw new Error("a memory size or image needs a computer from sandbox list");
       if (!deps.sandbox.restartComputer) {
         throw new CapabilityUnsupportedError(deps.sandbox.profile.backend, "restarting the computer");
       }
@@ -1047,10 +1048,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
             }
             return { ...result, stdout, stderr };
           } catch (error) {
-            const message = errMessage(error);
-            const masked = mask(message);
-            if (masked !== message) throw new MaskedExecutionError(error, mask, masked);
-            throw error;
+            throw maskExecutionError(error, mask);
           }
         },
         async () => {
@@ -1606,7 +1604,13 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       actorId: deps.createdBy,
       run: async (sandboxId) => {
         const { handle } = await machine(sandboxId);
-        return (command) => deps.sandbox.run(handle, command);
+        return async (command, input) => {
+          if (input === undefined) return deps.sandbox.run(handle, command);
+          const file = tempPathBeside("input");
+          await deps.sandbox.writeFile(handle, file, input);
+          const path = shq(posixJoin(handle.rootDir, file));
+          return deps.sandbox.run(handle, `exec <${path} && rm -f ${path} || exit\n${command}`);
+        };
       },
       collect: async (dir, sandboxId) =>
         filesUnder(await collectTree(deps.sandbox, (await machine(sandboxId)).handle, dir), dir),
