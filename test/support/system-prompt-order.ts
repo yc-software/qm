@@ -121,3 +121,11 @@ export const dm = (thread: string, text: string, extra: InputExtra = {}): Orches
   ...extra,
   origin: extra.origin ?? { kind: "direct" },
 });
+
+export const channel = (threadRef: string): Conversation => ({
+  kind: "channel",
+  channelRef: "C1",
+  threadRef,
+  audience: [actor],
+  publishMembers: [actor],
+});

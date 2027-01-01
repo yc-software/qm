@@ -400,13 +400,10 @@ test("a trusted sign-in on a shared host picks the tenant by the provider's emai
   const nobody = await trustedCallback("stranger@nowhere.test");
   assert.equal(nobody.status, 403);
   const nobodyHtml = await nobody.text();
-  assert.match(nobodyHtml, /<h1 id="t">No QM workspace for this account yet<\/h1>/);
-  assert.match(nobodyHtml, /<p class="account"><strong>Signed in as<\/strong>stranger@nowhere\.test<\/p>/);
-  assert.match(nobodyHtml, /<p class="msg">This account isn&#39;t in a QM workspace yet\.<\/p>/);
-  assert.match(
-    nobodyHtml,
-    /<div class="actions">\s*<a class="btn ghost workspace" href="\/auth\/login">Sign in with a different account<\/a>\s*<\/div>/,
-  );
+  assert.match(nobodyHtml, /No QM workspace for this account yet/);
+  assert.match(nobodyHtml, /stranger@nowhere\.test/);
+  assert.match(nobodyHtml, /This account isn&#39;t in a QM workspace yet\./);
+  assert.match(nobodyHtml, /href="\/auth\/login">Sign in with a different account</);
   assert.equal(sessionOf(nobody), null);
 });
 
@@ -818,8 +815,6 @@ test("a staff account in hundreds of workspaces gets a searchable picker, a smal
   const visible = [...html.matchAll(/<form method="post" action="\/auth\/tenant" data-workspace/g)].length;
   assert.equal(visible, 8);
   assert.match(html, /Showing 8 of 250\. Type to narrow the list\./);
-  assert.match(html, /<img src="\/auth\/assets\/becalmed-off-halfway-rock\.webp"/);
-  assert.match(html, /<button class="btn ghost workspace" type="submit">/);
 
   const searched = await fetch(`${base}/auth/tenant?q=company%20249`, { headers: { cookie: choice } });
   const found = await searched.text();

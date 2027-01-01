@@ -91,9 +91,8 @@ Example of the reuse path: a pull request passes `cicd.yml`, and its `certify` j
 - Three root test files read these workflows as text. CI runs them in the `core-tests` shards (root runner: see `INDEX.md` Tests).
 - `test/ci-reuse.test.ts`, `test/release-workflows.test.ts` and `test/deploy-core-image.test.ts` use no database; `node --test <file>` from the repository root runs them. `test/ci-reuse.test.ts` parses `cicd.yml` with the installed `yaml` package (`test/ci-reuse.test.ts#from "yaml"`).
 - `test/ci-reuse.test.ts`: the reuse rules over in-memory API responses, the job shape of `cicd.yml` (see Traps), and the `core` gate script run under `bash` with passing and failing job results.
-- `test/release-workflows.test.ts`: parses `release.yml` and `release-package.yml` with the `yaml` package for job order, permissions and the image matrix, and asserts on source text of their steps and of `publish-cli.yml`; rewording the guarded steps fails it.
+- `test/release-workflows.test.ts`: parses `release.yml`, `release-package.yml` and `publish-cli.yml` with the `yaml` package and asserts triggers, job conditions, job order, permissions, the image matrix and the order of named steps; only the preflight main check and the image signing step are read as step text.
 - `test/deploy-core-image.test.ts` requires `run: npm run audit:prod` in `cicd.yml`.
-- One ordering assertion in `test/release-workflows.test.ts#already released` searches `release.yml` for text it does not contain, so it passes whatever the order of the tag check and `gh release create`.
 - No test reads `full-suite.yml`, `pgbouncer.yml`, `release-age.yml`, `wall-of-shame.yml`, `desk-native.yml`, `ios-native.yml` or `ios-testflight.yml`.
 
 ## Traps

@@ -68,7 +68,7 @@ export interface RecordVerdictInput {
   replied?: string;
 }
 
-export const INBOX_SUMMARY_FIELDS = [
+const INBOX_SUMMARY_FIELDS = [
   "title",
   "from",
   "fromDetail",

@@ -68,6 +68,12 @@ function requireRegistry(deps: AppDeps): { packs: SkillPackStore; fetcher: Skill
   return { packs: deps.skillPacks, fetcher: deps.skillFetcher };
 }
 
+async function requirePack(packs: SkillPackStore, id: string): Promise<SkillPack> {
+  const pack = await packs.get(id);
+  if (!pack) throw new Error(`unknown skill pack: ${id}`);
+  return pack;
+}
+
 async function recordImportFailure(packs: SkillPackStore, pack: SkillPack, e: unknown): Promise<void> {
   console.error("%s", `[skills] pack ${pack.id} import failed:`, errMessage(e));
   await packs.recordImport(pack.id, failedImport(pack, errText(e)));
@@ -153,11 +159,10 @@ async function reconcilePack(
   deps: AppDeps,
   packs: SkillPackStore,
   fetcher: SkillPackFetcher,
-  id: string,
+  pack: SkillPack,
   targets: ReconcileTarget[],
 ): Promise<ImportResult> {
-  const pack = await packs.get(id);
-  if (!pack) throw new Error(`unknown skill pack: ${id}`);
+  const id = pack.id;
   let repo: Awaited<ReturnType<SkillPackFetcher["fetch"]>>;
   try {
     repo = await fetcher.fetch(pack);
@@ -166,8 +171,7 @@ async function reconcilePack(
     throw e;
   }
   const applyFetched = async (): Promise<ImportResult> => {
-    const current = await packs.get(id);
-    if (!current) throw new Error(`unknown skill pack: ${id}`);
+    const current = await requirePack(packs, id);
     if (skillPackSourceIdentity(current) !== skillPackSourceIdentity(pack)) {
       throw new Error(`skill pack changed while fetching: ${id}`);
     }
@@ -362,8 +366,7 @@ export function createSkillMethods(
     },
     async skillPackCatalog(id) {
       const { packs, fetcher } = requireRegistry(deps);
-      const pack = await packs.get(id);
-      if (!pack) throw new Error(`unknown skill pack: ${id}`);
+      const pack = await requirePack(packs, id);
       const repo = await fetcher.fetch(pack);
       const plan = await planPack(deps, repo, pack);
       const bundlePaths = collectSharedBundle(repo, pack.config).map((file) => file.path);
@@ -379,25 +382,23 @@ export function createSkillMethods(
     },
     async importSkillPack(id, selected, scopeIds) {
       const { packs, fetcher } = requireRegistry(deps);
-      const pack = await packs.get(id);
-      if (!pack) throw new Error(`unknown skill pack: ${id}`);
+      const pack = await requirePack(packs, id);
       const scopes = scopeIds && scopeIds.length ? scopeIds : [pack.targetScopeId];
       return reconcilePack(
         deps,
         packs,
         fetcher,
-        id,
+        pack,
         scopes.map((scopeId) => ({ scopeId, selected })),
       );
     },
     async syncSkillPack(id) {
       const { packs, fetcher } = requireRegistry(deps);
-      const pack = await packs.get(id);
-      if (!pack) throw new Error(`unknown skill pack: ${id}`);
+      const pack = await requirePack(packs, id);
       const byScope = Map.groupBy(await importedPackSkills(deps, id), (s) => s.scopeId);
       const targets = [...byScope].map(([scopeId, rows]) => ({ scopeId, selected: rows.map((s) => s.upstreamName) }));
       if (!targets.length) targets.push({ scopeId: pack.targetScopeId, selected: [] });
-      return reconcilePack(deps, packs, fetcher, id, targets);
+      return reconcilePack(deps, packs, fetcher, pack, targets);
     },
     async removeSkillPack(id) {
       const { packs } = requireRegistry(deps);

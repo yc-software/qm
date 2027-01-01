@@ -43,10 +43,11 @@ async function record(bus: {
 }
 
 async function heardProbe(bus: { emit(e: SessionStateEvent): void }, got: SessionStateEvent[]): Promise<void> {
-  for (let attempt = 0; attempt < 100 && !got.some((e) => e.threadRef === "web:U1:probe"); attempt++) {
+  await settle(() => {
+    if (got.some((e) => e.threadRef === "web:U1:probe")) return true;
     bus.emit({ threadRef: "web:U1:probe", state: "idle", at: 1 });
-    await waitFor(() => got.some((e) => e.threadRef === "web:U1:probe"), 100);
-  }
+    return false;
+  });
 }
 
 function statesFor(events: SessionStateEvent[], threadRef: string): string[] {
@@ -54,7 +55,13 @@ function statesFor(events: SessionStateEvent[], threadRef: string): string[] {
 }
 
 async function settledStates(events: SessionStateEvent[], threadRef: string, count: number): Promise<string[]> {
-  await waitFor(() => statesFor(events, threadRef).length >= count);
+  await settle(() => {
+    assert.ok(
+      statesFor(events, threadRef).length >= count,
+      `${threadRef} states so far: ${statesFor(events, threadRef)}`,
+    );
+    return true;
+  });
   return statesFor(events, threadRef);
 }
 
@@ -63,15 +70,6 @@ test("a plain turn emits working then idle", async () => {
   const got = await record(built.sessionStateBus);
   await built.app.turn(dm("hello", "web:U1:plain"));
   assert.deepEqual(await settledStates(got, "web:U1:plain", 2), ["working", "idle"]);
-});
-
-test("a turn parking a blocking command emits working then awaiting_approval", async () => {
-  const built = freshApp();
-  await configureCommandRules(built.config, scopeId("org", "acme"));
-  const got = await record(built.sessionStateBus);
-  const r = await built.app.turn(dm(`!run ${BLOCKED_CMD}`, "web:U1:park"));
-  assert.equal(r.status, "pending_approval");
-  assert.deepEqual(await settledStates(got, "web:U1:park", 2), ["working", "awaiting_approval"]);
 });
 
 test("resolving the approval emits working, then idle once the resumed turn settles", async () => {
@@ -110,8 +108,7 @@ test("the settle event derives from the durable approvals store, exactly what li
   const got = await record(built.sessionStateBus);
   const r = await built.app.turn(dm(`!run ${BLOCKED_CMD}`, "web:U1:agree"));
   assert.equal(r.status, "pending_approval");
-  const states = await settledStates(got, "web:U1:agree", 2);
-  assert.equal(states[states.length - 1], "awaiting_approval");
+  assert.deepEqual(await settledStates(got, "web:U1:agree", 2), ["working", "awaiting_approval"]);
   const row = (await built.app.listSessions({ actorId: "U1" })).find((s) => s.id === r.sessionId);
   assert.equal(row?.awaitingInput, true, "snapshot agrees with the pushed state");
 });
@@ -121,10 +118,10 @@ test("the events carry the session UUID and a timestamp", async () => {
   const got = await record(built.sessionStateBus);
   const r = await built.app.turn(dm("hello", "web:U1:meta"));
   await settledStates(got, "web:U1:meta", 2);
-  const settle = got.find((e) => e.threadRef === "web:U1:meta" && e.state === "idle");
-  assert.ok(settle);
-  assert.equal(settle!.sessionId, r.sessionId);
-  assert.ok(typeof settle!.at === "number" && settle!.at > 0);
+  const frame = got.find((e) => e.threadRef === "web:U1:meta" && e.state === "idle");
+  assert.ok(frame);
+  assert.equal(frame!.sessionId, r.sessionId);
+  assert.ok(typeof frame!.at === "number" && frame!.at > 0);
 });
 
 async function listen(built: ReturnType<typeof freshApp>): Promise<SessionStateEvent[]> {
@@ -135,7 +132,7 @@ async function listen(built: ReturnType<typeof freshApp>): Promise<SessionStateE
 }
 
 async function received(got: SessionStateEvent[], at: number): Promise<SessionStateEvent | undefined> {
-  await waitFor(() => got.some((e) => e.at === at));
+  await settle(() => got.some((e) => e.at === at));
   return got.find((e) => e.at === at);
 }
 
@@ -193,15 +190,6 @@ function resolvedDm(text: string, thread: string): OrchestratorInput {
   };
 }
 
-async function waitFor(cond: () => boolean, ms = 10_000): Promise<boolean> {
-  const deadline = Date.now() + ms;
-  while (Date.now() < deadline) {
-    if (cond()) return true;
-    await new Promise((r) => setTimeout(r, 10));
-  }
-  return cond();
-}
-
 test("a terminal run with another run still queued on the thread emits no settle — the LAST live run owns it", async () => {
   const built = freshApp();
   const thread = "web:U1:queued";
@@ -231,7 +219,7 @@ test("a terminal run with another run still queued on the thread emits no settle
   const leasedB = await claimForTest(built, b.id);
   assert.ok(leasedB);
   await built.runs.complete(b.id, leasedB!.leaseToken!, { status: "ok", reply: "done" });
-  assert.ok(await waitFor(() => statesFor(got, thread).includes("idle")), "the last run's terminal settles idle");
+  await settle(() => statesFor(got, thread).includes("idle"));
 });
 
 test("a FAILED (parked) run still settles from durable truth: leftover blocking approval wins, UUID intact", async () => {
@@ -247,13 +235,10 @@ test("a FAILED (parked) run still settles from durable truth: leftover blocking 
   const leased = await claimForTest(built, run.id);
   assert.ok(leased);
   await built.runs.fail(run.id, leased!.leaseToken!, "kaboom", { retry: false });
-  assert.ok(
-    await waitFor(() => statesFor(got, thread).some((state) => state !== "working")),
-    "terminal emitted a settle",
-  );
-  const settle = got.find((e) => e.threadRef === thread && e.state !== "working");
-  assert.equal(settle?.state, "awaiting_approval", "the undecided blocking approval keeps the session awaiting");
-  assert.equal(settle?.sessionId, uuid, "the frame carries the durable session UUID, not the threadRef");
+  await settle(() => statesFor(got, thread).some((state) => state !== "working"));
+  const frame = got.find((e) => e.threadRef === thread && e.state !== "working");
+  assert.equal(frame?.state, "awaiting_approval", "the undecided blocking approval keeps the session awaiting");
+  assert.equal(frame?.sessionId, uuid, "the frame carries the durable session UUID, not the threadRef");
 });
 
 test("a settle frame is stamped with the run's durable finishedAt — a later enqueue always out-stamps it", async () => {
@@ -262,13 +247,13 @@ test("a settle frame is stamped with the run's durable finishedAt — a later en
   const got = await record(built.sessionStateBus);
   await built.app.turn(dm("hello", thread));
   await settledStates(got, thread, 2);
-  const settle = got.find((e) => e.threadRef === thread && e.state === "idle");
-  assert.ok(settle);
+  const frame = got.find((e) => e.threadRef === thread && e.state === "idle");
+  assert.ok(frame);
   const { run } = await built.runs.enqueue({ sessionId: thread, request: resolvedDm("next", thread), maxAttempts: 3 });
   const leased = await claimForTest(built, run.id);
   assert.ok(leased);
   await built.runs.complete(run.id, leased!.leaseToken!, { status: "ok", reply: "done" });
-  assert.ok(await waitFor(() => statesFor(got, thread).filter((s) => s === "idle").length >= 2));
+  await settle(() => statesFor(got, thread).filter((s) => s === "idle").length >= 2);
   const second = [...got].reverse().find((e) => e.threadRef === thread && e.state === "idle");
   const row = await built.runs.get(run.id);
   assert.equal(second!.at, row!.finishedAt, "the settle frame carries the run's durable finishedAt");
@@ -281,10 +266,7 @@ test("a parent stays working while a subagent runs after its own turn ends — p
   const got = await record(built.sessionStateBus);
   const parent = await built.app.turn(dm("hello", parentThread));
   const child = await built.app.turn(dm("hello", childThread));
-  assert.ok(
-    await waitFor(() => statesFor(got, parentThread).includes("idle") && statesFor(got, childThread).includes("idle")),
-    "both greeting turns settle before the delegation starts",
-  );
+  await settle(() => statesFor(got, parentThread).includes("idle") && statesFor(got, childThread).includes("idle"));
   got.length = 0;
   await built.sessions.setParentSession(child.sessionId!, parent.sessionId!);
   const { run: parentRun } = await built.runs.enqueue({
@@ -306,10 +288,7 @@ test("a parent stays working while a subagent runs after its own turn ends — p
 
   const leasedChild = await claimForTest(built, childRun.id);
   await built.runs.complete(childRun.id, leasedChild!.leaseToken!, { status: "ok", reply: "done" });
-  assert.ok(
-    await waitFor(() => statesFor(got, parentThread).includes("idle")),
-    "the last subagent run settles the parent",
-  );
+  await settle(() => statesFor(got, parentThread).includes("idle"));
   assert.deepEqual(statesFor(got, childThread), ["working", "idle"]);
   const settled = (await built.app.listSessions({ actorId: "U1" })).find((s) => s.id === parent.sessionId);
   assert.ok(!settled?.working, "the snapshot settles with the push");
@@ -332,7 +311,7 @@ test("a parent parked on a blocking approval keeps awaiting while its subagent r
   });
   const leased = await claimForTest(built, run.id);
   await built.runs.complete(run.id, leased!.leaseToken!, { status: "ok", reply: "done" });
-  assert.ok(await waitFor(() => statesFor(got, childThread).includes("idle")));
+  await settle(() => statesFor(got, childThread).includes("idle"));
   assert.deepEqual(await settledStates(got, parentThread, 3), ["working", "awaiting_approval", "awaiting_approval"]);
 });
 
@@ -354,7 +333,7 @@ test("a parent whose own turn parks on an approval while its subagent runs settl
   const got = await record(built.sessionStateBus);
   const parked = await built.app.turn(dm(`!run ${BLOCKED_CMD}`, parentThread));
   assert.equal(parked.status, "pending_approval");
-  assert.ok(await waitFor(() => statesFor(got, parentThread).includes("awaiting_approval")));
+  await settle(() => statesFor(got, parentThread).includes("awaiting_approval"));
   const row = (await built.app.listSessions({ actorId: "U1" })).find((s) => s.id === parent.sessionId);
   assert.equal(row?.awaitingInput, true);
   assert.ok(!row?.working, "the snapshot ranks the pending approval above subagent work, like the push");
@@ -370,7 +349,7 @@ test("a subagent idle between its own runs is not working while its own subagent
   const root = await built.app.turn(dm("hello", rootThread));
   const mid = await built.app.turn(dm("hello", midThread));
   const leaf = await built.app.turn(dm("hello", leafThread));
-  assert.ok(await waitFor(() => [rootThread, midThread, leafThread].every((t) => statesFor(got, t).includes("idle"))));
+  await settle(() => [rootThread, midThread, leafThread].every((t) => statesFor(got, t).includes("idle")));
   got.length = 0;
   await built.sessions.setParentSession(mid.sessionId!, root.sessionId!);
   await built.sessions.setParentSession(leaf.sessionId!, mid.sessionId!);
@@ -384,11 +363,11 @@ test("a subagent idle between its own runs is not working while its own subagent
     request: resolvedDm("work", leafThread),
     maxAttempts: 3,
   });
-  assert.ok(await waitFor(() => statesFor(got, rootThread).length >= 2), "both descendant runs reach the root");
+  await settle(() => statesFor(got, rootThread).length >= 2);
   assert.deepEqual(statesFor(got, midThread), ["working"], "a descendant's run does not mark the subagent working");
   const leasedMid = await built.runs.claimById(midRun.id, "w1", 30_000);
   await built.runs.complete(midRun.id, leasedMid!.leaseToken!, { status: "ok", reply: "delegated" });
-  assert.ok(await waitFor(() => statesFor(got, midThread).includes("idle")), "the subagent settles with its own run");
+  await settle(() => statesFor(got, midThread).includes("idle"));
   assert.ok(!statesFor(got, rootThread).includes("idle"), "the root stays working while the tree runs");
 
   const rows = await built.app.listSessions({ actorId: "U1" });
@@ -400,7 +379,7 @@ test("a subagent idle between its own runs is not working while its own subagent
 
   const leasedLeaf = await built.runs.claimById(leafRun.id, "w1", 30_000);
   await built.runs.complete(leafRun.id, leasedLeaf!.leaseToken!, { status: "ok", reply: "done" });
-  assert.ok(await waitFor(() => statesFor(got, rootThread).includes("idle")), "the last run settles the root");
+  await settle(() => statesFor(got, rootThread).includes("idle"));
   assert.deepEqual(statesFor(got, midThread), ["working", "idle"]);
 });
 

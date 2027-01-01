@@ -189,7 +189,7 @@ export function createSlackSessionStatus(
       };
     },
     async reconcile(client: StatusClient, account: string) {
-      for (const [id, state] of await store.entries())
+      for (const [id, state] of await store.selectEntries({ where: { field: "account", anyOfFold: [account] } }))
         if (state.account === account)
           await sync(client, id).catch(swallowAs("slack: reconcile session status", undefined));
     },

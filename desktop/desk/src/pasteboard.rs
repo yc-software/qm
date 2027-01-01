@@ -12,10 +12,6 @@ const SHOW_TIMEOUT: Duration = Duration::from_secs(3);
 
 type Saved = Vec<Vec<(Retained<NSString>, Retained<NSData>)>>;
 
-fn fail(code: ErrorCode, m: &str) -> Failure {
-    Failure::new(code, m)
-}
-
 fn snapshot(board: &NSPasteboard) -> Result<(Saved, isize), Failure> {
     let before = board.changeCount();
     let mut saved = vec![];
@@ -23,20 +19,20 @@ fn snapshot(board: &NSPasteboard) -> Result<(Saved, isize), Failure> {
         let mut types = vec![];
         for t in item.types() {
             if CONCEALED.contains(&t.to_string().as_str()) {
-                return Err(fail(
+                return Err(Failure::new(
                     ErrorCode::ActionFailed,
                     "The clipboard holds a concealed item, such as a password, so desk did not paste. Use typeText instead.",
                 ));
             }
-            let d = item
-                .dataForType(&t)
-                .ok_or_else(|| fail(ErrorCode::ActionFailed, "Could not preserve the current clipboard; paste was not attempted."))?;
+            let d = item.dataForType(&t).ok_or_else(|| {
+                Failure::new(ErrorCode::ActionFailed, "Could not preserve the current clipboard; paste was not attempted.")
+            })?;
             types.push((t, d));
         }
         saved.push(types);
     }
     if board.changeCount() != before {
-        return Err(fail(ErrorCode::PasteConflict, "The clipboard changed while being saved; paste was not attempted."));
+        return Err(Failure::new(ErrorCode::PasteConflict, "The clipboard changed while being saved; paste was not attempted."));
     }
     Ok((saved, before))
 }
@@ -45,11 +41,11 @@ fn write(board: &NSPasteboard, items: Vec<Retained<NSPasteboardItem>>, expected:
     let objects: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = items.into_iter().map(ProtocolObject::from_retained).collect();
     let objects = NSArray::from_retained_slice(&objects);
     if board.changeCount() != expected {
-        return Err(fail(ErrorCode::PasteConflict, CONFLICT));
+        return Err(Failure::new(ErrorCode::PasteConflict, CONFLICT));
     }
     let cleared = board.clearContents();
     if board.changeCount() != cleared {
-        return Err(fail(ErrorCode::PasteConflict, CONFLICT));
+        return Err(Failure::new(ErrorCode::PasteConflict, CONFLICT));
     }
     Ok((objects.is_empty() || board.writeObjects(&objects), cleared))
 }
@@ -79,11 +75,11 @@ The app may have pasted that instead of your text. Observe the app and check wha
 
 fn uncertain(board: &NSPasteboard, ours: isize, why: &str) -> Failure {
     if board.changeCount() != ours {
-        return fail(ErrorCode::PasteConflict, &format!("{why}. {CONFLICT}"));
+        return Failure::new(ErrorCode::PasteConflict, format!("{why}. {CONFLICT}"));
     }
-    fail(
+    Failure::new(
         ErrorCode::ActionFailed,
-        &format!(
+        format!(
             "desk could not confirm that the app pasted the text: {why}. The pasted text is still on the clipboard, and the user's previous clipboard was not restored, \
 because restoring it now could let the app paste that instead. Observe the field to check what was pasted before continuing."
         ),
@@ -106,7 +102,7 @@ pub fn paste(
     let item = NSPasteboardItem::new();
     for (kind, bytes) in data {
         if !item.setData_forType(&NSData::with_bytes(&bytes), &NSString::from_str(&kind)) {
-            return Err(fail(ErrorCode::ActionFailed, "Could not put the text on the clipboard."));
+            return Err(Failure::new(ErrorCode::ActionFailed, "Could not put the text on the clipboard."));
         }
     }
 
@@ -115,7 +111,7 @@ pub fn paste(
     interrupted()?;
     let (written, cleared) = write(&board, vec![item], previous)?;
     if !written {
-        return Err(fail(
+        return Err(Failure::new(
             ErrorCode::ActionFailed,
             if restore(&board, &saved, cleared) {
                 "Could not put the text on the clipboard."
@@ -133,7 +129,7 @@ pub fn paste(
     loop {
         crate::cancellation::wait(Duration::from_millis(100));
         if board.changeCount() != ours {
-            return Err(fail(ErrorCode::PasteConflict, CONFLICT));
+            return Err(Failure::new(ErrorCode::PasteConflict, CONFLICT));
         }
         if let Err(e) = interrupted() {
             return Err(uncertain(&board, ours, &format!("the paste was interrupted after Cmd+V was sent ({})", e.message)));
@@ -148,7 +144,7 @@ pub fn paste(
         }
     }
     if !restore(&board, &saved, ours) {
-        return Err(fail(
+        return Err(Failure::new(
             ErrorCode::ActionFailed,
             "The text was pasted, but the previous clipboard could not be restored. Check the clipboard before continuing.",
         ));

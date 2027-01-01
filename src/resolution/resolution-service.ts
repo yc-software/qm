@@ -76,17 +76,16 @@ export function createResolutionService(
       const orgPolicy = config.getCommandPolicy(orgScope) ?? defaultOrgPolicy();
       const scopePolicy = config.getCommandPolicy(scope) ?? undefined;
       const commandPolicy = composePolicy(orgPolicy, scopePolicy);
-      const securityPolicy = resolveSecurityPolicy(await config.getSecurityPostureDurable(scope), screening);
-      const sharingPosture = external
-        ? "isolated"
-        : await config.resolveSharingPostureDurable(scopeId("personal", actor.id), scope);
-      const approvalGrantModes = await config.getApprovalGrantModesDurable(scope);
-
+      const [securityPosture, audienceSharing, approvalGrantModes, grantedHandles] = await Promise.all([
+        config.getSecurityPostureDurable(scope),
+        external ? null : config.resolveSharingPostureDurable(scopeId("personal", actor.id), scope),
+        config.getApprovalGrantModesDurable(scope),
+        external
+          ? []
+          : acl.handlesForAudience(tenant, conversation.audience, scope, orgScope, entitledScopes(ownScopeBotWork)),
+      ]);
+      const securityPolicy = resolveSecurityPolicy(securityPosture, screening);
       const egress = audienceEgressFloor(conversation.audience, config, orgScope, scope);
-
-      const grantedHandles = external
-        ? []
-        : await acl.handlesForAudience(tenant, conversation.audience, scope, orgScope, entitledScopes(ownScopeBotWork));
 
       return {
         writableScopeId: scope,
@@ -95,7 +94,7 @@ export function createResolutionService(
         egress,
         commandPolicy,
         securityPolicy,
-        sharingPosture,
+        sharingPosture: audienceSharing ?? "isolated",
         approvalGrantModes,
         orgScopeId: orgScope,
         grantedHandles,

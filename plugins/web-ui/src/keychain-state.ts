@@ -6,7 +6,7 @@ export interface KeychainProvider {
   needsReconnect?: boolean;
   refreshError?: string;
   available?: boolean;
-  hosts?: Array<{ host?: string } | string>;
+  hosts?: Array<{ host: string }>;
 }
 
 export interface KeychainCredential {
@@ -164,14 +164,6 @@ function credentialCode(credential: KeychainCredential): string {
   return more.length ? `${first} +${more.length}` : first;
 }
 
-function providerHosts(provider: KeychainProvider): Set<string> {
-  return new Set(
-    (provider.hosts ?? [])
-      .map((entry) => (typeof entry === "string" ? entry : entry.host))
-      .filter((host): host is string => Boolean(host)),
-  );
-}
-
 const STATE_ORDER: KeychainItemState[] = ["reconnect", "expired", "connected", "stored", "available"];
 
 export function keychainItems(data: KeychainData, at = Date.now()): KeychainItem[] {
@@ -197,7 +189,7 @@ export function keychainItems(data: KeychainData, at = Date.now()): KeychainItem
         expiresAt: ask.expiresAt,
       }));
   const accounts = Object.entries(data.providers).map(([id, provider]): KeychainItem => {
-    const hosts = providerHosts(provider);
+    const hosts = new Set(provider.hosts?.map((entry) => entry.host));
     const linked = data.connectorCredentials.filter((credential) => hosts.has(credential.host));
     const several = new Set(linked.map((credential) => credential.host)).size > 1;
     const ids = new Map(

@@ -4,7 +4,7 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { startWhisper, watchMicrophone } from "./desk.mjs";
-import { callApps, callPrompt, scheduledPrompt } from "./meeting-prompt.mjs";
+import { callApps, callPrompt, meetingApps, scheduledPrompt } from "./meeting-prompt.mjs";
 import { hideMeetingTray, showMeetingTray, trayRecording } from "./meeting-tray.mjs";
 import { pillLevel, registerPill, showPill } from "./pill.mjs";
 import { registerRecorder, startCapture } from "./recorder.mjs";
@@ -20,26 +20,6 @@ import {
   saveSettings,
 } from "./meeting-settings.mjs";
 
-const meetingApps = [
-  ["us.zoom.", "Zoom"],
-  ["com.microsoft.teams", "Microsoft Teams"],
-  ["com.apple.FaceTime", "FaceTime"],
-  ["com.apple.avconferenced", "FaceTime"],
-  ["com.cisco.webex", "Webex"],
-  ["Cisco-Systems.Spark", "Webex"],
-  ["com.tinyspeck.slackmacgap", "Slack"],
-  ["com.hnc.Discord", "Discord"],
-  ["net.whatsapp.WhatsApp", "WhatsApp"],
-  ["desktop.WhatsApp", "WhatsApp"],
-  ["com.google.Chrome", "Google Chrome"],
-  ["com.microsoft.edgemac", "Microsoft Edge"],
-  ["com.brave.Browser", "Brave"],
-  ["company.thebrowser.Browser", "Arc"],
-  ["company.thebrowser.dia", "Dia"],
-  ["com.operasoftware.Opera", "Opera"],
-  ["com.vivaldi.Vivaldi", "Vivaldi"],
-  ["org.mozilla.firefox", "Firefox"],
-];
 const trackNames = { me: "Microphone", others: "Computer audio" };
 const meetingOverAfterMicReleasedMs = 20_000;
 const detectionNoticeWaitsForCalendarTitleMs = 2_000;

@@ -157,11 +157,10 @@ export async function holdViews(
 export async function followUps(
   tenant: Tenant,
   { signals, sessions }: { signals: ChatSignals; sessions: Pick<SessionStore, "getItems"> },
-  { sessionId, reply }: { sessionId: string; reply: Item },
+  { sessionId, reply, askedAt }: { sessionId: string; reply: Item; askedAt?: number },
   run: Run,
   replied: Run,
   signal?: AbortSignal,
-  askedAt?: number,
 ): Promise<
   | {
       evidence: Reply[];

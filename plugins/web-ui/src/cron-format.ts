@@ -12,16 +12,18 @@ export interface CronTimingView {
   nextFireAt?: number;
 }
 
+const INTERVAL_UNITS: Array<[number, string]> = [
+  [604_800_000, "week"],
+  [86_400_000, "day"],
+  [3_600_000, "hour"],
+  [60_000, "minute"],
+];
+
+const wholeUnit = (ms: number) => INTERVAL_UNITS.find(([size]) => ms >= size && ms % size === 0);
+
 function humanizeCronInterval(ms: number): string {
-  const units: Array<[number, string]> = [
-    [604_800_000, "w"],
-    [86_400_000, "d"],
-    [3_600_000, "h"],
-    [60_000, "m"],
-  ];
-  for (const [size, label] of units) {
-    if (ms >= size && ms % size === 0) return `${ms / size}${label}`;
-  }
+  const unit = wholeUnit(ms);
+  if (unit) return `${ms / unit[0]}${unit[1][0]}`;
   if (ms >= 60_000) return `${(ms / 60_000).toFixed(1).replace(/\.0$/, "")}m`;
   return `${Math.round(ms / 1000)}s`;
 }
@@ -207,16 +209,10 @@ function clockTime(hour: number, minute: number): string {
 }
 
 function everyPhrase(ms: number): string {
-  const units: Array<[number, string]> = [
-    [604_800_000, "week"],
-    [86_400_000, "day"],
-    [3_600_000, "hour"],
-    [60_000, "minute"],
-  ];
-  for (const [size, unit] of units) {
-    if (ms >= size && ms % size === 0) return ms === size ? `Every ${unit}` : `Every ${ms / size} ${unit}s`;
-  }
-  return `Every ${humanizeCronInterval(ms)}`;
+  const unit = wholeUnit(ms);
+  if (!unit) return `Every ${humanizeCronInterval(ms)}`;
+  const [size, name] = unit;
+  return ms === size ? `Every ${name}` : `Every ${ms / size} ${name}s`;
 }
 
 export function describeSchedule(schedule: CronTimingView["schedule"]): string {
