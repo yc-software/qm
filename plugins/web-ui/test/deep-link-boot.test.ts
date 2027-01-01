@@ -523,6 +523,24 @@ for (const [path, view, pathname] of [
     }
   });
 
+test("/memory with no facts shows the shared empty message outside the fact list", async () => {
+  const h = await harness({
+    path: "/memory",
+    api: (path) => (path === "/api/memory" ? Response.json({ facts: [] }) : undefined),
+  });
+  try {
+    await h.boot();
+    await settle(() => document.querySelector(".empty.compact") !== null);
+    assert.equal(
+      document.querySelector(".empty.compact")?.textContent?.trim(),
+      "The agent hasn’t noted any facts yet.",
+    );
+    assert.equal(document.querySelector(".memory-facts"), null);
+  } finally {
+    await h.close();
+  }
+});
+
 test("/memory/:fact filters to the linked fact and keeps the link across a reload", async () => {
   const facts = [
     { id: "7", text: "Prefers oolong tea", createdAt: 1 },

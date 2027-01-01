@@ -137,15 +137,13 @@ function drawMemory(loading = false): void {
       </div>
       ${notice || loading ? html`<div class="status">${notice || "Loading…"}</div>` : nothing}
       <div class="memory-editor">
-        <div class="memory-facts">
-          ${
-            visible.length
-              ? visible.map(factRow)
-              : html`<div class="empty-state">
-                  ${search ? "No remembered facts match this search." : "The agent hasn’t noted any facts yet."}
-                </div>`
-          }
-        </div>
+        ${
+          visible.length
+            ? html`<div class="memory-facts">${visible.map(factRow)}</div>`
+            : html`<div class="empty compact">
+                ${search ? "No remembered facts match this search." : "The agent hasn’t noted any facts yet."}
+              </div>`
+        }
       </div>
     `,
     host,
