@@ -395,7 +395,7 @@ import { createPostgresProcessRegistry } from "./processes/process-registry.ts";
 import { createSessionWork } from "./sessions/session-work.ts";
 import { createSharedChats } from "./sessions/shared-chat.ts";
 import { createProcessReaper, createReaperKillHook, type ProcessReaper } from "./processes/process-reaper.ts";
-import { claimBarredBotJobs, createJobComputerSweep } from "./processes/job-computers.ts";
+import { claimBarredBotJobs, createJobComputerSweep, createJobWarmSweep } from "./processes/job-computers.ts";
 import { createMonitorStore } from "./monitors/monitor-store.ts";
 import { createMonitorPoller } from "./monitors/monitor-poller.ts";
 import { createHarnessSessions, type HarnessSession, type HarnessSessions } from "./harness/harness-sessions.ts";
@@ -2887,13 +2887,12 @@ export function buildApp(
     sessions,
     resolveRecipient,
   };
+  const warmEveryMs = (backend: string) => (sandboxBackends[backend]?.profile.suspendsAfterIdleMs ?? Infinity) / 3;
+  const soonestWarmMs = Math.min(...Object.keys(sandboxBackends).map(warmEveryMs));
   const harness = createHarnessSessions({
     store: harnessStore,
     sandbox,
-    warmEveryMs: Math.min(
-      config.backgroundJobTtlMaxMs / 2,
-      ...Object.values(sandboxBackends).map((s) => (s.profile.suspendsAfterIdleMs ?? Infinity) / 3),
-    ),
+    warmEveryMs: Math.min(config.backgroundJobTtlMaxMs / 2, soonestWarmMs),
     trigger: triggerDeps,
     deliveries,
     commandBus: createPostgresNotifyBus<{ id: string }>(databaseUrl, "qm_harness_command", "harness commands"),
@@ -3149,6 +3148,24 @@ export function buildApp(
         leaderLease,
       })
     : null;
+  const warmJobs =
+    processHost &&
+    Number.isFinite(soonestWarmMs) &&
+    createJobWarmSweep({
+      ...processHost,
+      claimTenants: sandboxRecords.claimTenants,
+      resources: sandboxResources,
+      warmEveryMs,
+    });
+  const jobWarmSweeper = warmJobs
+    ? createSweeper(
+        () => leaderLease.hold("processes:warm", warmJobs),
+        Math.min(config.processReaperIntervalMs, soonestWarmMs / 2),
+        {
+          label: "background-jobs-warm",
+        },
+      )
+    : null;
   const MONITOR_RETENTION_SWEEP_MS = 24 * 60 * 60_000;
   const LLM_CAPTURE_SWEEP_MS = 5 * 60_000;
   const LLM_CAPTURE_SWEEP_BUDGET_MS = 30_000;
@@ -3303,6 +3320,7 @@ export function buildApp(
   const periodicWorkers = [
     reaper,
     processReaper,
+    jobWarmSweeper,
     monitorRetentionSweeper,
     personaOwnerSweeper,
     spendSweeper,

@@ -345,6 +345,15 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
             ),
         }
       : {}),
+    ...(some((s) => typeof s.peekProcesses === "function")
+      ? {
+          peekProcesses: async (scopeId: string, sandboxId?: string) => {
+            const target = await computerTarget(scopeId, sandboxId);
+            const action = () => requireCap(target.sandbox, "peekProcesses", scopeId).peekProcesses(target.scopeId);
+            return resources.use(target.resource, action);
+          },
+        }
+      : {}),
     ...(some((s) => typeof s.computerStatus === "function")
       ? {
           computerStatus: async (scopeId: string, sandboxId?: string) => {

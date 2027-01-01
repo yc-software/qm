@@ -1,10 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createJobComputerSweep } from "../src/processes/job-computers.ts";
+import { createJobComputerSweep, createJobWarmSweep } from "../src/processes/job-computers.ts";
 import type { SandboxResource } from "../src/sandbox/sandbox-resources.ts";
 import type { ProcessSandbox, SandboxHandle } from "../src/sandbox/sandbox.ts";
 import { createPostgresProcessRegistry } from "../src/processes/process-registry.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { TEST_TENANT } from "./support/test-tenant-id.ts";
 
 function fixture() {
   const exited = new Set<string>();
@@ -138,4 +139,47 @@ test("a job computer stuck provisioning is retired after the limit, and a failed
   await f.sweep();
   assert.ok(f.retired.includes("job-b"));
   assert.ok(f.retired.includes("job-a"), "a box provisioning for over fifteen minutes is retired");
+});
+
+test("a computer that suspends when idle is contacted while a job runs on it, whatever happens to the others", async () => {
+  const f = fixture();
+  const contacted: string[] = [];
+  f.computers[0]!.backend = "aws";
+  f.computers[1]!.backend = "aws";
+  const sweep = createJobWarmSweep({
+    claimTenants: async () => [{ tenantId: TEST_TENANT, id: TEST_TENANT }],
+    resources: { getMany: async (ids) => f.computers.filter(({ id }) => ids.includes(id)) },
+    sandbox: {
+      async peekProcesses(_scope: string, id: string) {
+        contacted.push(id);
+        if (id === "job-b") throw new Error("unreachable");
+        return f.exited.has("p-job-a") ? [] : [{ processId: "p-job-a", status: { state: "running" } }];
+      },
+    } as unknown as ProcessSandbox,
+    processes: f.processes,
+    warmEveryMs: (backend) => (backend === "aws" ? 5 * 60_000 : Infinity),
+    now: f.now,
+  });
+  for (const sandboxId of ["job-a", "job-b", "job-new"])
+    await f.processes.register({
+      processId: `p-${sandboxId}`,
+      scopeId: "channel:room",
+      sandboxId,
+      kind: "background",
+      command: "bg: sync",
+      ttlMs: 3_600_000,
+    });
+  const contactsAfter = async (minutes: number) => {
+    f.advance(minutes * 60_000);
+    await sweep();
+    return contacted.splice(0).sort();
+  };
+  assert.deepEqual(await contactsAfter(1), [], "starting the job was contact enough");
+  assert.deepEqual(await contactsAfter(5), ["job-a", "job-b"]);
+  assert.deepEqual(await contactsAfter(1), []);
+  f.exited.add("p-job-a");
+  assert.deepEqual(await contactsAfter(5), ["job-a", "job-b"]);
+  assert.equal((await f.processes.get("p-job-a"))?.status, "exited");
+  assert.equal((await f.processes.get("p-job-b"))?.status, "running");
+  assert.deepEqual(await contactsAfter(5), ["job-b"]);
 });

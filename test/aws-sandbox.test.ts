@@ -178,6 +178,30 @@ test("a body nearing the 8h cap is rotated: snapshot, terminate, relaunch, rehyd
   );
 });
 
+test("peeking at a computer's processes wakes it without replacing it, and a dead one has none", async () => {
+  const fake = installFakeMicrovm();
+  const gone: string[] = [];
+  const onError = ({ code, message }: { code: string; message: string }) =>
+    void (code === "computer_gone" && gone.push(message));
+  const sb = makeSandbox(fake, { rotateAfterSeconds: 0, onError });
+  const scope = scopeId("personal", "U-peek");
+  const h = await sb.provision(scope);
+  const { processId } = await sb.startProcess!(h, "sleep 30");
+  await sb.teardown(h);
+  await sleep(3);
+  assert.deepEqual(
+    (await sb.peekProcesses!(scope)).map((job) => [job.processId, job.status.state]),
+    [[processId, "running"]],
+  );
+  assert.equal(fake.bodies.get(h.id)!.state, "RUNNING");
+  assert.equal(fake.runCount, 1);
+  assert.deepEqual(gone, []);
+  await sb.signalProcess!(h, processId, "KILL");
+  fake.killBody(h.id);
+  assert.deepEqual(await sb.peekProcesses!(scope), []);
+  assert.deepEqual(gone, [`microVM ${h.id} TERMINATED`]);
+});
+
 test("reapDeepIdle terminates a parked body but keeps its durable S3 state", async () => {
   const fake = installFakeMicrovm();
   const store = testMap<StoredMicrovm>();
