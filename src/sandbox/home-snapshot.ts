@@ -52,6 +52,7 @@ export const HOME_SNAPSHOT_PRUNE = [
   "./go/pkg/mod",
   "./node_modules",
   "./[!.]*/node_modules",
+  "./.qm-harness/bin/node_modules",
   "*/.venv",
   "*/__pycache__",
 ];
