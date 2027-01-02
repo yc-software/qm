@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import type { WatchWrite } from "../cron/watch.ts";
 import type { Run } from "../runs/run-store.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -14,7 +15,7 @@ type Read = Awaited<ReturnType<typeof followUps>>;
 type FollowUps = Exclude<Read, { why: string }>;
 
 export type Refusal = { refusal: { error: string; message: string } };
-export type ConsentCheck = (current: ReviewedTarget) => Promise<true | Refusal>;
+export type ConsentCheck = (current: ReviewedTarget, mode?: WatchWrite) => Promise<true | Refusal>;
 
 type SubmissionDeps = {
   questions: MergeQuestionStore;
@@ -33,7 +34,7 @@ interface Approval {
   initial: FollowUps;
   concerns: string[];
   save?: (() => Promise<boolean>) | undefined;
-  current: () => Promise<{ live: Run; original: Run } | { why: string }>;
+  current: (mode?: WatchWrite) => Promise<{ live: Run; original: Run } | { why: string }>;
   refuse: (reason: string) => Refusal;
   askAgain: (disclosure: string) => Promise<Refusal>;
   spent: () => Promise<Refusal | undefined>;
@@ -116,8 +117,8 @@ export async function settleApproval(
   const raise = async () => (concerns.size ? approval.askAgain([...concerns].join("\n")) : undefined);
   const wider = (await change(initial)) ?? (await raise());
   if (wider) return wider;
-  const snapshot = async (): Promise<Read> => {
-    const current = await approval.current();
+  const snapshot = async (mode?: WatchWrite): Promise<Read> => {
+    const current = await approval.current(mode);
     if ("why" in current) return current;
     const { live, original } = current;
     if (
@@ -130,11 +131,11 @@ export async function settleApproval(
     return followUps(tenant, deps, chat, live, original);
   };
   return {
-    consent: async (current) => {
+    consent: async (current, mode) => {
       if (!isDeepStrictEqual(current, target)) return refuse("the reviewed range changed before submission");
       let verified = initial.evidence;
       while (Date.now() < deadline) {
-        const latest = await snapshot();
+        const latest = await snapshot(mode);
         if ("why" in latest) return refuse(latest.why);
         if (!keepsEvidence(verified, latest.evidence)) return refuse("the recorded approval changed");
         if (Date.now() >= deadline) break;

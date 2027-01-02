@@ -84,21 +84,28 @@ test("a merge asked for with the work approves the PR it opened, once", async (t
       await built.sessions.append(at, { kind: "ToolResult", callId: "post", body: { ok: true } });
       await built.sessions.append(at, { kind: "AgentMessage", text: "Draft: show me first", body: {} });
     }
-    const start = async (said: string, continued: object = {}, replyId?: string, sender = actor) => {
-      const conversation = { kind, threadRef, audience: [actor] };
+    const start = async (
+      said: string,
+      continued: object = {},
+      replyId?: string,
+      sender = actor,
+      at: string = threadRef,
+    ) => {
+      const conversation = { kind, threadRef: at, audience: [actor] };
       const request = { actor: sender, surface: "web", origin: { kind: "human" as const }, conversation, text: said };
-      const { run } = await built.runs.enqueue({ sessionId: threadRef, request: { ...request, ...continued } });
+      const { run } = await built.runs.enqueue({ sessionId: at, request: { ...request, ...continued } });
       const runLeaseToken = (await built.runs.claimById(run.id, "test", 60_000))!.leaseToken!;
       const item = { kind: "UserMessage" as const, text: said, body: { speakerId: sender.id } };
-      const saved = await built.sessions.append({ sessionId: session.id, turnId: run.id }, item);
+      const { id } = at === threadRef ? session : await built.sessions.getOrCreateByThread(at, kind, scope);
+      const saved = await built.sessions.append({ sessionId: id, turnId: run.id }, item);
       await built.runs.noteTurnUserSeq(run.id, saved.seq);
       const claims = { actorId: actor.id, scopeId: scope, personAuthority: true, autoPilot: true };
       const call = async (sent: object) => {
         const { res, out } = fakeRes();
         const turn = {
-          threadRef,
+          threadRef: at,
           runId: run.id,
-          chatReplyRunId: replyId ?? run.id,
+          ...(at === threadRef ? { chatReplyRunId: replyId ?? run.id } : {}),
           runLeaseToken,
           exp: Date.now() + 60_000,
         };
@@ -126,6 +133,24 @@ test("a merge asked for with the work approves the PR it opened, once", async (t
       run: first.run,
       put,
       start,
+      arm: async () => {
+        const owned = { owner: actor.id, createdBy: actor.id, ownerScopeId: scope, sessionRef: threadRef };
+        const head = { watchKey: `github.com/o/r#${number}`, watchSubmitSha: sha, continuesRunId: first.run.id };
+        const watch = await built.crons.create({
+          ...owned,
+          ...head,
+          action: "Check CI",
+          schedule: { firstFireAt: Date.now() + 60_000 },
+        });
+        return async (continuesRunId = first.run.id) => {
+          const automation = { surface: "cron", origin: { kind: "automation" }, continuesRunId };
+          const at = `cron:${watch.id}:fire:${randomUUID()}`;
+          const turn = await start("Check CI", automation, undefined, actor, at);
+          const { status, body } = await turn.call(put);
+          await turn.finish();
+          return status === 200 ? "merged" : (body.reason ?? JSON.stringify(body));
+        };
+      },
       say: async (said: string, id = actor.id) => (await start(said, {}, undefined, { ...actor, id })).finish(),
       merge: async (said = "thanks") => {
         const before = writes;
@@ -204,9 +229,11 @@ test("a merge asked for with the work approves the PR it opened, once", async (t
   const late = await kickoff(ASKED);
   const conversation = { kind: "dm" as const, threadRef: randomUUID(), audience: [actor] };
   const wake = { actor, surface: "monitor", origin: { kind: "automation" as const }, conversation, text: "Job done" };
-  const linked = { ...wake, continuesRunId: late.run.id };
-  const job = (await built.runs.enqueue({ sessionId: conversation.threadRef, request: linked })).run;
-  reviewing = () => stop(job.id);
+  const stopJob = async (continuesRunId: string) => {
+    const request = { ...wake, continuesRunId };
+    await stop((await built.runs.enqueue({ sessionId: conversation.threadRef, request })).run.id);
+  };
+  reviewing = () => stopJob(late.run.id);
   assert.notEqual(await late.merge(), "merged", "so does one on its background work during the last check");
   reviewing = undefined;
 
@@ -249,6 +276,30 @@ test("a merge asked for with the work approves the PR it opened, once", async (t
     assert.equal((await working.call(resumed.put)).status === 200, allowed, JSON.stringify(turn));
     await working.finish();
   }
+
+  const green = await kickoff(ASKED);
+  await green.say("use blue");
+  const check = await green.arm();
+  assert.match(await check("another-run"), /not the scheduled check/, "only the watch's own run carries the request");
+  assert.equal(await check(), "merged", "a scheduled check can use the approval");
+  assert.match(await check(), /already attempted/, "once");
+  for (const [said, later, why] of [
+    [ASKED, (chat) => chat.say("looks good"), /new instructions/],
+    [ASKED, (chat) => stopJob(chat.run.id), /stopped/],
+    [ASKED, async (chat) => (reviewing = () => stopJob(chat.run.id)), /stopped/],
+    ["Build it", async () => {}, /./],
+  ] as [string, (chat: typeof green) => Promise<unknown>, RegExp][]) {
+    const chat = await kickoff(said);
+    const scheduled = await chat.arm();
+    await later(chat);
+    const before = writes;
+    assert.match(await scheduled(), why);
+    reviewing = undefined;
+    assert.equal(writes, before, `${said} ${why}`);
+  }
+  within = false;
+  assert.match(await (await (await kickoff(ASKED)).arm())(), /adds billing/, "nor does it cover more than was asked");
+  within = true;
 
   const helped = await kickoff(ASKED);
   const parent = (await built.sessions.getByThread(helped.run.sessionId))!;
