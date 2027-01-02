@@ -211,7 +211,7 @@ import {
   turnFailureMessage,
   turnFailureItem,
 } from "./turn-error.ts";
-import { ownPrivateConversation, personKey, samePerson } from "../directory/person.ts";
+import { deliveryWithinScope, personKey, samePerson } from "../directory/person.ts";
 import { carriesPersonAuthority } from "../api/artifact-share.ts";
 import { sleep } from "../util/async.ts";
 import { hashId } from "../util/crypto.ts";
@@ -691,8 +691,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const automationDestination = input.origin.kind === "automation" ? input.origin.destination : undefined;
       const audienceScopeId =
         !automationDestination ||
-        automationDestination.audienceScopeId === scopeId ||
-        ownPrivateConversation(actor.id, scopeId, automationDestination.audienceScopeId)
+        (await deliveryWithinScope(
+          actor.id,
+          scopeId,
+          automationDestination.audienceScopeId,
+          deps.isCurrentSharedScopeMember,
+        ))
           ? scopeId
           : undefined;
       const audit = (event: Omit<AuditEvent, "at" | "principalId" | "scopeLabel">) =>

@@ -1,6 +1,6 @@
 import { swallowAs } from "../util/errors.ts";
 import { isUuid } from "../../plugins/chassis/src/uuid.ts";
-import { isSystemActor, parseScopeId } from "../types.ts";
+import { isSystemActor, parseScopeId, type ScopeId } from "../types.ts";
 import type { ConnectorSource } from "../surfaces/contract.ts";
 
 import { foldPrincipalId, principalLinks } from "./person-refs.ts";
@@ -48,6 +48,17 @@ export function ownPrivateConversation(
   audienceScope: string | undefined,
 ): boolean {
   return attestableAudience(actorId, scope) && attestableAudience(actorId, audienceScope);
+}
+
+export async function deliveryWithinScope(
+  actorId: string | undefined,
+  scope: ScopeId,
+  deliveryScope: string | undefined,
+  isCurrentSharedScopeMember?: (principalId: string, scope: ScopeId) => Promise<boolean>,
+): Promise<boolean> {
+  if (deliveryScope === scope || ownPrivateConversation(actorId, scope, deliveryScope)) return true;
+  const { kind, ref } = parseScopeId(deliveryScope ?? "");
+  return kind === "personal" && (await isCurrentSharedScopeMember?.(ref, scope)) === true;
 }
 
 export type AttestAudience = "personal" | "any" | "guests";
