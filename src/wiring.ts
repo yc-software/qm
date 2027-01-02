@@ -3043,6 +3043,7 @@ export function buildApp(
     cronOrigin: (cron) => app.cronOrigin(cron),
     advisoryLock,
     crons,
+    runs,
     ...triggerDeps,
     leaderLease,
     fireLoop: (loopId, fireKey, cronId, onClaimed) =>
