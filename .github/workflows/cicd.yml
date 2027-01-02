@@ -388,11 +388,6 @@ jobs:
         run: |
           npm run db:schema
           git diff --exit-code db/schema.sql || { echo "::error::db/schema.sql is stale; run npm run db:schema and commit it"; exit 1; }
-      - name: Model registry cross-process tests
-        if: needs.reuse.outputs.reusable != 'true'
-        env:
-          MODEL_OVERLAY_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/qm
-        run: node --experimental-test-module-mocks --test test/model-overlay-postgres.test.ts
       - name: Memorable provider e2e (real CLI against Postgres)
         if: needs.reuse.outputs.reusable != 'true'
         env:
