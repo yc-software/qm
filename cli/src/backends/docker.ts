@@ -397,36 +397,31 @@ export function dockerServiceEnv(config: QmConfig, service: ServiceName): Record
 
 function serviceEnv(ctx: DockerCtx, service: ServiceName): Record<string, string> {
   const { config } = ctx;
-  const out: Record<string, string> = {};
-  if (ctx.signingSecret) out.CORE_SIGNING_SECRET = ctx.signingSecret;
-  Object.assign(out, dockerServiceEnv(config, service));
-  if (service === "core") {
-    out.DATA_DIR = "/data";
-    out.DATABASE_URL = ctx.databaseUrl;
-    if (config.model) out.PI_MODEL = config.model;
-    if (config.modelProvider) out.MODEL_PROVIDER = config.modelProvider;
-    const layerSubs = existingLayerSubdirs(ctx);
-    if (layerSubs.length) out.DEPLOYMENT_LAYER = "/layer";
-    Object.assign(out, ctx.sandboxEnv);
-  }
-  const virtualEnv = service === "core" ? virtualServiceEnv(config.services, config.env) : {};
-  const env = {
-    ...out,
-    ...virtualEnv,
+  const core = service === "core";
+  const env: Record<string, string> = {
+    ...dockerServiceEnv(config, service),
+    ...(core
+      ? {
+          DATA_DIR: "/data",
+          ...(config.model ? { PI_MODEL: config.model } : {}),
+          ...(config.modelProvider ? { MODEL_PROVIDER: config.modelProvider } : {}),
+          ...(existingLayerSubdirs(ctx).length ? { DEPLOYMENT_LAYER: "/layer" } : {}),
+          ...ctx.sandboxEnv,
+          ...virtualServiceEnv(config.services, config.env),
+        }
+      : {}),
     ...hostedServiceEnv(config.services, config.env, service),
-    ...(service === "core" ? securityScreenEnv(config) : {}),
+    ...(core ? securityScreenEnv(config) : {}),
     ...secretValues(ctx, service),
+    ...(ctx.signingSecret ? { CORE_SIGNING_SECRET: ctx.signingSecret } : {}),
   };
-  if (ctx.signingSecret) env.CORE_SIGNING_SECRET = ctx.signingSecret;
-  if (service === "core") {
-    env.DATABASE_URL = ctx.databaseUrl;
-    for (const key of ctx.sandboxSecretKeys) {
-      const value = out[key];
-      if (value !== undefined) env[key] = value;
-      else delete env[key];
-    }
+  if (!core) return env;
+  for (const key of ctx.sandboxSecretKeys) {
+    const value = ctx.sandboxEnv[key];
+    if (value !== undefined) env[key] = value;
+    else delete env[key];
   }
-  return env;
+  return { ...env, DATABASE_URL: ctx.databaseUrl };
 }
 
 function secretEnvKeys(ctx: DockerCtx, service: string): Set<string> {
