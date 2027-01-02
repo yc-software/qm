@@ -113,19 +113,17 @@ export function createPorterClient(opts: { token?: string; baseUrl?: string }): 
   );
 }
 
-export const porterSlug = (prefix: string, id: string): string => {
-  const cleaned = id
+const dnsSafe = (s: string): string =>
+  s
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, "-")
     .replace(/^-+|-+$/g, "");
-  return `${prefix}-${cleaned.slice(0, 28).replace(/-+$/, "") || "scope"}-${shortHash(id)}`;
-};
+
+export const porterSlug = (prefix: string, id: string): string =>
+  `${prefix}-${dnsSafe(id).slice(0, 28).replace(/-+$/, "") || "scope"}-${shortHash(id)}`;
 
 export const porterDnsLabel = (name: string): string => {
-  const cleaned = name
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, "-")
-    .replace(/^-+|-+$/g, "");
+  const cleaned = dnsSafe(name);
   if (cleaned === name && cleaned.length <= 63) return cleaned;
   return `${cleaned.slice(0, 56).replace(/-+$/, "") || "app"}-${shortHash(name)}`;
 };
