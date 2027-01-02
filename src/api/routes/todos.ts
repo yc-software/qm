@@ -1,16 +1,7 @@
 import { sendJson } from "../http.ts";
 import { forInboxLoopsPeople } from "./loops.ts";
 import { withInternalAudience, type ApiCtx, type Route } from "./route.ts";
-import { isObj } from "./shared.ts";
-
-function validTimezone(timezone: string): boolean {
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone: timezone });
-    return true;
-  } catch {
-    return false;
-  }
-}
+import { isObj, validTimezone } from "./shared.ts";
 
 export const todoRoutes: ReadonlyArray<Route<ApiCtx>> = withInternalAudience(
   forInboxLoopsPeople([
@@ -24,7 +15,7 @@ export const todoRoutes: ReadonlyArray<Route<ApiCtx>> = withInternalAudience(
         if (!person) return sendJson(ctx.res, 401, { error: "unauthorized" });
         if (!ctx.deps.todos) return sendJson(ctx.res, 404, { error: "not_found" });
         const timezone = ctx.url.searchParams.get("timezone") ?? "UTC";
-        if (timezone.length > 100 || !validTimezone(timezone)) return sendJson(ctx.res, 400, { error: "bad_request" });
+        if (!validTimezone(timezone)) return sendJson(ctx.res, 400, { error: "bad_request" });
         return sendJson(ctx.res, 200, await ctx.deps.todos.get(person, timezone));
       },
     },

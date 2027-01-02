@@ -131,10 +131,10 @@ async function sharePage(ctx: ApiCtx, external: boolean): Promise<void> {
   return shell.sharePage(ctx.res, 200, transcriptOf(share));
 }
 
-async function readShare(ctx: ApiCtx): Promise<void> {
+async function readShare(ctx: ApiCtx, external: boolean): Promise<void> {
   const { res, params, url } = ctx;
   res.setHeader("Cache-Control", "no-store");
-  const share = await openShare(ctx, ctx.pathname.startsWith("/v1/public-shares/"));
+  const share = await openShare(ctx, external);
   if (share === 403) return sendJson(res, 403, { error: "forbidden" });
   if (share === 404) return sendJson(res, 404, { error: "not_found" });
   if (params.fileId) {
@@ -172,8 +172,9 @@ export const sessionSharingRoutes: ReadonlyArray<Route> = [
     const shared = prefix === "shared-sessions";
     const actor = shared ? ("query.viewer" as const) : undefined;
     const tenant = shared ? BROWSER_SHARE_TENANT : SHARE_TENANT;
+    const handle = (ctx: ApiCtx) => readShare(ctx, !shared);
     return [
-      { method: "GET", path: `/v1/${prefix}/:token`, actor, auth: "source", tenant, handle: readShare },
+      { method: "GET", path: `/v1/${prefix}/:token`, actor, auth: "source", tenant, handle },
       {
         method: "GET",
         path: `/v1/${prefix}/:token/files/:fileId`,
@@ -181,7 +182,7 @@ export const sessionSharingRoutes: ReadonlyArray<Route> = [
         actor,
         auth: shared ? "source" : "public",
         tenant,
-        handle: readShare,
+        handle,
       },
     ];
   }),

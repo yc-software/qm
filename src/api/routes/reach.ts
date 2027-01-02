@@ -23,7 +23,6 @@ type ReachBody = {
   channel?: unknown;
   participants?: unknown;
   text?: unknown;
-  message?: unknown;
   threadTs?: unknown;
   unfurlLinks?: unknown;
   react?: unknown;
@@ -55,9 +54,7 @@ async function reachNow(ctx: ApiCtx): Promise<void> {
   if (!capability)
     return sendJson(res, 403, { error: "forbidden", message: "reach requires an agent capability token" });
   const b = (isObj(body) ? body : {}) as ReachBody;
-  let text: string | undefined;
-  if (typeof b.text === "string") text = b.text;
-  else if (typeof b.message === "string") text = b.message;
+  const text = typeof b.text === "string" ? b.text : undefined;
   const react = parseReact(b.react);
   const del = parseDelete(b.delete);
   const editTs = isObj(b.edit) ? (b.edit as { ts?: unknown }).ts : undefined;
@@ -86,8 +83,14 @@ async function reachNow(ctx: ApiCtx): Promise<void> {
       });
     }
   }
-  const hasNamedTarget =
-    typeof b.recipient === "string" || typeof b.channel === "string" || Array.isArray(b.participants);
+  const target = {
+    ...(typeof b.recipient === "string" ? { recipient: b.recipient } : {}),
+    ...(typeof b.channel === "string" ? { channel: b.channel } : {}),
+    ...(Array.isArray(b.participants)
+      ? { participants: b.participants.filter((p): p is string => typeof p === "string") }
+      : {}),
+  };
+  const hasNamedTarget = Object.keys(target).length > 0;
   if ([react, del, edit].filter(Boolean).length > 1) {
     return sendJson(res, 400, {
       error: "bad_request",
@@ -137,17 +140,7 @@ async function reachNow(ctx: ApiCtx): Promise<void> {
   if (files.length) {
     const { sandbox, blobTransfer } = deps;
     const needsSandbox = files.some((f) => typeof f === "string");
-    const pre = await app.resolveReachTarget(
-      {
-        ...(typeof b.recipient === "string" ? { recipient: b.recipient } : {}),
-        ...(typeof b.channel === "string" ? { channel: b.channel } : {}),
-        ...(Array.isArray(b.participants)
-          ? { participants: b.participants.filter((p): p is string => typeof p === "string") }
-          : {}),
-      },
-      capability.actorId,
-      tenantOf(ctx),
-    );
+    const pre = await app.resolveReachTarget(target, capability.actorId, tenantOf(ctx));
     const openedAtSend = !pre.ok && pre.error === "group_not_found" && Array.isArray(b.participants);
     if (!pre.ok && !openedAtSend) {
       return sendJson(res, pre.status, {
@@ -260,11 +253,7 @@ async function reachNow(ctx: ApiCtx): Promise<void> {
     ...(threadTs !== undefined ? { threadTs } : {}),
     ...(react ? { react } : {}),
     ...(del ? { delete: del } : {}),
-    ...(typeof b.recipient === "string" ? { recipient: b.recipient } : {}),
-    ...(typeof b.channel === "string" ? { channel: b.channel } : {}),
-    ...(Array.isArray(b.participants)
-      ? { participants: b.participants.filter((p): p is string => typeof p === "string") }
-      : {}),
+    ...target,
     ...(attachments?.length ? { attachments } : {}),
     ...(typeof b.unfurlLinks === "boolean" ? { unfurlLinks: b.unfurlLinks } : {}),
     ...(capability.destination ? { currentDestination: capability.destination } : {}),

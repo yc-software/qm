@@ -30,6 +30,16 @@ export function exportTokenAccepted(ctx: Pick<BaseCtx, "req" | "res">, token: st
 
 export { isObj } from "../../util/objects.ts";
 
+export function validTimezone(timezone: unknown): timezone is string {
+  if (typeof timezone !== "string" || timezone.length > 100) return false;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: timezone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export const BOT_WORK_PERSON_CREDENTIAL =
   "this work runs with a Slack bot's restrictions because a bot started it, so it can't ask for a person's credential; ask for it from your own conversation instead";
 
