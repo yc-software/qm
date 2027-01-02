@@ -1,5 +1,6 @@
 import { orgId as configOrgId } from "../config.ts";
 import { createPgPool } from "../persistence/pg-pool.ts";
+import { telemetryTable } from "./telemetry-table.ts";
 
 type AckPickOutcome = "picked" | "declined";
 
@@ -37,8 +38,6 @@ export interface AckEmojiPickStore {
   close(): Promise<void>;
 }
 
-const emptyCounts = (): AckPickCounts => ({ picked: 0, declined: 0 });
-
 export function createPostgresAckEmojiPickStore(connectionString: string): AckEmojiPickStore {
   const orgId = configOrgId();
   const { q, close } = createPgPool(connectionString);
@@ -57,13 +56,21 @@ export function createPostgresAckEmojiPickStore(connectionString: string): AckEm
     ...(r.latency_ms != null ? { latencyMs: Number(r.latency_ms) } : {}),
     createdAt: Number(r.created_at),
   });
+  const table = telemetryTable(q, orgId, {
+    table: "ack_emoji_picks",
+    scope: "channel",
+    kind: "outcome",
+    summary: "id, org_id, surface, channel, ts, outcome, picked, icon, message, model, latency_ms, created_at",
+    empty: { picked: 0, declined: 0 },
+    row,
+  });
   return {
     async record(p) {
       await q(
         `INSERT INTO ack_emoji_picks(org_id, surface, channel, ts, outcome, picked, icon, message, candidates, model, latency_ms, created_at)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
         [
-          configOrgId(),
+          orgId,
           p.surface,
           p.channel,
           p.ts,
@@ -78,58 +85,9 @@ export function createPostgresAckEmojiPickStore(connectionString: string): AckEm
         ],
       );
     },
-    async list(opts) {
-      const limit = Math.max(1, Math.min(1000, opts?.limit ?? 100));
-      const where = ["org_id = $1"];
-      const args: unknown[] = [orgId];
-      if (opts?.channel) {
-        args.push(opts.channel);
-        where.push(`channel = $${args.length}`);
-      }
-      if (opts?.outcome?.length) {
-        const ph = opts.outcome.map((d) => {
-          args.push(d);
-          return `$${args.length}`;
-        });
-        where.push(`outcome IN (${ph.join(",")})`);
-      }
-      if (opts?.before != null) {
-        args.push(opts.before);
-        const c = `$${args.length}`;
-        if (opts.beforeId != null) {
-          args.push(opts.beforeId);
-          where.push(`(created_at < ${c} OR (created_at = ${c} AND id < $${args.length}))`);
-        } else {
-          where.push(`created_at < ${c}`);
-        }
-      }
-      args.push(limit);
-      const rows = await q(
-        `SELECT id, org_id, surface, channel, ts, outcome, picked, icon, message, model, latency_ms, created_at
-         FROM ack_emoji_picks WHERE ${where.join(" AND ")} ORDER BY created_at DESC, id DESC LIMIT $${args.length}`,
-        args,
-      );
-      return rows.map(row);
-    },
-    async get(id) {
-      const rows = await q("SELECT * FROM ack_emoji_picks WHERE org_id = $1 AND id = $2", [orgId, id]);
-      return rows[0] ? row(rows[0]) : null;
-    },
-    async counts(opts) {
-      const args: unknown[] = [orgId];
-      let where = "org_id = $1";
-      if (opts?.channel) {
-        args.push(opts.channel);
-        where += ` AND channel = $${args.length}`;
-      }
-      const rows = await q(
-        `SELECT outcome, COUNT(*)::int AS n FROM ack_emoji_picks WHERE ${where} GROUP BY outcome`,
-        args,
-      );
-      const out = emptyCounts();
-      for (const r of rows) if ((r.outcome as string) in out) out[r.outcome as AckPickOutcome] = Number(r.n);
-      return out;
-    },
+    list: (opts) => table.list({ ...opts, scope: opts?.channel, kinds: opts?.outcome }),
+    get: table.get,
+    counts: (opts) => table.counts(opts?.channel),
     close,
   };
 }
