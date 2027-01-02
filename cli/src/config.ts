@@ -447,11 +447,7 @@ function validateSecurityScreen(raw: unknown, path: string): SecurityScreenConfi
   for (const key of Object.keys(raw)) {
     if (!allowed.has(key)) throw new CliError(`${path}: "securityScreen.${key}" is not recognized`);
   }
-  if (
-    typeof raw.provider !== "string" ||
-    raw.provider.length > 63 ||
-    !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(raw.provider)
-  ) {
+  if (typeof raw.provider !== "string" || !validOrgId(raw.provider)) {
     throw new CliError(`${path}: "securityScreen.provider" must be a lowercase DNS label`);
   }
   if (raw.provider === "surface" || raw.provider === "origin") {
@@ -781,14 +777,15 @@ function validateModelProvider(config: QmConfig, path: string): void {
 
 export const validEmailAddress = (value: string): boolean => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(value);
 
-const validEmailDomain = (value: string): boolean => {
-  if (value.length > 253 || !value.includes(".")) return false;
-  return value
+const validDnsName = (value: string): boolean =>
+  value.length <= 253 &&
+  value
     .split(".")
     .every(
       (label) => label.length > 0 && label.length <= 63 && /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(label),
     );
-};
+
+const validEmailDomain = (value: string): boolean => value.includes(".") && validDnsName(value);
 
 function allowedEmailDomain(raw: string | undefined, field: string): string | undefined {
   const domain = raw?.trim();
@@ -1140,13 +1137,7 @@ function validateAws(
     }
   }
   const cloudMapNamespace = requiredString(networking["cloudMapNamespace"], "networking.cloudMapNamespace");
-  const namespaceLabels = cloudMapNamespace.split(".");
-  if (
-    cloudMapNamespace.length > 253 ||
-    namespaceLabels.some(
-      (label) => label.length === 0 || label.length > 63 || !/^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(label),
-    )
-  ) {
+  if (!validDnsName(cloudMapNamespace)) {
     throw new CliError(
       `${path}: "aws.networking.cloudMapNamespace" must be a valid DNS namespace of at most 253 characters with labels of at most 63 characters`,
     );
