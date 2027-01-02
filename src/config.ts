@@ -31,7 +31,7 @@ import {
   type MemoryCardMode,
   type MemoryRecallMode,
 } from "./memory/policy.ts";
-import { parseMemoryStrategyKind, type MemoryStrategyKind } from "./memory/strategy.ts";
+import { MEMORY_STRATEGY_KINDS, type MemoryStrategyKind } from "./memory/strategy.ts";
 import { parseMemoryProviderConfig, type MemoryProviderConfig } from "./memory/provider-config.ts";
 import { parsePrivateNetworkOrigins } from "./util/network.ts";
 import { sanitizeBranding } from "./resolution/branding.ts";
@@ -779,7 +779,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     memoryRecall: parseMemoryRecallMode(env.MEMORY_RECALL),
     memoryCapture: parseMemoryCaptureMode(env.MEMORY_CAPTURE),
     memoryCard: parseMemoryCardMode(env.MEMORY_CARD),
-    memoryStrategy: parseMemoryStrategyKind(env.MEMORY_STRATEGY),
+    memoryStrategy: choiceEnvStrict("MEMORY_STRATEGY", env.MEMORY_STRATEGY, MEMORY_STRATEGY_KINDS),
     ...(memoryProviderConfig ? { memoryProviderConfig } : {}),
     privateNetworkAllowedOrigins,
     memoryCaptureQuietMs:
