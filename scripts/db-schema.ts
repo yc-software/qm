@@ -32,18 +32,11 @@ try {
         `SELECT id, checksum FROM ${PG_MIGRATIONS_TABLE} WHERE id <> 'schema' ORDER BY id`,
       ),
     )
-    .then(
-      async (result) => {
-        await pool.end();
-        return result;
-      },
-      async (error: unknown) => {
-        await pool
-          .end()
-          .catch(keepFailure(error, "migrating the scratch database failed, then closing its pool failed"));
-        throw error;
-      },
-    );
+    .catch(async (error: unknown) => {
+      await pool.end().catch(keepFailure(error, "migrating the scratch database failed, then closing its pool failed"));
+      throw error;
+    });
+  await pool.end();
   const [command, ...args] = (process.env.PG_DUMP ?? "pg_dump").split(" ");
   const dump = execFileSync(
     command!,

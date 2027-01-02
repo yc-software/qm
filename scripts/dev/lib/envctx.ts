@@ -12,7 +12,6 @@ export interface AssembledEnv {
   anthropicKeySource: string;
   openaiKeySource: string;
   liveEnvFile: string;
-  warnings: string[];
 }
 
 const DEV_SECURITY_SECRET_KEYS = [
@@ -94,7 +93,6 @@ export async function assembleEnv(opts: {
   log: (msg: string) => void;
   probeLoginShell?: () => Promise<string>;
 }): Promise<AssembledEnv> {
-  const warnings: string[] = [];
   const liveEnvFile = liveEnvPath();
   const env: Record<string, string> = { ...opts.callerEnv };
   for (const [k, v] of readEnvFile(liveEnvFile)) {
@@ -139,7 +137,7 @@ export async function assembleEnv(opts: {
   }
 
   completeDevSecuritySecrets(env, env.DATABASE_URL || localPostgresConfig(opts.worktree).url);
-  return { env, anthropicKeySource, openaiKeySource, liveEnvFile, warnings };
+  return { env, anthropicKeySource, openaiKeySource, liveEnvFile };
 }
 
 export function envFileGet(path: string, key: string): string {
