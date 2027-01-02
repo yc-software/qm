@@ -44,7 +44,7 @@ Memory is not a file; never edit it with shell commands.
 
 ## 1. Connect accounts
 
-Use the selected access skill to connect the apps the user chooses. The direct OAuth flow below is for the direct connector. Do not request new project keys from regular users or change credential grants during onboarding.
+Use the selected access skill to connect the apps the user chooses. The direct OAuth flow below is for the direct connector. Do not change credential grants during onboarding.
 
 The surface already authenticated the user. Greet them by name; do not ask their name or
 role, and do not research them in the opening turn. Explain that connecting lets you act as
@@ -72,7 +72,7 @@ defer, note it in memory and continue.
 
 ### Slack bot first for admins
 
-For a system-identified org admin on a human-started turn, read the admin skill's
+For the same admins, read the admin skill's
 **Guide Slack installation** section and check `GET /v1/admin/slack-installation`
 before mentioning Slack bot setup. If their role is unclear, use
 `GET /v1/admin/whoami`; do not infer it from their title or being the first user.
@@ -110,8 +110,7 @@ in web chat, call the `card` tool with kind `apps` to show the app picker instea
 links. When `card` returns an error, no card is shown; do what the error says. Keep plain links on other
 surfaces and for apps that connect elsewhere. Load the composio skill with the skills tool
 for discovery and its consent flow for the user's choices. Reuse their connected accounts after checking identity and permissions;
-a project key is not proof that a personal account is connected. Do not ask them to
-create OAuth apps for connections this source already provides. Do not infer that Composio is unavailable from an empty direct OAuth list
+a project key is not proof that a personal account is connected. Do not infer that Composio is unavailable from an empty direct OAuth list
 or a native provider-not-configured error. Explicit app restrictions and account permissions
 still apply; never switch credentials to evade a denial.
 
