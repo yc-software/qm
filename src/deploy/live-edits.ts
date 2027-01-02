@@ -37,7 +37,7 @@ interface LiveEditDeps {
   publishDelayMs?: number;
   withDeployLock<T>(id: string, fn: () => Promise<T>): Promise<T>;
   applyVersion(id: string, version: AppVersion): Promise<DeployEndpoint>;
-  markVersionRunning(id: string, version: number, endpoint: DeployEndpoint): Promise<void>;
+  markVersionRunning(id: string, version: number, endpoint: DeployEndpoint, placedCommit?: string): Promise<void>;
   withAppEnv(d: PublishedApp, version: AppVersion): Promise<AppVersion>;
 }
 
@@ -90,6 +90,17 @@ export function createLiveEdits(deps: LiveEditDeps) {
     const current = currentVersionOf(d);
     const draft = current && deps.provider.liveEdit ? await store.draftOf(d.id) : null;
     return current && draft ? draftVersion(current, draft) : current;
+  }
+
+  async function behindOf(
+    d: PublishedApp,
+    wanted: { commit: string; draft: AppDraft | null },
+  ): Promise<"files" | "restart" | undefined> {
+    if (!deps.provider.placed) return undefined;
+    const placed = await deps.provider.placed(d);
+    if (placed?.commit !== wanted.commit || (d.appliedVersion ?? d.currentVersion) !== d.currentVersion) return "files";
+    const unpublished = wanted.draft?.failure && wanted.draft.publishAt === undefined;
+    return placed.started && !unpublished ? undefined : "restart";
   }
 
   async function savedHeadOf(d: PublishedApp) {
@@ -166,7 +177,9 @@ export function createLiveEdits(deps: LiveEditDeps) {
     const { next, deletedPaths } = change;
     const { draft } = base;
     const changedPaths = change.changed.map((f) => f.path);
-    if (!changedPaths.length && !deletedPaths.length)
+    const behind = await behindOf(before, base);
+    const unchanged = !changedPaths.length && !deletedPaths.length;
+    if (unchanged && !behind)
       return {
         changed: 0,
         hot: draft?.hot ?? false,
@@ -178,13 +191,15 @@ export function createLiveEdits(deps: LiveEditDeps) {
     const dev = devEntrypoint(read);
     const hot = dev !== undefined;
     const switched = draft?.hot !== hot;
-    const restart = !hot || switched || changed.some((f) => DEPENDENCY_MANIFESTS.has(f.path));
+    const restart = behind === "restart" || !hot || switched || changed.some((f) => DEPENDENCY_MANIFESTS.has(f.path));
     const target = { ...current, entrypoint: dev ?? current.entrypoint };
+    const commit = unchanged ? Promise.resolve(base.commit) : next.commit();
     const [committed, edited] = await Promise.allSettled([
-      next.commit(),
-      deps
-        .withAppEnv(before, target)
-        .then((version) => liveEdit(before, version, { files: changed, deletedPaths, restart })),
+      commit,
+      behind !== "files" &&
+        deps
+          .withAppEnv(before, target)
+          .then((version) => liveEdit(before, version, { files: changed, deletedPaths, restart, commit })),
     ]);
     if (committed.status === "rejected")
       throw edited.status === "rejected"
@@ -218,10 +233,10 @@ export function createLiveEdits(deps: LiveEditDeps) {
     if (edited.status === "rejected") throw edited.reason;
     if (!edited.value) {
       const endpoint = await deps.applyVersion(before.id, { ...target, commit: saved.commit });
-      await store.setEndpoint(before.id, endpoint);
+      await deps.markVersionRunning(before.id, current.version, endpoint, saved.commit);
     }
     return {
-      changed: changed.length + deletedPaths.length,
+      changed: behind ? next.tree.size : changed.length + deletedPaths.length,
       hot,
       ...(draft ? {} : { first: true }),
       publishAt,
@@ -239,9 +254,18 @@ export function createLiveEdits(deps: LiveEditDeps) {
         await store.deleteDraft(id);
         return false;
       }
+      const target = { ...current, commit: draft.commit };
+      const behind = draft.hot || !d.endpoint ? "files" : await behindOf(d, { commit: draft.commit, draft });
+      const restarted = async () =>
+        deps.provider.liveEdit?.(d, await deps.withAppEnv(d, target), {
+          files: [],
+          deletedPaths: [],
+          restart: true,
+          commit: Promise.resolve(draft.commit),
+        });
       try {
-        const endpoint =
-          draft.hot || !d.endpoint ? await deps.applyVersion(id, { ...current, commit: draft.commit }) : d.endpoint;
+        const inPlace = d.endpoint && behind !== "files" && (!behind || (await restarted()));
+        const endpoint = inPlace ? d.endpoint! : await deps.applyVersion(id, target);
         const v = (await store.addVersionFromCommit(id, draft.commit)) ?? current;
         await deps.markVersionRunning(id, v.version, endpoint);
         await store.deleteDraft(id);
@@ -254,10 +278,13 @@ export function createLiveEdits(deps: LiveEditDeps) {
         });
         return true;
       } catch (e) {
-        const restore = await deps.applyVersion(id, draftVersion(current, draft)).then(
-          () => [],
-          (r: unknown) => [r],
-        );
+        const restore =
+          behind === "files"
+            ? await deps.applyVersion(id, draftVersion(current, draft)).then(
+                () => [],
+                (r: unknown) => [r],
+              )
+            : [];
         const failure = [e, ...restore].map(errMessage).join("; putting the saved edits back also failed: ");
         deps.recordAudit({
           at: Date.now(),
@@ -296,5 +323,5 @@ export function createLiveEdits(deps: LiveEditDeps) {
     return published ?? 0;
   }
 
-  return { runningVersion, savedHeadOf, savedOf, changeOf, save, publishDue };
+  return { runningVersion, behindOf, savedHeadOf, savedOf, changeOf, save, publishDue };
 }

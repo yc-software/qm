@@ -298,15 +298,15 @@ export function createMicrovmClient(api: AwsMicrovmApi, opts: MicrovmClientOptio
     endpoint: string,
     path: string,
     body?: unknown,
-    timeoutMs?: number,
+    timeoutMs = 120_000,
   ): Promise<{ status: number; text: string }> {
     const send = async (): Promise<{ status: number; text: string }> =>
       vmFetch(endpoint, await tokenFor(id), path, {
         method: "POST",
         body,
         port: agentPort,
-        ...(timeoutMs ? { timeoutMs } : {}),
-        ...fetchOpt,
+        timeoutMs,
+        fetchImpl: (url, init) => fetchWithRetry(() => (opts.fetchImpl ?? fetch)(url, init), "refused", { timeoutMs }),
       });
     let res = await send();
     if (res.status === 401 || res.status === 403) {

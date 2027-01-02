@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { createDeployStore } from "../src/deploy/deploy-store.ts";
 import { deployCurrentGitRef } from "../src/deploy/deploy-git-store.ts";
 import { createDeployService } from "../src/deploy/deploy-service.ts";
-import type { DeployEndpoint, DeployProvider } from "../src/deploy/deploy-provider.ts";
+import type { DeployEndpoint, DeployPlaced, DeployProvider } from "../src/deploy/deploy-provider.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
 import { scopeId } from "../src/types.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
@@ -33,6 +33,8 @@ interface ProviderState {
   body: boolean;
   resolved: DeployEndpoint | null;
   failEntrypoint?: string;
+  throttled?: boolean;
+  placed?: DeployPlaced;
   rotate?: boolean;
   reconciles: Array<{ commit: string | undefined; entrypoint: string }>;
   edits: Edit[];
@@ -46,6 +48,8 @@ function harness(opts: { liveEdits?: boolean } = {}) {
       throw new Error("git-backed versions are reconciled");
     },
     applyBundle: async (_d, version) => {
+      if (state.throttled) throw new Error("microVM exec failed (429)");
+      state.placed = { commit: version.commit, started: true };
       if (version.entrypoint === state.failEntrypoint) throw new Error("build failed: cannot find module 'left-pad'");
       state.reconciles.push({ commit: version.commit, entrypoint: version.entrypoint });
       state.body = true;
@@ -58,7 +62,9 @@ function harness(opts: { liveEdits?: boolean } = {}) {
       ? {}
       : {
           liveEdit: async (_d, version, edit) => {
+            if (state.throttled) throw new Error("microVM write failed (429)");
             if (!state.body) return false;
+            state.placed = { commit: await edit.commit, started: true };
             state.edits.push({
               entrypoint: version.entrypoint,
               files: edit.files.map((f) => f.path),
@@ -68,6 +74,7 @@ function harness(opts: { liveEdits?: boolean } = {}) {
             });
             return true;
           },
+          placed: async () => state.placed,
         }),
   };
   const audits: AuditEvent[] = [];
@@ -263,6 +270,10 @@ test("a publish whose production build fails keeps the edits running and records
   assert.equal((await h.deployStore.get(d.id))!.versions.length, 1);
   assert.equal(await h.deploy.publishDueLiveEdits(), 0);
 
+  await h.save("live-d", tree(true, "v2"));
+  assert.ok((await h.deployStore.draftOf(d.id))!.publishAt, "saving the same content again schedules the publish");
+  await h.dueNow(d.id);
+  await h.deploy.publishDueLiveEdits();
   const next = await h.save("live-d", tree(true, "v3"));
   assert.match(next.liveEdit?.previousFailure ?? "", /left-pad/);
   assert.equal((await h.deployStore.draftOf(d.id))!.failure, undefined);
@@ -286,6 +297,52 @@ test("an app without a dev script restarts on each edit and publishes without an
   assert.equal(await h.deploy.publishDueLiveEdits(), 1);
   assert.equal(h.state.reconciles.length, 1, "the restarted app already runs the production entrypoint");
   assert.equal((await h.deployStore.get(d.id))!.appliedVersion, 2);
+});
+
+test("an edit that never reached the app is placed whole by a retry or the next publish", async () => {
+  const h = harness();
+  const d = await publishApp(h, "live-h", false);
+  const throttled = async (attempt: () => Promise<unknown>) => {
+    h.state.throttled = true;
+    await assert.rejects(attempt(), /429/);
+    h.state.throttled = false;
+  };
+  const saved = async () => ({ commit: (await h.deployStore.draftOf(d.id))!.commit, entrypoint: PRODUCTION });
+  const files = [{ path: "src/App.jsx", data: "v2" }];
+  const edit = () => h.deploy.editSource("live-h", OWNER, async () => ({ files, deletedPaths: [] }));
+  await throttled(edit);
+  assert.equal((await edit()).liveEdit?.changed, 3);
+  assert.deepEqual(h.state.reconciles.at(-1), await saved());
+  await throttled(() => h.save("live-h", tree(false, "v4")));
+  const missed = await saved();
+  await h.dueNow(d.id);
+  await h.deploy.publishDueLiveEdits();
+  assert.deepEqual(h.state.reconciles.at(-1), missed);
+  await h.save("live-h", tree(false, "v5"));
+  h.state.placed = { ...h.state.placed, started: false };
+  const placements = h.state.reconciles.length;
+  await h.dueNow(d.id);
+  await h.deploy.publishDueLiveEdits();
+  assert.equal(h.state.edits.at(-1)?.restart, true);
+  assert.equal(h.state.reconciles.length, placements, "an app that only failed to start keeps files it wrote itself");
+  await throttled(() => h.deploy.rollbackApp(d.id, 1));
+  await h.save("live-h", tree(false, "v1", [{ path: "old.css", data: "body{}" }]));
+  assert.deepEqual(h.state.reconciles.at(-1), await saved(), "a failed rollback is not taken for the running source");
+
+  const now = (await h.deployStore.get(d.id))!;
+  const update = { name: "live-h", ownerScopeId: now.ownerScopeId, createdBy: OWNER, entrypoint: "node other.js" };
+  const files1 = tree(false, "v1", [{ path: "old.css", data: "body{}" }]);
+  const switchEntrypoint = async () => {
+    const { currentVersion: version } = (await h.deployStore.get(d.id))!;
+    const draftCommit = (await h.deployStore.draftOf(d.id))?.commit;
+    return h.deploy.deployOrUpdate({ ...update, files: files1, expected: { id: d.id, version, draftCommit } });
+  };
+  await throttled(switchEntrypoint);
+  await switchEntrypoint();
+  assert.equal(h.state.reconciles.at(-1)!.entrypoint, "node other.js", "a failed settings change is tried again");
+  const placedAgain = h.state.reconciles.length;
+  assert.equal((await switchEntrypoint()).liveEdit?.changed, 0);
+  assert.equal(h.state.reconciles.length, placedAgain);
 });
 
 test("a new entrypoint publishes a version at once and discards saved edits", async () => {

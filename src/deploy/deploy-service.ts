@@ -944,7 +944,8 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
           deletedPaths: wanted.deletedPaths.map(normalizeRelPath),
         });
         const done = { saved: change.changed, deleted: change.deletedPaths, version: before.currentVersion };
-        if (!change.changed.length && !change.deletedPaths.length) return done;
+        if (!change.changed.length && !change.deletedPaths.length && !(await liveEdits.behindOf(before, saved)))
+          return done;
         const touched = new Set([...change.deletedPaths, ...change.changed.map((f) => f.path)]);
         assertAppSize(
           [

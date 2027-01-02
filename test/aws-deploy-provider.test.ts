@@ -1,3 +1,4 @@
+import { parseTar } from "../src/sandbox/tar.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -921,6 +922,7 @@ test("liveEdit: writes changed files into the running app, keeps executables, re
   const d = publishedApp(ID);
   await p.apply(d, version(localSnapshot("src/App.jsx", "v1")));
   const startsBefore = execs.filter((c) => c.includes("setsid")).length;
+  const writesBefore = writes.length;
 
   const edited = await p.liveEdit!(d, version("/unused", { entrypoint: "npm run dev" }), {
     files: [
@@ -929,26 +931,49 @@ test("liveEdit: writes changed files into the running app, keeps executables, re
     ],
     deletedPaths: ["old.css"],
     restart: false,
+    commit: Promise.resolve("c2"),
   });
   assert.equal(edited, true);
-  assert.equal(Buffer.from(writes.findLast((w) => w.path === "/app/src/App.jsx")!.b64, "base64").toString(), "v2");
-  assert.ok(
-    execs.some((c) => c.startsWith("rm -f") && c.includes("'/app/old.css'")),
-    "deleted file removed",
+  assert.equal(writes.length, writesBefore + 1, "all files travel in one request");
+  const sent = await parseTar(Buffer.from(writes.at(-1)!.b64, "base64"));
+  assert.deepEqual(
+    sent.map((f) => `${f.path} ${f.data}`),
+    ["src/App.jsx v2", "bin/run #!/bin/sh"],
   );
-  assert.ok(execs.includes("chmod +x '/app/bin/run'"), "executables keep their bit");
+  assert.match(execs.at(-1)!, /tar -xf .* && rm -f '\/app\/old.css' && cp -R .* && chmod \+x '\/app\/bin\/run'$/);
   assert.equal(execs.filter((c) => c.includes("setsid")).length, startsBefore, "no restart without one asked for");
 
   await p.liveEdit!(d, version("/unused", { entrypoint: "npm run dev" }), {
     files: [],
     deletedPaths: [],
     restart: true,
+    commit: Promise.resolve("c2"),
   });
   assert.ok(
     execs.some((c) => c.includes("setsid") && c.includes("npm run dev")),
     "the app restarts with the given entrypoint",
   );
   assert.equal(counts.run, 1, "edits reuse the running microVM");
+});
+
+test("placed: names the commit only once its files arrived, and started only once it runs", async () => {
+  const daemon = fakeDaemon();
+  let refuse: RegExp | undefined;
+  const p = provider(fakeApi().api, (async (url, init) =>
+    refuse?.test(String(init?.body))
+      ? new Response("", { status: 400 })
+      : daemon.fetchImpl(url, init)) as typeof fetch);
+  const d = publishedApp(ID);
+  const app = version(localSnapshot("a.js", "1"), { commit: "c1" });
+  refuse = /a\.js/;
+  await assert.rejects(p.apply(d, app));
+  assert.deepEqual(await p.placed!(d), {});
+  refuse = /setsid/;
+  await assert.rejects(p.apply(d, app));
+  assert.deepEqual(await p.placed!(d), { commit: "c1" });
+  refuse = undefined;
+  await p.apply(d, app);
+  assert.deepEqual(await p.placed!(d), { commit: "c1", started: true });
 });
 
 test("liveEdit: reports false when no microVM is running the app", async () => {
@@ -958,6 +983,7 @@ test("liveEdit: reports false when no microVM is running the app", async () => {
     files: [{ path: "a.js", data: Buffer.from("x") }],
     deletedPaths: [],
     restart: false,
+    commit: Promise.resolve("c2"),
   });
   assert.equal(edited, false);
 });
