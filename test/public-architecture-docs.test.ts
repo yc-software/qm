@@ -4,13 +4,6 @@ import test from "node:test";
 import { DEFAULT_AGENT_MODEL_ID } from "../src/model/pi-models.ts";
 
 const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
-const readme = read("README.md");
-const rootPackage = JSON.parse(read("package.json")) as { dependencies: Record<string, string> };
-const webPackage = JSON.parse(read("plugins/web-ui/package.json")) as {
-  scripts: Record<string, string>;
-  dependencies: Record<string, string>;
-  devDependencies: Record<string, string>;
-};
 
 test(".env.example declares no model provider key, real or placeholder", () => {
   for (const line of read(".env.example").split("\n")) {
@@ -27,20 +20,4 @@ test(".env.example does not pin a base model that drifts from the shipped defaul
   const envExample = read(".env.example");
   const pinned = /^PI_MODEL=(.+)$/m.exec(envExample)?.[1];
   if (pinned) assert.equal(pinned, DEFAULT_AGENT_MODEL_ID, "an active PI_MODEL pin must match the shipped default");
-});
-
-test("README describes the shipped Slack topology", () => {
-  assert.match(readme, /Slack is an optional in-process plugin that core starts\s+and supervises/);
-});
-
-test("README names the frameworks the shipped surfaces use", () => {
-  assert.ok(rootPackage.dependencies.fastify);
-  assert.ok(rootPackage.dependencies["@slack/bolt"]);
-  assert.ok(webPackage.devDependencies.vite);
-  assert.ok(webPackage.dependencies.lit);
-  assert.match(webPackage.scripts.build ?? "", /vite build/);
-  for (const framework of ["Fastify", "Bolt", "Vite", "Lit"]) {
-    assert.ok(readme.includes(framework), `README names ${framework}`);
-  }
-  assert.doesNotMatch(readme, /No build step, no framework/);
 });

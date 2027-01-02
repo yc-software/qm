@@ -87,7 +87,6 @@ The package root of the browser app: the Vite build and the three HTML pages it 
 - `plugins/web-ui/test/precompress-assets.test.ts`: which build outputs get a `.gz`, that the plugin follows `outDir`, and that the config registers it for build only.
 - `plugins/web-ui/test/emoji-picker.test.ts`: the Vite-built emoji table equals the full dataset and the transformed module does not mention `emoji-datasource`.
 - `plugins/web-ui/test/voice-native.test.ts`: the committed `ios/QM/Resources/voice.js` equals a fresh build byte for byte and runs with only `crypto.randomUUID` defined.
-- `test/public-architecture-docs.test.ts#webPackage` (root suite) reads `plugins/web-ui/package.json`: `vite` must stay a devDependency, `lit` a dependency, and the build script must contain `vite build`.
 - Tests here also cover code outside the package: `plugins/chassis/src/branding.ts`, `plugins/chassis/src/analytics-config.ts`, `plugins/chassis/src/browser-error-config.ts`, `plugins/chassis/src/voice-prompts.ts` and core's `src/deploy/app-shell.ts`.
 - Tests bound to source text: `plugins/web-ui/test/inbox-upload-draft.test.ts#capture-inbox-composer` replaces the statement `this.ctx = ctx;` in `plugins/web-ui/src/embedded-composer.ts` during the Vite transform. Tests bound to `shell.css` text: see `plugins/web-ui/src/INDEX.md` (Tests).
 - Many tests assert exact user-facing copy and CSS class names (for example `plugins/web-ui/test/approval-handoff.test.ts#Or say what to change`), so rewording breaks them.

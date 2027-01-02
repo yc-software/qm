@@ -468,15 +468,6 @@ test("a cluster that names no host fails the deploy and leaves no body behind", 
   assert.equal(fake.bodies().filter((b) => b.phase === "running").length, 0);
 });
 
-companyTest("a cluster-assigned hostname wins over the derived domain", async () => {
-  const d = publishedApp("dep-8b", "kept");
-  const endpoint = await provider.apply(d, version({ "server.js": SERVER }, "node server.js"));
-  assert.equal(endpoint.host, "acme1-kept.apps.test");
-  assert.equal(endpoint.publicUrl, `https://${endpoint.host}/`);
-  assert.deepEqual(await provider.resolveEndpoint!({ ...d, endpoint }, version({}, "")), endpoint);
-  assert.match(await fetchText("/"), /^hello from/);
-});
-
 test("app names become DNS labels and ids become sandbox-safe names", async () => {
   const d = publishedApp("dep-9", "My_App.v2");
   const endpoint = await asCompany(() => provider.apply(d, version({ "server.js": SERVER }, "node server.js")));

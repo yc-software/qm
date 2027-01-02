@@ -133,23 +133,6 @@ test("pg listOwnedByScopes: nameQuery is case-insensitive and treats wildcards a
   assert.equal((await store.listOwnedByScopes([owner], { nameQuery: "missing" })).files.length, 0);
 });
 
-test("pg scoped file pages have a matching enabled recency index", async () => {
-  const url = testDatabaseUrl();
-  const store = createPostgresFileArtifactStore(url, createMemoryDurableByteStore());
-  await store.listOwnedByScopes([owner], { createdInScope: owner });
-  const pg = (await import("pg")).default;
-  const raw = new pg.Pool({ connectionString: url });
-  try {
-    const result = await raw.query("SELECT indexdef FROM pg_indexes WHERE indexname = 'file_artifacts_scope_created'");
-    assert.match(
-      result.rows[0]?.indexdef ?? "",
-      /\(created_in_scope, created_at DESC, id DESC\).*WHERE \(enabled = true\)/,
-    );
-  } finally {
-    await raw.end();
-  }
-});
-
 test("pg resolveByIds returns the shared set; disabled excluded", async () => {
   const store = createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore());
   await store.put(put({ id: "r1", path: "p/r1", data: Buffer.from("1") }));

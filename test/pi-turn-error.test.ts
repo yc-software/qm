@@ -44,32 +44,6 @@ test("piTurnError recovers the session's structured error when the agent loop re
   assert.match(err.message, /Model provider API error \(overloaded_error\): Overloaded/);
 });
 
-test("Pi retryability comes from status and type, never errorMessage", () => {
-  const retryable: FailedFields[] = [
-    overloaded,
-    { errorMessage: "500", providerError: { status: 500, type: "api_error" } },
-    { errorMessage: "429", providerError: { status: 429 } },
-    { errorMessage: "fetch failed" },
-  ];
-  for (const fields of retryable) {
-    const err = piTurnError(failedSession(fields), new Error("x"));
-    assert.ok(err instanceof ProviderTurnError && err.retryable, JSON.stringify(fields));
-    assert.equal(turnFailureMessage(err), err.message);
-    assert.throws(() => piLastAssistantTextOrThrow(failedSession(fields)), ProviderTurnError);
-  }
-  const terminal: FailedFields[] = [
-    { errorMessage: "429 overloaded, retry", providerError: { status: 429, code: "insufficient_quota" } },
-    { errorMessage: "rate limit", providerError: { status: 400, type: "invalid_request_error" } },
-    { errorMessage: "503", providerError: { status: 400, code: "context_length_exceeded" } },
-    { errorMessage: "overloaded", providerError: { status: 401, type: "authentication_error" } },
-    { errorMessage: "network error", rawStopReason: "refusal" },
-  ];
-  for (const fields of terminal) {
-    const err = piTurnError(failedSession(fields), new Error("x"));
-    assert.ok(err instanceof ProviderTurnError && !err.retryable, JSON.stringify(fields));
-  }
-});
-
 test("piTurnError falls back to the thrown error when the session has no structured error", () => {
   const session = failedSession({ stopReason: "stop" });
   assert.equal(piTurnError(session, new Error("socket hang up")).message, "socket hang up");
@@ -84,7 +58,7 @@ test("piTurnError ignores a PRIOR turn's stale error when nothing new was append
   assert.match(recovered.message, /Model provider API error \(overloaded_error\): Overloaded/);
 });
 
-test("Pi provider errors are classified once into a typed code from structured fields", () => {
+test("Pi provider errors are classified once into a typed code and retryability from structured fields, never errorMessage", () => {
   const classify = (fields: FailedFields) => piTurnError(failedSession(fields), new Error("x")) as ProviderTurnError;
   const budget = classify({
     errorMessage: "429: Budget has been exceeded! Limit=$1000.00",
@@ -98,13 +72,27 @@ test("Pi provider errors are classified once into a typed code from structured f
   assert.deepEqual([budget.code, budget.status, budget.retryable], ["model_budget", 429, false]);
   assert.match(budget.raw, /Limit=\$1000\.00/, "the gateway's full text is kept for operators");
   assert.match(budget.message, /Budget has been exceeded/);
-  const cases: Array<[FailedFields, string, number | undefined]> = [
-    [{ providerError: { status: 429, type: "rate_limit_error" } }, "rate_limit", 429],
-    [{ providerError: { status: 401, type: "authentication_error" } }, "auth", 401],
-    [{ providerError: { status: 403 } }, "auth", 403],
-    [{ providerError: { status: 400, code: "context_length_exceeded" } }, "context_too_long", 400],
-    [{ providerError: { status: 529, type: "overloaded_error" } }, "transient", 529],
-    [{ rawStopReason: "refusal" }, "refusal", undefined],
+  const cases: Array<[FailedFields, string, number | undefined, boolean]> = [
+    [overloaded, "transient", 529, true],
+    [{ errorMessage: "500", providerError: { status: 500, type: "api_error" } }, "transient", 500, true],
+    [{ errorMessage: "429", providerError: { status: 429, type: "rate_limit_error" } }, "rate_limit", 429, true],
+    [{ errorMessage: "fetch failed" }, "unknown", undefined, true],
+    [{ errorMessage: "The model refused to complete the request" }, "unknown", undefined, true],
+    [
+      { errorMessage: "429 overloaded, retry", providerError: { status: 429, code: "insufficient_quota" } },
+      "account",
+      429,
+      false,
+    ],
+    [{ errorMessage: "overloaded", providerError: { status: 401, type: "authentication_error" } }, "auth", 401, false],
+    [{ providerError: { status: 403 } }, "auth", 403, false],
+    [
+      { errorMessage: "503", providerError: { status: 400, code: "context_length_exceeded" } },
+      "context_too_long",
+      400,
+      false,
+    ],
+    [{ errorMessage: "network error", rawStopReason: "refusal" }, "refusal", undefined, false],
     [
       {
         errorMessage: "prompt is too long: 250000 tokens > 200000 maximum",
@@ -112,13 +100,15 @@ test("Pi provider errors are classified once into a typed code from structured f
       },
       "bad_request",
       400,
+      false,
     ],
-    [{ errorMessage: "The model refused to complete the request" }, "unknown", undefined],
   ];
-  for (const [fields, code, status] of cases) {
+  for (const [fields, code, status, retryable] of cases) {
     const err = classify(fields);
-    assert.equal(err.code, code, JSON.stringify(fields));
-    assert.equal(err.status, status, JSON.stringify(fields));
+    assert.ok(err instanceof ProviderTurnError, JSON.stringify(fields));
+    assert.deepEqual([err.code, err.status, err.retryable], [code, status, retryable], JSON.stringify(fields));
+    assert.equal(turnFailureMessage(err), err.message);
+    assert.throws(() => piLastAssistantTextOrThrow(failedSession(fields)), ProviderTurnError);
   }
 });
 

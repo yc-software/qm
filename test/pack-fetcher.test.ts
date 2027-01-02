@@ -101,6 +101,10 @@ test("rejects an option/arg-smuggling ref before invoking git", async () => {
     () => createGitFetcher().fetch(src({ url: "https://example.com/repo", ref: "a b; rm -rf /" })),
     /invalid skill pack ref/,
   );
+  await assert.rejects(
+    () => createGitFetcher().resolveRef(src({ url: "https://example.com/repo", ref: "--upload-pack=evil" })),
+    /invalid skill pack ref/,
+  );
 });
 
 test("enforces the file-count cap", async () => {
@@ -141,13 +145,6 @@ test("resolveRef resolves a branch ref to that branch's HEAD", async () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-});
-
-test("resolveRef rejects an arg-smuggling ref before invoking git", async () => {
-  await assert.rejects(
-    () => createGitFetcher().resolveRef(src({ url: "https://example.com/repo", ref: "--upload-pack=evil" })),
-    /invalid skill pack ref/,
-  );
 });
 
 test("resolvePackAuth: an explicit host-bound slug honors the configured injection", async () => {

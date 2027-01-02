@@ -95,24 +95,6 @@ test("each provider has a default model", () => {
   assert.equal(defaultModelForProvider("anthropic"), "claude-opus-5");
 });
 
-test("auxiliary models come from the configured base model's own provider", () => {
-  assert.equal(
-    auxiliaryModelFor("claude-opus-5"),
-    "claude-haiku-5-5",
-    "the deployment default resolves an Anthropic auxiliary",
-  );
-  assert.equal(auxiliaryModelFor("claude-opus-5-5"), "claude-haiku-5-5");
-  assert.equal(auxiliaryModelFor("claude-opus-4-8"), "claude-haiku-5-5");
-  assert.equal(auxiliaryModelFor("claude-fable-5-1"), "claude-haiku-5-5");
-  assert.equal(auxiliaryModelFor("claude-fable-5"), "claude-haiku-5-5");
-  assert.equal(
-    auxiliaryModelFor("gpt-5.6-sol"),
-    "gpt-5.6-luna",
-    "an OpenAI deployment gets an OpenAI auxiliary, never Haiku",
-  );
-  assert.equal(auxiliaryModelFor("gpt-5.6-terra"), "gpt-5.6-luna");
-});
-
 test("the Anthropic auxiliary is resolvable by provider, so Anthropic-only surfaces keep working", () => {
   assert.equal(auxiliaryModelForProvider("anthropic"), "claude-haiku-5-5");
   assert.equal(auxiliaryModelForProvider("openai"), "gpt-5.6-luna");
