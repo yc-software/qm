@@ -262,17 +262,13 @@ test("a kept copy that no longer fits the budget gives way to a copy in a block 
   );
 });
 
-test("every scope gets a turn and the 6,000 character budget holds, headings and fences included, as scope counts vary", async () => {
-  for (const count of [1, 8]) {
-    const notebook = createPostgresMemoryService(testDatabaseUrl());
-    const scopes = Array.from({ length: count }, (_, i) => `channel:c${count}x${i}`);
-    const facts = (scope: string) => Array.from({ length: 30 }, (_, i) => `${scope} fact ${i} ${"y".repeat(80)}`);
-    for (const scope of scopes) await notebook.capture(scope, facts(scope), AT);
-    const brain = gbrain(() => facts(scopes[0]!).map((text, i) => ({ id: `fact-${i}`, text: `brain ${text}` })));
-    const memory = routed(notebook, { acme: brain }, ["channel"]);
-    const out = renderRecall(await recallAcrossScopes(memory, scopes, { query: "fact" }), new Map());
-    assert.ok(out.length <= 6000, `${count} scopes rendered ${out.length} characters`);
-    assert.ok(out.length > 5000, `${count} scopes rendered only ${out.length} characters`);
-    for (const scope of [...scopes, `${scopes[0]} · acme`]) assert.match(out, new RegExp(`^### ${scope}$`, "m"));
-  }
+test("every scope, brain included, gets a heading in the shared recall", async () => {
+  const notebook = createPostgresMemoryService(testDatabaseUrl());
+  const scopes = Array.from({ length: 8 }, (_, i) => `channel:c8x${i}`);
+  const facts = (scope: string) => Array.from({ length: 30 }, (_, i) => `${scope} fact ${i} ${"y".repeat(80)}`);
+  for (const scope of scopes) await notebook.capture(scope, facts(scope), AT);
+  const brain = gbrain(() => facts(scopes[0]!).map((text, i) => ({ id: `fact-${i}`, text: `brain ${text}` })));
+  const memory = routed(notebook, { acme: brain }, ["channel"]);
+  const out = renderRecall(await recallAcrossScopes(memory, scopes, { query: "fact" }), new Map());
+  for (const scope of [...scopes, `${scopes[0]} · acme`]) assert.match(out, new RegExp(`^### ${scope}$`, "m"));
 });

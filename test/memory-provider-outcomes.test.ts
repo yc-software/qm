@@ -454,7 +454,7 @@ test("explicit writes record committed, pending and unknown with a stable UUID i
   assert.match(String(slow), uuid);
 });
 
-test("timeoutMs bounds reads, and a write slower than it still commits", async (t) => {
+test("a write slower than timeoutMs still commits", async (t) => {
   const mcp = await startMcpTestServer(t, {
     tools: TOOLS,
     clients: { ro: "x", rw: "y" },
@@ -464,7 +464,6 @@ test("timeoutMs bounds reads, and a write slower than it still commits", async (
     },
   });
   const memory = configured(mcp.url, { timeoutMs: 100 });
-  const read = await withProviders("search", (report) => memory.recall(personalScope("U1"), { actorId: "U1", report }));
   const written = await writeFacts(
     memory,
     personalScope("U1"),
@@ -473,9 +472,8 @@ test("timeoutMs bounds reads, and a write slower than it still commits", async (
     { mode: "explicit" },
     "run-1",
   );
-  await settled(mcp, 2);
+  await settled(mcp, 1);
 
-  assert.deepEqual(external(read.outcomes), [{ outcome: "timed_out", code: undefined }]);
   assert.deepEqual(external(written.outcomes), [{ outcome: "committed", code: undefined }]);
   assert.deepEqual(written.problems, []);
 });

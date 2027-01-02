@@ -512,6 +512,7 @@ test("rotation aborts and keeps the old box when the pre-rotation checkpoint fai
   const a = await s.provision(scope);
   await s.writeFile(a, "keep.txt", "must not vanish\n");
   await s.teardown(a);
+  const checkpoint = (await store.get(scope))?.nativeSnapshotId;
   await store.merge(scope, { createdAtMs: Date.now() - 21 * 3600_000 });
   fail = true;
   const b = await s.provision(scope);
@@ -520,6 +521,8 @@ test("rotation aborts and keeps the old box when the pre-rotation checkpoint fai
     1,
     "a failed checkpoint must abort the rotation, never terminate the box",
   );
+  assert.equal((await store.get(scope))?.nativeSnapshotId, checkpoint);
+  assert.match((await store.get(scope))?.recoveryError ?? "", /unavailable/);
   assert.equal((await s.run(b, "cat keep.txt")).stdout, "must not vanish\n");
   fail = false;
   const c = await s.provision(scope);
@@ -649,25 +652,6 @@ test("expired native checkpoints block replacement without falling back to stale
   await assert.rejects(restarted.provision(scope), /checkpoint has expired/);
   assert.equal(fake.createdCount(scopeName()), 1);
   assert.match((await store.get(scope))?.recoveryError ?? "", /expired/);
-});
-
-test("native checkpoint failure preserves the previous reference and keeps the source running", async () => {
-  const store = testMap<StoredModalSandbox>();
-  let fail = false;
-  const wrapped = checkpointing(async (snapshot) => {
-    if (fail) throw new Error("provider checkpoint unavailable");
-    return snapshot();
-  });
-  const first = make({ store, client: wrapped, rotationHoldMs: 0 });
-  const handle = await first.provision(scope);
-  await first.teardown(handle);
-  const checkpoint = (await store.get(scope))?.nativeSnapshotId;
-  fail = true;
-  await store.merge(scope, { createdAtMs: 0 });
-  await first.provision(scope);
-  assert.equal(fake.createdCount(scopeName()), 1);
-  assert.equal((await store.get(scope))?.nativeSnapshotId, checkpoint);
-  assert.match((await store.get(scope))?.recoveryError ?? "", /unavailable/);
 });
 
 test("maintenance refreshes the checkpoint of an active home", async () => {

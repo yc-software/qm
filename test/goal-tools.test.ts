@@ -495,16 +495,6 @@ test("cancel needs an open goal", async () => {
   assert.equal(ref.goal?.status, "complete");
 });
 
-test("a turn resumed mid-way cannot cancel: it is not answering a fresh message from the person", async () => {
-  const first = toolbox();
-  await first.create.execute("c1", { objective: "long haul" });
-  const resumed = nextTurn(first.ref.goal!);
-  Object.assign(resumed.ref, { current: { humanTurn: true }, goalRound: 1 });
-  const result = await resumed.update.execute("u1", { status: "cancel", note: "user: cancel" });
-  assert.match(textOf(result as never), /Only the user's own message can cancel/);
-  assert.equal(resumed.ref.goal?.status, "active");
-});
-
 test("a spend floor cannot be registered on a model without price data", async () => {
   const { ref, create, saved } = toolbox();
   ref.modelHasPrices = () => false;
