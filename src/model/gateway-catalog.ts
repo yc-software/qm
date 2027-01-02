@@ -53,7 +53,7 @@ function cachePrices(
   native: ReturnType<typeof resolveBuiltinModel>,
   claude: boolean,
 ): { cacheRead: number; cacheWrite: number } {
-  const known = native && native.cost.input > 0 ? native.cost : undefined;
+  const known = claude && native && native.cost.input > 0 ? native.cost : undefined;
   const ratio = (rate: number | undefined, claudeRatio: number) => {
     if (known && rate !== undefined && rate > 0) return (input * rate) / known.input;
     return claude ? input * claudeRatio : input;
@@ -100,7 +100,7 @@ function parseModel(value: unknown, allowed: Set<string>, baseUrl: string): Gate
   else if (openai) api = "openai-responses";
   const name = info.model_group.split("/").pop() ?? "";
   const native = resolveBuiltinModel(name);
-  const claude = anthropic || native?.api === "anthropic-messages" || name.startsWith("claude-");
+  const claude = anthropic || name.startsWith("claude-");
   const cacheControl = claude && api === "openai-completions" && info.supports_prompt_caching !== false;
   const reasoning = info.supports_reasoning === true;
   const adaptive = anthropic && info.supports_adaptive_thinking === true;
