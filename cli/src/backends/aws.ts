@@ -909,33 +909,14 @@ async function runAwsCandidateMigration(
       taskDefinition = registerTaskDefinition(config, definitionPath);
     }
     header(`qm migrate — ${config.orgId} (AWS candidate ${label})`);
-    const started = awsJson<{
-      tasks?: Array<{ taskArn?: string }>;
-      failures?: Array<{ arn?: string; reason?: string; detail?: string }>;
-    }>(aws, [
-      "ecs",
-      "run-task",
-      "--cluster",
-      aws.cluster,
-      "--task-definition",
+    const taskArn = startCoreTask(
+      aws,
+      "migration",
       taskDefinition,
-      "--launch-type",
-      "FARGATE",
-      ...(live.platformVersion ? ["--platform-version", live.platformVersion] : []),
-      "--network-configuration",
-      JSON.stringify({ awsvpcConfiguration: network }),
-      "--overrides",
-      JSON.stringify({ containerOverrides: [{ name: "core", command: ["node", "src/migrate-main.ts"] }] }),
-      "--started-by",
-      "qm-migration",
-    ]);
-    const taskArn = started.tasks?.[0]?.taskArn;
-    if (!taskArn || started.failures?.length) {
-      const failures = started.failures
-        ?.map((failure) => `${failure.arn ?? "unknown"}: ${failure.reason ?? failure.detail ?? "unknown"}`)
-        .join(", ");
-      throw new CliError(`AWS could not start the migration task${failures ? ` (${failures})` : ""}`);
-    }
+      { awsvpcConfiguration: network },
+      ["node", "src/migrate-main.ts"],
+      [...(live.platformVersion ? ["--platform-version", live.platformVersion] : []), "--started-by", "qm-migration"],
+    );
     step(`migration task: ${taskArn}`);
     await awaitEcsTaskExit(aws, taskArn, "migration");
     ok(`candidate ${label} migrations applied`);
@@ -1228,6 +1209,22 @@ async function awsLiveSession(config: QmConfig, core: EcsServiceState): Promise<
       .find((network) => network.privateIpv4Address)?.privateIpv4Address;
   }
   if (!address) throw new Error("core service has no current running task with a private IPv4 address");
+  const command = ["node", "src/deployment/postdeploy-smoke.ts", "session", `http://${address}:8080`];
+  await awaitEcsTaskExit(
+    aws,
+    startCoreTask(aws, "canary", core.taskDefinition, core.networkConfiguration, command),
+    "canary",
+  );
+}
+
+function startCoreTask(
+  aws: AwsConfig,
+  kind: string,
+  taskDefinition: string,
+  networkConfiguration: unknown,
+  command: string[],
+  extra: string[] = [],
+): string {
   const started = awsJson<{
     tasks?: Array<{ taskArn?: string }>;
     failures?: Array<{ arn?: string; reason?: string; detail?: string }>;
@@ -1237,31 +1234,23 @@ async function awsLiveSession(config: QmConfig, core: EcsServiceState): Promise<
     "--cluster",
     aws.cluster,
     "--task-definition",
-    core.taskDefinition,
+    taskDefinition,
     "--launch-type",
     "FARGATE",
+    ...extra,
     "--network-configuration",
-    JSON.stringify(core.networkConfiguration),
+    JSON.stringify(networkConfiguration),
     "--overrides",
-    JSON.stringify({
-      containerOverrides: [
-        {
-          name: "core",
-          command: ["node", "src/deployment/postdeploy-smoke.ts", "session", `http://${address}:8080`],
-        },
-      ],
-    }),
-    "--count",
-    "1",
+    JSON.stringify({ containerOverrides: [{ name: "core", command }] }),
   ]);
   const taskArn = started.tasks?.[0]?.taskArn;
-  if (!taskArn) {
-    const failure = started.failures?.[0];
-    throw new Error(
-      `could not start canary task: ${failure?.reason ?? failure?.detail ?? failure?.arn ?? "no task returned"}`,
-    );
+  if (!taskArn || started.failures?.length) {
+    const failures = started.failures
+      ?.map((failure) => `${failure.arn ?? "unknown"}: ${failure.reason ?? failure.detail ?? "unknown"}`)
+      .join(", ");
+    throw new CliError(`AWS could not start the ${kind} task${failures ? ` (${failures})` : ""}`);
   }
-  await awaitEcsTaskExit(aws, taskArn, "canary");
+  return taskArn;
 }
 
 async function awaitEcsTaskExit(aws: AwsConfig, taskArn: string, kind: string): Promise<void> {
