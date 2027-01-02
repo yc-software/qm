@@ -4,10 +4,10 @@ import { once } from "node:events";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createHash, randomBytes } from "node:crypto";
 import { seal } from "../plugins/chassis/src/sealed.ts";
 import { deriveKey } from "../plugins/portal/src/session.ts";
-import { request as httpRequest, createServer as createHttpServer, type IncomingMessage } from "node:http";
+import { createServer as createHttpServer, type IncomingMessage } from "node:http";
+import { WebSocket, WebSocketServer } from "ws";
 import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 import { createApp } from "../src/api/app.ts";
@@ -28,7 +28,6 @@ import { testCore } from "./support/build-app.ts";
 
 const SESSION_SECRET = "portal-session-secret";
 const HOST = "live.apps.example.com";
-const GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const auditLog = {
   record() {},
   async recordOnce() {},
@@ -44,76 +43,38 @@ function mintPortalSession(sub: string): string {
   );
 }
 
-function frame(text: string, masked: boolean): Buffer {
-  const payload = Buffer.from(text);
-  const mask = masked ? randomBytes(4) : Buffer.alloc(0);
-  const body = masked ? Buffer.from(payload.map((b, i) => b ^ mask[i % 4]!)) : payload;
-  return Buffer.concat([Buffer.from([0x81, (masked ? 0x80 : 0) | payload.length]), mask, body]);
-}
-
-function readFrames(socket: Duplex, onText: (text: string) => void): void {
-  let buf = Buffer.alloc(0);
-  socket.on("data", (chunk: Buffer) => {
-    buf = Buffer.concat([buf, chunk]);
-    while (buf.length >= 2) {
-      const len = buf[1]! & 0x7f;
-      const masked = (buf[1]! & 0x80) !== 0;
-      const start = 2 + (masked ? 4 : 0);
-      if (buf.length < start + len) return;
-      const mask = buf.subarray(2, 6);
-      const raw = buf.subarray(start, start + len);
-      onText(Buffer.from(masked ? raw.map((b, i) => b ^ mask[i % 4]!) : raw).toString());
-      buf = buf.subarray(start + len);
-    }
-  });
-}
-
-function echo(socket: Duplex): void {
-  socket.on("end", () => socket.end());
-  readFrames(socket, (text) => socket.write(frame(`echo:${text}`, false)));
-}
-
 interface Upgraded {
   status: number;
-  accept?: string;
-  key: string;
-  socket?: Duplex;
+  socket?: WebSocket;
 }
 
-function openSocket(port: number, headers: Record<string, string>): Promise<Upgraded> {
-  const key = randomBytes(16).toString("base64");
+function openSocket(port: number, headers: Record<string, string>, protocols: string[] = []): Promise<Upgraded> {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?room=1`, protocols, { headers: { Host: HOST, ...headers } });
   return new Promise((resolve, reject) => {
-    const req = httpRequest({
-      host: "127.0.0.1",
-      port,
-      path: "/ws?room=1",
-      headers: {
-        Host: HOST,
-        Connection: "Upgrade",
-        Upgrade: "websocket",
-        "Sec-WebSocket-Version": "13",
-        "Sec-WebSocket-Key": key,
-        ...headers,
-      },
+    ws.once("open", () => resolve({ status: 101, socket: ws }));
+    ws.once("unexpected-response", (req, res) => {
+      resolve({ status: res.statusCode ?? 0 });
+      req.destroy();
     });
-    req.on("upgrade", (res, socket) => {
-      const accept = res.headers["sec-websocket-accept"];
-      resolve({ status: res.statusCode ?? 0, key, socket, ...(typeof accept === "string" ? { accept } : {}) });
-    });
-    req.on("response", (res) => {
-      res.resume();
-      resolve({ status: res.statusCode ?? 0, key });
-    });
-    req.on("error", reject);
-    req.end();
+    ws.once("error", reject);
   });
 }
 
-function roundTrip(socket: Duplex, text: string): Promise<string> {
-  return new Promise((resolve) => {
-    readFrames(socket, resolve);
-    socket.write(frame(text, true));
+async function roundTrip(ws: WebSocket, text: string): Promise<string> {
+  ws.send(text);
+  const [data] = await once(ws, "message");
+  return String(data);
+}
+
+function echoServer(seen: IncomingMessage[] = [], appSockets: WebSocket[] = []) {
+  const upstream = createHttpServer((_req, res) => res.end("plain"));
+  new WebSocketServer({ server: upstream }).on("connection", (socket, req) => {
+    seen.push(req);
+    appSockets.push(socket);
+    socket.on("message", (data) => socket.send(`echo:${String(data)}`));
   });
+  upstream.listen(0);
+  return upstream;
 }
 
 async function gateway(endpoint: DeployEndpoint) {
@@ -165,41 +126,24 @@ function close(server: { close(cb: () => void): unknown }): Promise<void> {
 
 test("app WebSocket: a signed-in owner's upgrade is proxied to the app and frames flow both ways", async () => {
   const seen: IncomingMessage[] = [];
-  const appSockets: Duplex[] = [];
-  const upstream = createHttpServer((_req, res) => res.end("plain"));
-  upstream.on("upgrade", (req: IncomingMessage, socket: Duplex) => {
-    seen.push(req);
-    appSockets.push(socket);
-    const accept = createHash("sha1")
-      .update(String(req.headers["sec-websocket-key"]) + GUID)
-      .digest("base64");
-    socket.write(
-      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\nSec-WebSocket-Protocol: vite-hmr\r\n\r\n`,
-    );
-    echo(socket);
-  });
-  upstream.listen(0);
+  const appSockets: WebSocket[] = [];
+  const upstream = echoServer(seen, appSockets);
   const { server, port } = await gateway({ host: "127.0.0.1", port: (upstream.address() as AddressInfo).port });
   try {
-    const ws = await openSocket(port, {
-      Cookie: `portal_session=${mintPortalSession("U1")}; theme=dark`,
-      Origin: `https://${HOST}`,
-      "Sec-WebSocket-Protocol": "vite-hmr",
-    });
-    assert.equal(ws.status, 101);
-    assert.equal(
-      ws.accept,
-      createHash("sha1")
-        .update(ws.key + GUID)
-        .digest("base64"),
+    const ws = await openSocket(
+      port,
+      { Cookie: `portal_session=${mintPortalSession("U1")}; theme=dark`, Origin: `https://${HOST}` },
+      ["vite-hmr"],
     );
+    assert.equal(ws.status, 101);
+    assert.equal(ws.socket!.protocol, "vite-hmr");
     assert.equal(await roundTrip(ws.socket!, "hello"), "echo:hello");
     const req = seen[0]!;
     assert.equal(req.url, "/ws?room=1");
     assert.equal(req.headers["sec-websocket-protocol"], "vite-hmr");
     assert.equal(req.headers.cookie, "theme=dark", "the portal session cookie never reaches the app");
     const appClosed = once(appSockets[0]!, "close");
-    ws.socket!.destroy();
+    ws.socket!.terminate();
     await appClosed;
     assert.equal(await connections(upstream), 0, "closing the browser side tears down the app side");
   } finally {
@@ -233,17 +177,7 @@ test("app WebSocket: anonymous, unshared and cross-origin upgrades are refused b
 });
 
 test("app WebSocket: an endpoint served over HTTP/2 is still upgraded over HTTP/1.1", async () => {
-  const upstream = createHttpServer();
-  upstream.on("upgrade", (req: IncomingMessage, socket: Duplex) => {
-    const accept = createHash("sha1")
-      .update(String(req.headers["sec-websocket-key"]) + GUID)
-      .digest("base64");
-    socket.write(
-      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
-    );
-    echo(socket);
-  });
-  upstream.listen(0);
+  const upstream = echoServer();
   const { server, port } = await gateway({
     host: "127.0.0.1",
     port: (upstream.address() as AddressInfo).port,
@@ -253,7 +187,7 @@ test("app WebSocket: an endpoint served over HTTP/2 is still upgraded over HTTP/
     const ws = await openSocket(port, { Cookie: `portal_session=${mintPortalSession("U1")}` });
     assert.equal(ws.status, 101);
     assert.equal(await roundTrip(ws.socket!, "via h1"), "echo:via h1");
-    ws.socket!.destroy();
+    ws.socket!.terminate();
   } finally {
     await close(server);
     await close(upstream);
