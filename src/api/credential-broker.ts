@@ -86,6 +86,7 @@ export interface BrokerResult {
   json: unknown;
   mergeContext?: ReviewedTarget;
   mergeConsent?: ReviewedTarget;
+  writeMode?: WatchWrite;
   changesAt?: ChangesAt;
   mergeQuestion?: ReviewedTarget;
 }
@@ -527,17 +528,18 @@ export async function brokerCredentialCall(opts: {
   }
   if (!merge && opts.approvedMerge)
     return deny(403, "auto_pilot_merge_held", "Only a reviewed GitHub or GitLab change can use consent.", rec.host);
+  let mode: WatchWrite = "direct";
+  if (merge?.readyPullId) mode = "ready";
+  else if (merge?.queuePullId) mode = "queue";
   if (merge?.needsConsent && !opts.approvedMerge) {
     const reason = `auto-pilot holds this merge: commit ${merge.target.sha} needs a person to approve this merge.`;
     return {
       ...deny(403, "auto_pilot_merge_held", reason, rec.host),
       mergeConsent: merge.target,
+      writeMode: mode,
       ...(merge.changesAt ? { changesAt: merge.changesAt } : {}),
     };
   }
-  let mode: WatchWrite = "direct";
-  if (merge?.readyPullId) mode = "ready";
-  else if (merge?.queuePullId) mode = "queue";
   if (opts.approvedMerge && merge) {
     const current = await opts.approvedMerge(merge.target, mode);
     if (current !== true) {

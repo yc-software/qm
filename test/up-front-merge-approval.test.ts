@@ -286,12 +286,16 @@ test("a merge asked for with the work approves the PR it opened, once", async (t
   const check = await green.arm();
   assert.match(await check("another-run"), /held: .*not the scheduled check/, "only its own run carries the request");
   isMergeQueueEnabled = true;
+  asks = 0;
   assert.match(await check(), /held: .*last run/, "a queue needs a later check");
-  const queued = await (await kickoff(ASKED)).arm({ everyMs: 600_000, until: Date.now() + 1_800_000 });
-  assert.equal(await queued(), "merged", "then the approval covers joining it");
+  assert.equal(asks, 0, "refused before any model call");
   isMergeQueueEnabled = false;
   assert.equal(await check(), "merged", "a scheduled check can use the approval, unspent by the queue refusal");
   assert.match(await check(), /held: .*already attempted/, "once");
+  isMergeQueueEnabled = true;
+  const queued = await (await kickoff(ASKED)).arm({ everyMs: 600_000, until: Date.now() + 1_800_000 });
+  assert.equal(await queued(), "merged", "with a later check, the approval covers joining the queue");
+  isMergeQueueEnabled = false;
   for (const [said, later, why] of [
     [ASKED, (chat) => chat.say("looks good"), /held: .*new instructions/],
     [ASKED, (chat) => stopJob(chat.run.id), /held: .*stopped/],

@@ -127,7 +127,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       ...(deps.autoPilotAsk ? { ask: deps.autoPilotAsk } : {}),
       ...(cronId
         ? {
-            watch: async (run, mode) =>
+            watch: async (run, mode = result.writeMode) =>
               watchAsker(await deps.crons.get(cronId), deps.sessions, capability, target, run, mode),
           }
         : {}),
