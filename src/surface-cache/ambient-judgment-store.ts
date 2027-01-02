@@ -41,7 +41,8 @@ export interface AmbientJudgmentStore {
 
 export function createPostgresAmbientJudgmentStore(connectionString: string): AmbientJudgmentStore {
   const orgId = configOrgId();
-  const { q, close } = createPgPool(connectionString);
+  const db = createPgPool(connectionString);
+  const { q, close } = db;
   const row = (r: Record<string, unknown>): AmbientJudgment => ({
     id: Number(r.id),
     orgId: r.org_id as string,
@@ -58,7 +59,7 @@ export function createPostgresAmbientJudgmentStore(connectionString: string): Am
     ...(r.ts_to != null ? { tsTo: r.ts_to as string } : {}),
     createdAt: Number(r.created_at),
   });
-  const table = telemetryTable(q, orgId, {
+  const table = telemetryTable(db, orgId, {
     table: "ambient_judgments",
     scope: "container",
     kind: "decision",

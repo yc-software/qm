@@ -1,4 +1,4 @@
-type Query = (sql: string, args: unknown[]) => Promise<Record<string, unknown>[]>;
+import type { PgPool } from "../persistence/pg-pool.ts";
 
 type TelemetryListOptions<K extends string> = {
   scope?: string;
@@ -9,7 +9,7 @@ type TelemetryListOptions<K extends string> = {
 };
 
 export function telemetryTable<T, K extends string>(
-  q: Query,
+  db: Pick<PgPool, "q">,
   orgId: string,
   spec: {
     table: string;
@@ -50,21 +50,21 @@ export function telemetryTable<T, K extends string>(
         }
       }
       args.push(limit);
-      const rows = await q(
+      const rows = await db.q(
         `SELECT ${spec.summary} FROM ${spec.table} WHERE ${where.join(" AND ")} ORDER BY created_at DESC, id DESC LIMIT $${args.length}`,
         args,
       );
       return rows.map(spec.row);
     },
     async get(id: number): Promise<T | null> {
-      const rows = await q(`SELECT * FROM ${spec.table} WHERE org_id = $1 AND id = $2`, [orgId, id]);
+      const rows = await db.q(`SELECT * FROM ${spec.table} WHERE org_id = $1 AND id = $2`, [orgId, id]);
       return rows[0] ? spec.row(rows[0]) : null;
     },
     async counts(scope?: string): Promise<Record<K, number>> {
       const where = ["org_id = $1"];
       const args: unknown[] = [orgId];
       scoped(scope, args, where);
-      const rows = await q(
+      const rows = await db.q(
         `SELECT ${spec.kind} AS kind, COUNT(*)::int AS n FROM ${spec.table} WHERE ${where.join(" AND ")} GROUP BY ${spec.kind}`,
         args,
       );

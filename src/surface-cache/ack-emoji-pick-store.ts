@@ -40,7 +40,8 @@ export interface AckEmojiPickStore {
 
 export function createPostgresAckEmojiPickStore(connectionString: string): AckEmojiPickStore {
   const orgId = configOrgId();
-  const { q, close } = createPgPool(connectionString);
+  const db = createPgPool(connectionString);
+  const { q, close } = db;
   const row = (r: Record<string, unknown>): AckEmojiPick => ({
     id: Number(r.id),
     orgId: r.org_id as string,
@@ -56,7 +57,7 @@ export function createPostgresAckEmojiPickStore(connectionString: string): AckEm
     ...(r.latency_ms != null ? { latencyMs: Number(r.latency_ms) } : {}),
     createdAt: Number(r.created_at),
   });
-  const table = telemetryTable(q, orgId, {
+  const table = telemetryTable(db, orgId, {
     table: "ack_emoji_picks",
     scope: "channel",
     kind: "outcome",
