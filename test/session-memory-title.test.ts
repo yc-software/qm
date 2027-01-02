@@ -67,7 +67,7 @@ async function rig(): Promise<Rig> {
   };
 }
 
-async function appendCheckpointedHistory(r: Awaited<ReturnType<typeof rig>>, sessionId: string): Promise<void> {
+async function appendCheckpointedHistory(r: Rig, sessionId: string): Promise<void> {
   await r.sessions.append(
     { sessionId },
     {
