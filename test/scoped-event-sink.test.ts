@@ -64,7 +64,7 @@ test("error log records and lists scope-filtered newest-first", async () => {
   assert.equal(await log.count(testTenant, { scopeId: s1 }), 1, "count honors the scope filter");
 });
 
-test("error log pages beyond the former 200-record window after filtering", async () => {
+test("error log pages after filtering", async () => {
   const log = createPostgresErrorLog(testDatabaseUrl());
   for (let i = 0; i < 260; i++) {
     log.record(testTenant, { category: "turn", code: String(i), message: "failure", scopeLabel: s1, sessionId: "one" });

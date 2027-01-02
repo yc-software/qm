@@ -67,26 +67,32 @@ async function rig(): Promise<Rig> {
   };
 }
 
+async function appendCheckpointedHistory(r: Rig, sessionId: string): Promise<void> {
+  await r.sessions.append(
+    { sessionId },
+    {
+      kind: "UserMessage",
+      text: "PRIVATE_SENTINEL",
+      body: {
+        memoryContext: {
+          kind: "memory_context",
+          fingerprint: "old",
+          snapshot: { audience: "previous-audience" },
+          throughSeq: -1,
+        },
+      },
+    },
+  );
+  await r.sessions.append({ sessionId }, { kind: "AgentMessage", text: "PRIVATE_SENTINEL" });
+}
+
 test("participant can read child history and title across memory checkpoints", async () => {
   const r = await rig();
   const child = await r.sessions.getOrCreateByThread("subagent:synthetic", "dm", scope);
   await r.sessions.setParentSession(child.id, r.room.id);
   await r.sessions.addParticipant(child.id, actor.id);
   await r.sessions.updateTitle(child.id, "PRIVATE_SENTINEL");
-  const writer = { sessionId: child.id };
-  await r.sessions.append(writer, {
-    kind: "UserMessage",
-    text: "PRIVATE_SENTINEL",
-    body: {
-      memoryContext: {
-        kind: "memory_context",
-        fingerprint: "old",
-        snapshot: { audience: "previous-audience" },
-        throughSeq: -1,
-      },
-    },
-  });
-  await r.sessions.append(writer, { kind: "AgentMessage", text: "PRIVATE_SENTINEL" });
+  await appendCheckpointedHistory(r, child.id);
   const result = await r.syscallsFor(r.room).read({ target: child.id });
   assert.ok(result.ok && result.mode === "transcript");
   assert.equal(result.title, "PRIVATE_SENTINEL");
@@ -119,24 +125,7 @@ test("participant sees child title in session write response", async () => {
   const r = await rig();
   const opened = await r.syscallsFor(r.room).open({ task: "task", name: "PRIVATE_SENTINEL" });
   assert.ok(opened.ok);
-  const child = (await r.sessions.get(opened.sessionId))!;
-  await r.sessions.setParentSession(child.id, r.room.id);
-  await r.sessions.addParticipant(child.id, actor.id);
-  await r.sessions.updateTitle(child.id, "PRIVATE_SENTINEL");
-  const writer = { sessionId: child.id };
-  await r.sessions.append(writer, {
-    kind: "UserMessage",
-    text: "PRIVATE_SENTINEL",
-    body: {
-      memoryContext: {
-        kind: "memory_context",
-        fingerprint: "old",
-        snapshot: { audience: "previous-audience" },
-        throughSeq: -1,
-      },
-    },
-  });
-  await r.sessions.append(writer, { kind: "AgentMessage", text: "PRIVATE_SENTINEL" });
-  const result = await r.syscallsFor(r.room).write({ target: child.id, text: "generic message" });
+  await appendCheckpointedHistory(r, opened.sessionId);
+  const result = await r.syscallsFor(r.room).write({ target: opened.sessionId, text: "generic message" });
   assert.match(JSON.stringify(result), /PRIVATE_SENTINEL/);
 });
