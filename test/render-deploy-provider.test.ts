@@ -8,8 +8,14 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import pg from "pg";
 import { migrateLegacyRenderApps } from "../scripts/render-migrate-apps.ts";
+import { deriveConnectorKey, encryptSecret } from "../src/connectors/connector-client-store.ts";
+import { deployRecords } from "../src/deploy/deploy-secrets.ts";
 import type { AppVersion } from "../src/deploy/deploy-store.ts";
-import { createRenderDeployProvider, type StoredRenderDeploy } from "../src/deploy/render-deploy-provider.ts";
+import {
+  createRenderDeployProvider,
+  renderDeploySecrets,
+  type StoredRenderDeploy,
+} from "../src/deploy/render-deploy-provider.ts";
 import { createSdkRenderClient, type RenderClient } from "../src/sandbox/render-client.ts";
 import { parseTar } from "../src/sandbox/tar.ts";
 import { createFakeRender, fakeApp, serveFakeRenderApi } from "./support/fake-render.ts";
@@ -117,14 +123,15 @@ test("Render deploys published apps in sandboxes with shared /data filesystems a
     },
   };
   const store = testMap<StoredRenderDeploy>();
+  const key = deriveConnectorKey("test", "deploy-secrets");
   const platform = {
+    store: deployRecords(store, key, renderDeploySecrets),
     appEnv: async () => ({ CONNECTION_TOKEN: "injected" }),
   };
   const provider = createRenderDeployProvider({
     ...platform,
     apiKey: "test",
     workspaceId: "team",
-    store,
     sandboxClient: client,
     deployTimeoutMs: 500,
     pollIntervalMs: 10,
@@ -274,6 +281,17 @@ test("Render deploys published apps in sandboxes with shared /data filesystems a
   assert.equal((await provider.apply(app, { ...v2, env: activeEnv })).host, alwaysOn.host);
   await provider.apply(app, { ...v3, env: activeEnv });
   assert.equal((await store.get(app.id))!.sandboxId, alwaysOn.sandboxId);
+  const unsealed = (await store.get(app.id))!;
+  const sealed = { ...unsealed, deploySecretsSealed: true, token: encryptSecret(unsealed.token, key) };
+  await store.put(app.id, sealed);
+  await assert.rejects(provider.setAlwaysOn!(app, false), /Cannot replace sealed/);
+  assert.equal((await provider.resolveEndpoint!(app, v3))?.host, unsealed.host);
+  await assert.rejects(provider.apply(app, { ...v2, env: activeEnv }), /Cannot replace sealed/);
+  await store.put(app.id, { ...sealed, sandboxId: undefined });
+  await assert.rejects(provider.destroy(app), /Cannot replace sealed/);
+  await store.put(app.id, unsealed);
+  assert.equal((await fake.client.get(unsealed.sandboxId!))?.status, "running");
+  assert.equal((await provider.resolveEndpoint!(app, v3))?.host, unsealed.host);
   await provider.setAlwaysOn!(app, false);
   assert.partialDeepStrictEqual(creations.at(-1), { timeoutSeconds: 0, idleTimeoutSeconds: 600 });
   const deadId = (await store.get(app.id))!.sandboxId!;
@@ -292,7 +310,6 @@ test("Render deploys published apps in sandboxes with shared /data filesystems a
     ...platform,
     apiKey: "test",
     workspaceId: "team",
-    store,
     sandboxClient: client,
     artifacts: { prepare: async () => assert.fail(), revoke: async () => {}, authorizes: async () => false },
     fetchImpl: async (input) => {
@@ -317,7 +334,6 @@ test("Render deploys published apps in sandboxes with shared /data filesystems a
     ...platform,
     apiKey: "test",
     workspaceId: "team",
-    store,
     sandboxClient: {
       ...client,
       async execCommand(id, command, signal) {

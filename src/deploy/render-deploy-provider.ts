@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { LRUCache } from "lru-cache";
 import { ClientError, SandboxEndedError, SandboxNotFoundError } from "@renderinc/sdk";
-import type { DurableMap } from "../persistence/durable-map.ts";
+import type { DeployRecords, SecretFields } from "./deploy-secrets.ts";
 import { createNoopAdvisoryLock, type AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { createSdkRenderClient, type RenderClient } from "../sandbox/render-client.ts";
 import { makeTar } from "../sandbox/tar.ts";
@@ -77,10 +77,15 @@ export interface StoredRenderDeploy {
   runtime?: { digest: string; envDigest?: string; nonce: string };
 }
 
+export const renderDeploySecrets: SecretFields<StoredRenderDeploy> = (body, each) => ({
+  ...body,
+  token: each(body.token),
+});
+
 export interface RenderDeployProviderOptions {
   apiKey: string;
   workspaceId: string;
-  store: DurableMap<StoredRenderDeploy>;
+  store: DeployRecords<StoredRenderDeploy>;
   appEnv?: (app: PublishedApp) => Promise<Record<string, string>>;
   artifacts: RenderDeployArtifacts;
   sandboxClient?: RenderClient;
@@ -311,6 +316,7 @@ export function createRenderDeployProvider(opts: RenderDeployProviderOptions): D
     const stored = await opts.store.get(app.id);
     let record: StoredRenderDeploy;
     if (stored?.suspended && stored.sandboxId) {
+      await opts.store.requireWritable(app.id);
       await terminateAppSandboxes(app.id, stored);
       await opts.artifacts.revoke(app.id);
       record = inactiveRecord(app.id, stored, true);
@@ -378,6 +384,7 @@ export function createRenderDeployProvider(opts: RenderDeployProviderOptions): D
       );
       unhealthySandbox = true;
     }
+    await opts.store.requireWritable(app.id);
     const artifact = await opts.artifacts.prepare(app, version);
     const nonce = randomBytes(32).toString("base64url");
     const manifest = Buffer.from(
@@ -557,6 +564,7 @@ export function createRenderDeployProvider(opts: RenderDeployProviderOptions): D
 
     destroy: (app) =>
       serialized(app.id, async () => {
+        await opts.store.requireWritable(app.id);
         const record = await opts.store.get(app.id);
         if (record?.runtime?.nonce) readyCache.delete(record.runtime.nonce);
         if (record && !record.suspended && record.sandboxId) {

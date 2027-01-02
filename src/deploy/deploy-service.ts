@@ -33,7 +33,7 @@ import type { DeployProfile, DeployProvider } from "./deploy-provider.ts";
 import type { LeaderLease } from "../persistence/leader-lease.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { createKeyedQueue } from "../util/async.ts";
-import { errMessage, reportFailure, swallow } from "../util/errors.ts";
+import { reportFailure, reportFailureAs, swallow } from "../util/errors.ts";
 import { pgTextSafe } from "../util/text.ts";
 import { isUuid } from "../../plugins/chassis/src/uuid.ts";
 import { claimThenBind } from "../tenants/claim.ts";
@@ -352,7 +352,9 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
 
   const eachRunning = (work: (d: PublishedApp) => Promise<void>) =>
     claimThenBind(deps.deployStore.claimTenants, async () => {
-      for (const d of await deps.deployStore.list()) if (d.status === "running") await work(d);
+      for (const d of await deps.deployStore.list())
+        if (d.status === "running")
+          await work(d).catch(reportFailureAs("deploy: maintain app", undefined, `deployment=${d.id}`));
     });
   function withDeployLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
     return deployQueue(id, () => advisoryLock.withLock(`deploy:${id}`, fn));
@@ -710,7 +712,11 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     providerProfile: deps.provider.profile,
     assertShareAllowed,
     deploy,
-    redeploy: (id, input) => withLockedId(id, (d) => redeployLocked(d, input)),
+    redeploy: (id, input) =>
+      withLockedId(id, async (d) => {
+        await deps.deployStore.requireWritable(id);
+        return redeployLocked(d, input);
+      }),
 
     getApp,
     seededApp: (createdBy, seed) => deps.deployStore.findSeeded(createdBy, seed),
@@ -847,15 +853,11 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       const result = await leaderLease.hold("deployments:keep-warm", async () => {
         let maintained = 0;
         await eachRunning(async (listed) => {
-          try {
-            const rotate = await deps.provider.rotationDue?.(listed);
-            const cur = rotate || listed.alwaysOn ? await deps.deployStore.get(listed.id) : null;
-            if (cur?.status !== "running") return;
-            if (rotate) await rotateApp(cur.id);
-            if (rotate || (cur.alwaysOn && (await liveEndpoint(cur)))) maintained++;
-          } catch (e) {
-            console.error("%s", `[deploy] maintenance failed for ${listed.id}:`, errMessage(e));
-          }
+          const rotate = await deps.provider.rotationDue?.(listed);
+          const cur = rotate || listed.alwaysOn ? await deps.deployStore.get(listed.id) : null;
+          if (cur?.status !== "running") return;
+          if (rotate) await rotateApp(cur.id);
+          if (rotate || (cur.alwaysOn && (await liveEndpoint(cur)))) maintained++;
         });
         return maintained;
       });
@@ -894,6 +896,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
 
     async pushGit(id, runReceivePack, actor) {
       return withDeployLock(id, async () => {
+        await deps.deployStore.requireWritable(id);
         const { result, ok } = await runReceivePack();
         if (!ok) return result;
         let ownerScopeId = "unknown";
@@ -934,6 +937,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       const found = await getApp(idOrName);
       if (!found) throw new Error(`no such app: ${idOrName}`);
       return withDeployLock(found.id, async () => {
+        await deps.deployStore.requireWritable(found.id);
         const before = await deps.deployStore.get(found.id);
         const saved = before ? await liveEdits.savedOf(before) : null;
         if (!before || !saved) throw new Error(`${idOrName} has no saved source; publish it again first`);
@@ -1019,6 +1023,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
           const rollback =
             renameFrom === undefined && rollbackTo !== undefined ? rollbackTarget(app, rollbackTo) : undefined;
           const entrypoint = renameOnly || rollback ? undefined : requiredEntrypoint(input.entrypoint, app);
+          if (entrypoint) await deps.deployStore.requireWritable(app.id);
           let current = renameFrom === undefined ? app : await renameLocked(app, name!, createdBy);
           if (input.embedAncestors !== undefined || input.thumbnail !== undefined)
             current = await settingsLocked(current, input, createdBy);

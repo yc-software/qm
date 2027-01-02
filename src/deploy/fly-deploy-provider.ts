@@ -9,6 +9,7 @@ import { sleep } from "../util/async.ts";
 import { swallow, swallowAs } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
+import { mapSecrets, type DeployRecords, type SecretFields } from "./deploy-secrets.ts";
 import {
   appBoot,
   appGone,
@@ -65,6 +66,11 @@ export interface FlyMachine {
   checks?: Array<{ name?: string; status?: string; output?: string }>;
   events?: Array<{ request?: { exit_event?: FlyMachineExitEvent } }>;
 }
+
+export const flyConfigSecrets: SecretFields<FlyMachineConfig> = (config, each) => ({
+  ...config,
+  env: mapSecrets(config.env, each),
+});
 
 export interface FlyMachineConfig {
   image: string;
@@ -331,7 +337,7 @@ export interface FlyDeployProviderOptions {
   org: string;
   region?: string;
   dataVolumeSizeGb?: number;
-  configStore?: DurableMap<FlyMachineConfig>;
+  configStore?: DeployRecords<FlyMachineConfig>;
   machineStartTimeoutMs?: number;
   appReadyTimeoutMs?: number;
   pollIntervalMs?: number;
@@ -524,6 +530,7 @@ export function createFlyDeployProvider(opts: FlyDeployProviderOptions): DeployP
 
     async setAlwaysOn(d, alwaysOn): Promise<void> {
       ensureConfigured();
+      await opts.configStore?.requireWritable(d.id);
       const appName = appNameFor(d);
       if (!(await api.assertOwnedApp(appName, opts.org))) throw new Error(`fly app ${appName} is missing`);
       const machines = await appMachines(d);
@@ -554,6 +561,7 @@ export function createFlyDeployProvider(opts: FlyDeployProviderOptions): DeployP
 
     async apply(d: PublishedApp, version: AppVersion): Promise<DeployEndpoint> {
       ensureConfigured();
+      if (opts.dataVolumeSizeGb) await opts.configStore!.requireWritable(d.id);
       const appName = appNameFor(d);
       const bundle = await bundleBase64(version);
       if (opts.sharedAppName) {
@@ -659,6 +667,7 @@ export function createFlyDeployProvider(opts: FlyDeployProviderOptions): DeployP
 
     async destroy(d: PublishedApp): Promise<void> {
       ensureConfigured();
+      if (opts.dataVolumeSizeGb) await opts.configStore!.requireWritable(d.id);
       const appName = appNameFor(d);
       if (!(await api.assertOwnedApp(appName, opts.org))) return;
       if (opts.dataVolumeSizeGb || (await api.hasVolumes(appName))) {

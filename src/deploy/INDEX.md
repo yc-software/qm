@@ -65,6 +65,12 @@ Providers
 
 ## State
 
+- `src/deploy/deploy-secrets.ts#deployRecords` opens documents marked `deploySecretsSealed: true` with the `deploy-secrets` key derived in `src/wiring.ts#deploySecretKey`. The marker covers every version's env and endpoint proxy headers in `deployments`, the Render token, the optional E2B traffic token and Fly config env in their respective maps. Only marked documents require v2 envelopes. New rows stay unmarked. Metadata edits leave the stored values intact; endpoint refreshes on marked rows seal the replacement headers.
+- Marked records are read-only: replacements and version additions fail under lock, and `src/deploy/deploy-secrets.ts#requireWritable` refuses first, before anything changes.
+  - A marked app refuses every publish, live edit, source edit and git push. A due draft keeps its edits and stores the refusal as `failure`.
+  - A marked render record refuses any new placement (publish, rollback, restore, replacing a dead sandbox), always-on and archive; a marked fly config refuses always-on, and with a data volume also placement, archive and idle stop; a marked e2b record refuses archive and replacing a missing sandbox, and updates a live one in place.
+- `src/deploy/deploy-store.ts#list` returns apps without env or endpoint proxy headers and opens nothing, so a record that cannot be opened stays listed and fails only its own reads and background work.
+
 - `deployments` (`src/wiring.ts#artifactMap<PublishedApp>("deployments")`): one JSON document per app, including every version. Written only through `src/deploy/deploy-store.ts#createDeployStore`.
 - `deployment_drafts` (`src/wiring.ts#artifactMap<AppDraft>("deployment_drafts")`): unpublished live edits. `deployment_thumbnails` (`src/wiring.ts#artifactMap<AppThumbnail>("deployment_thumbnails")`): thumbnail HTML.
 - `deployment_access` (`db/schema.sql#CREATE TABLE public.deployment_access`): last access time per app, written by `src/deploy/deploy-store.ts#touch`, debounced in process, merged into `lastAccessAt` on read, used by the reaper.
@@ -105,6 +111,7 @@ Providers
 | `src/deploy/deploy-fs.ts`               | Path and tree helpers: `normalizeRelPath`, `carriesGitMetadata`, `posixJoin`, `readTree`, `bytes`, `gitBlobSha`.                                                      |
 | `src/deploy/deploy-git-store.ts`        | Bare git repo per app driven through the `git` binary, with a bundle archive. `createDeployGitStore`, `deployCurrentGitRef`, `deployCommitRef`.                       |
 | `src/deploy/deploy-provider.ts`         | `DeployProvider` and `DeployProfile` interfaces.                                                                                                                      |
+| `src/deploy/deploy-secrets.ts`          | `deployRecords`: opens marked deployment records and guards replacements. `mapSecrets` transforms env and header values.                                              |
 | `src/deploy/deploy-service.ts`          | The service: publish, rollback, archive, share, public, connectors, transfer, reach, git push, source edits, maintenance. `createDeployService`, `DeployAccessError`. |
 | `src/deploy/deploy-settings.ts`         | Env parsing and validation for all providers and the apps domain. `deploySettings`.                                                                                   |
 | `src/deploy/deploy-store.ts`            | App, version, draft and endpoint types; `createDeployStore`; URL helpers `appUrlOf`, `appSubdomainUrlOf`; `isPublicApp`, `lentConnectors`.                            |

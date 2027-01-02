@@ -5,8 +5,11 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { gunzipSync } from "node:zlib";
+import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
+import { deployRecords } from "../src/deploy/deploy-secrets.ts";
 import {
   createFlyDeployProvider,
+  flyConfigSecrets,
   type FlyDeployProviderOptions,
   type FlyMachine,
   type FlyMachineConfig,
@@ -16,6 +19,8 @@ import type { PublishedApp, AppVersion } from "../src/deploy/deploy-store.ts";
 import { scopeId } from "../src/types.ts";
 import { testMap } from "./support/test-database.ts";
 
+const key = deriveConnectorKey("test", "deploy-secrets");
+const configs = (map = testMap<FlyMachineConfig>()) => deployRecords(map, key, flyConfigSecrets);
 const TOKEN = "FlyV1-test-token";
 const PREFIX = "qm-d";
 const IMAGE = "registry.fly.io/acme-sandboxes@sha256:1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a";
@@ -189,7 +194,7 @@ function provider(fetchImpl: typeof fetch, extra: Partial<FlyDeployProviderOptio
     appPrefix: PREFIX,
     baseImage: IMAGE,
     org: ORG,
-    configStore: testMap<FlyMachineConfig>(),
+    configStore: configs(),
     fetchImpl,
     pollIntervalMs: 1,
     machineStartTimeoutMs: 200,
@@ -603,7 +608,7 @@ test("missing volume configuration cannot downgrade or destroy durable storage",
 
 test("durable rollback uses the accepted configuration after a provider restart", async () => {
   const fake = fakeFly();
-  const configStore = testMap<FlyMachineConfig>();
+  const configStore = configs();
   const opts = { dataVolumeSizeGb: 1, configStore, appReadyTimeoutMs: 10 };
   const d = publishedApp(ID),
     good = version(snapshot({ "server.js": "good" }));
@@ -658,7 +663,7 @@ test("an update that leaves the machine stopped explicitly starts it", async () 
 
 test("configuration-store failure rolls back an updated machine", async () => {
   const fake = fakeFly();
-  const configStore = testMap<FlyMachineConfig>();
+  const configStore = configs();
   const put = configStore.put.bind(configStore);
   let writes = 0;
   configStore.put = async (id, value) => {
@@ -675,15 +680,23 @@ test("configuration-store failure rolls back an updated machine", async () => {
   assert.deepEqual(await configStore.get(d.id), accepted);
 });
 
-test("always-on uses the accepted configuration after an interrupted update", async () => {
+test("always-on uses the accepted configuration after an interrupted update, and sealed configuration refuses before calling Fly", async () => {
   const fake = fakeFly();
-  const deploy = provider(fake.fetchImpl, { dataVolumeSizeGb: 1 });
+  const map = testMap<FlyMachineConfig>();
+  const deploy = provider(fake.fetchImpl, { dataVolumeSizeGb: 1, configStore: configs(map) });
   const d = publishedApp(ID);
   await deploy.apply(d, version(snapshot({ "server.js": "good" })));
   const accepted = structuredClone(fake.configs.get("machine-1")!);
   fake.configs.set("machine-1", { ...accepted, env: { BROKEN: "1" } });
   await deploy.setAlwaysOn!(d, true);
   assert.deepEqual(fake.configs.get("machine-1")!.env, accepted.env);
+  const sealed = { env: {}, deploySecretsSealed: true };
+  await map.merge(d.id, sealed);
+  fake.calls.length = 0;
+  await assert.rejects(deploy.setAlwaysOn!(d, false), /Cannot replace sealed/);
+  await assert.rejects(deploy.apply(d, version(snapshot({}))), /Cannot replace sealed/);
+  await assert.rejects(deploy.destroy(d), /Cannot replace sealed/);
+  assert.deepEqual(fake.calls, []);
 });
 
 test("shared app updates and archives only the owning app", async () => {
@@ -692,7 +705,7 @@ test("shared app updates and archives only the owning app", async () => {
     ips: ["fdaa:1:2:3::1"],
   });
   const portStore = testMap<string>();
-  const configStore = testMap<FlyMachineConfig>();
+  const configStore = configs();
   const options = { sharedAppName: "company-app", portStore, configStore, dataVolumeSizeGb: 1 };
   const deploy = provider(fake.fetchImpl, options);
   const a = publishedApp(ID),
@@ -738,7 +751,7 @@ test("shared ports preserve an existing owner's claim and survive provider recre
   const options = (portStore = testMap<string>()) => ({
     sharedAppName: "company-app",
     portStore,
-    configStore: testMap<FlyMachineConfig>(),
+    configStore: configs(),
     dataVolumeSizeGb: 1,
   });
   const d = publishedApp(ID),
