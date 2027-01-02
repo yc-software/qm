@@ -3,9 +3,9 @@ import { X } from "lucide";
 import { reportHandledError } from "./browser-errors";
 import type { MentionRow, MentionSource } from "./emoji-completion";
 import { icon } from "./icons";
-import { chatRoom, peopleNames, readsWholeChat, type ChatMember, type ChatRoom } from "./members";
+import { chatRoom, peopleNames, readsWholeChat, selfMember, type ChatMember, type ChatRoom } from "./members";
 import { rememberMentionPeople } from "./mention-card";
-import { mentions, mentionWire, toSlackWire } from "./mention-wire";
+import { emailHandle, mentions, mentionWire, toSlackWire } from "./mention-wire";
 import { searchInternalPeople, suggestedPeople, type DirectoryMatch } from "./people-results";
 import { appState } from "./shell-state";
 import { tip } from "./tooltip";
@@ -94,8 +94,7 @@ export function createMentionAdds(chat: () => MentionChat, refocus: () => void):
       return found?.canAdd ? found : null;
     }
     if (scopeId && scopeId !== me.personalScope) return null;
-    const self = { principalId: me.user, displayName: me.displayName || me.user };
-    return { members: [self], canAdd: true, canRemove: false };
+    return { members: [selfMember(me)], canAdd: true, canRemove: false };
   };
 
   const source: MentionSource = async (query) => {
@@ -114,7 +113,7 @@ export function createMentionAdds(chat: () => MentionChat, refocus: () => void):
         key: person.principalId,
         label: person.displayName,
         lead: avatarTpl({ key: person.principalId, name: person.displayName, avatarUrl: person.avatarUrl }),
-        ...(person.principalId.includes("@") ? { detail: person.principalId.split("@")[0] } : {}),
+        detail: emailHandle(person.principalId),
         ...(inChat.has(person.principalId) ? {} : { status: "Not in this chat" }),
         picked: () => known.set(person.displayName, person),
       });

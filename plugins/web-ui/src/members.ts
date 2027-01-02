@@ -10,6 +10,7 @@ import { restoreDialogFocus } from "./dialog-focus";
 import { icon } from "./icons";
 import { facesShown, groupAvatarStackTpl } from "./group-avatars";
 import { rememberMentionPeople } from "./mention-card";
+import { emailHandle } from "./mention-wire";
 import { startPrivateChat } from "./new-chat";
 import {
   enterKeyTpl,
@@ -20,7 +21,7 @@ import {
   suggestedPeople,
   type DirectoryMatch,
 } from "./people-results";
-import { appState } from "./shell-state";
+import { appState, type Me } from "./shell-state";
 import { samePrincipal } from "./speaker-layout";
 import { speakerAvatar } from "./speaker-avatars";
 import { tip } from "./tooltip";
@@ -175,6 +176,10 @@ function pickedChip(person: ChatMember, busy: boolean, decline: () => void): Tem
   </span>`;
 }
 
+export function selfMember(me: Me): ChatMember {
+  return { principalId: me.user, displayName: me.displayName || me.user };
+}
+
 export function chatRoom(scopeId: string | null, sessionId: string | null): ChatRoom | null {
   const me = appState.me;
   if (!me) return null;
@@ -184,7 +189,7 @@ export function chatRoom(scopeId: string | null, sessionId: string | null): Chat
     void ensureContexts().then(() => changed());
   }
   const fixed = { canAdd: false, canRemove: false, name: context && scopeTitle(context.scopeId, context.name) };
-  const self = { principalId: me.user, displayName: me.displayName || me.user };
+  const self = selfMember(me);
   if (context?.groupMembers?.length)
     return { ...fixed, members: [self, ...context.groupMembers], note: "Members of this Slack conversation." };
   if (!sessionId || (context && context.kind !== "personal")) return null;
@@ -347,7 +352,7 @@ function openMembersDialog(scopeId: string | null, chat: Chat): void {
                 active: index === active,
                 lead: avatarTpl({ key: person.principalId, name: person.displayName, avatarUrl: person.avatarUrl }),
                 label: person.displayName,
-                ...(person.principalId.includes("@") ? { detail: person.principalId.split("@")[0]! } : {}),
+                detail: emailHandle(person.principalId),
                 end: index === active ? enterKeyTpl : nothing,
                 hover: () => {
                   if (active === index) return;
