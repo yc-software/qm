@@ -1,4 +1,5 @@
 import { swallowAs } from "../util/errors.ts";
+import { TRUSTED_SUBJECT_PREFIX } from "../../plugins/chassis/src/principal-id.ts";
 import { isUuid } from "../../plugins/chassis/src/uuid.ts";
 import { isSystemActor, parseScopeId } from "../types.ts";
 import type { ConnectorSource } from "../surfaces/contract.ts";
@@ -6,8 +7,6 @@ import type { ConnectorSource } from "../surfaces/contract.ts";
 import { foldPrincipalId, principalLinks } from "./person-refs.ts";
 
 export { foldPrincipalId, installPrincipalLinks, type PrincipalLinkResolver } from "./person-refs.ts";
-
-export const TRUSTED_SUBJECT_PREFIX = "oidc:";
 
 export function isTrustedSubject(id: string): boolean {
   return id.startsWith(TRUSTED_SUBJECT_PREFIX);

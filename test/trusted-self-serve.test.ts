@@ -438,6 +438,10 @@ test("a company's workspace is found for its members and for no one else", async
   };
   const principal = (subject: string) => trustedPrincipal(issuer, subject);
   assert.deepEqual(await lookup({ issuer, org: "91", principal: principal("member") }), [200, tenant]);
+  assert.deepEqual(await lookup({ issuer, org: "91", principal: "member@lookup.test", email: "member@lookup.test" }), [
+    200,
+    null,
+  ]);
   assert.deepEqual(await lookup({ issuer, org: "91", principal: principal("other") }), [200, null]);
   assert.deepEqual(await lookup({ issuer, org: "91", principal: principal("invited"), email: "Member@lookup.test" }), [
     200,

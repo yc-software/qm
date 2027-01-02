@@ -93,10 +93,15 @@ const upstream = createServer((req, res) => {
       res.statusCode = canonicalStatus;
       return void res.end(JSON.stringify({ error: "unauthorized" }));
     }
+    if (path === "/v1/auth/invitations/redeem")
+      return void res.end(JSON.stringify({ email: "invite@company.test", tenant: alpha }));
     if (path === "/v1/auth/broker/org-tenant") {
       const { _sourceAuthNonce: _, ...query } = Object.fromEntries(new URL(req.url!, origin).searchParams);
       companyLookups.push(query);
-      const member = query.principal === trustedPrincipal(upstreamUrl, "idp-subject");
+      const member =
+        query.org === "42"
+          ? query.email === "founder@acme.test"
+          : query.principal === trustedPrincipal(upstreamUrl, "idp-subject");
       return void res.end(JSON.stringify({ tenant: (member && companyMembers[query.org!]) || null }));
     }
     if (path === "/v1/auth/broker/principal-tenants") {
@@ -137,6 +142,7 @@ const upstreamUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port
 Object.assign(process.env, {
   NODE_ENV: "test",
   PUBLIC_WEB_URL: origin,
+  PORTAL_APPS_DOMAIN: "apps.test",
   PORTAL_SESSION_SECRET: secret,
   PORTAL_IDENTITY_SECRET: identitySecret,
   CORE_ORG_ID: "acme",
@@ -156,6 +162,7 @@ Object.assign(process.env, {
   AUTH_BROKER_UPSTREAM: upstreamUrl,
   PORTAL_LOCAL_AUTH_BYPASS: "0",
   PORTAL_PLAYGROUND: "0",
+  PORTAL_TRUSTED_OIDC_LABEL: "Company SSO",
   PORTAL_TRUSTED_OIDC: JSON.stringify({
     issuer: upstreamUrl,
     authEndpoint: `${upstreamUrl}/authorize`,
@@ -270,20 +277,22 @@ test("an email in two tenants picks one on the chooser and signs in under it", a
   assert.deepEqual(admissions, [beta]);
 });
 
-const navBody = (path: string, headers: Record<string, string>, method = "GET", body?: string) =>
-  new Promise<string>((resolve, reject) =>
+const navigate = (path: string, headers: Record<string, string>, method = "GET", body?: string) =>
+  new Promise<{ body: string; status?: number; location?: string }>((resolve, reject) =>
     request(
       `${base}${path}`,
       { method, headers: { "sec-fetch-dest": "document", "sec-fetch-mode": "navigate", ...headers } },
       (res) => {
         let out = "";
         res.on("data", (c: Buffer) => (out += c));
-        res.on("end", () => resolve(out));
+        res.on("end", () => resolve({ body: out, status: res.statusCode, location: res.headers.location }));
       },
     )
       .on("error", reject)
       .end(body),
   );
+
+const navBody = async (...args: Parameters<typeof navigate>) => (await navigate(...args)).body;
 
 test("only a sign-in the identity provider just performed opens the app without the confirmation card", async () => {
   tenants = [{ id: alpha }];
@@ -330,10 +339,14 @@ test("a signed-in person's admin, connect, drop, desktop and branding calls all 
   assert.deepEqual(named("/v1/connectors/oauth/google/start"), [beta]);
   assert.ok(named("/v1/surface-config").includes(beta));
   assert.deepEqual([...new Set(named("/v1/admin/whoami"))], [beta]);
+  assert.equal(sessionOf(await redeemDesktop(cookie))?.t, beta);
+});
+
+async function redeemDesktop(cookie: string, company = "") {
   const verifier = "v".repeat(43);
   const challenge = createHash("sha256").update(verifier).digest("base64url");
   const state = "s".repeat(43);
-  const desk = `/auth/desktop?challenge=${challenge}&state=${state}`;
+  const desk = `/auth/desktop?challenge=${challenge}&state=${state}${company}`;
   const confirm = /name="confirm" value="([^"]+)"/.exec(await navBody(desk, { cookie }))![1]!;
   const html = await navBody(
     desk,
@@ -342,14 +355,18 @@ test("a signed-in person's admin, connect, drop, desktop and branding calls all 
     `confirm=${encodeURIComponent(confirm)}`,
   );
   const code = new URL(/href="([^"]+)"/.exec(html)![1]!.replaceAll("&amp;", "&")).searchParams.get("code")!;
+  return redeem({ code, verifier, state });
+}
+
+async function redeem(fields: Record<string, string>) {
   const redeemed = await fetch(`${base}/auth/desktop/redeem`, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ code, verifier, state }).toString(),
+    body: new URLSearchParams(fields).toString(),
   });
   assert.equal(redeemed.status, 200);
-  assert.equal(sessionOf(redeemed)?.t, beta);
-});
+  return redeemed;
+}
 
 async function trustedCallback(as: string | null, returnTo = "/", fresh = false): Promise<Response> {
   email = as;
@@ -392,6 +409,7 @@ test("a trusted sign-in on a shared host picks the tenant by the provider's emai
   const chosen = await choose(cookieFrom(both, "portal_tenant_choice")!, beta);
   assert.equal(chosen.status, 302);
   assert.deepEqual([sessionOf(chosen)?.sub, sessionOf(chosen)?.t], [principal, beta]);
+  assert.equal(sessionOf(chosen)?.trustedEmail, "partner@both.test");
   surface.length = 0;
   await fetch(`${base}/`, { headers: { cookie: cookieFrom(chosen, "portal_session")! }, redirect: "manual" });
   assert.equal(surface.at(-1), beta);
@@ -541,12 +559,52 @@ test("a Mac download for a named company signs in to that company, and never to 
   }
 });
 
+async function requiresTrustedLogin(signedIn: Response) {
+  assert.equal(sessionOf(signedIn)?.t, alpha);
+  const cookie = cookieFrom(signedIn, "portal_session")!;
+  const prior = { ...sessionOf(signedIn), sub: trustedPrincipal(upstreamUrl, "idp-subject") };
+  const legacy = `portal_session=${seal(prior, sessionKey)}`;
+  const logout = await fetch(`${base}/auth/logout`, { method: "POST", headers: { origin, cookie: legacy } });
+  assert.equal(((await logout.json()) as { redirectTo: string }).redirectTo, "/");
+  assert.ok(
+    logout.headers.getSetCookie().some((c) => c.startsWith("portal_login_provider=;") && c.includes("Max-Age=0")),
+  );
+  assert.ok(logout.headers.getSetCookie().some((c) => c.startsWith("portal_session=;") && c.includes("Max-Age=0")));
+  const loginStart = await navigate("/auth/trusted/login?returnTo=%2F", { cookie: legacy });
+  assert.equal(new URL(loginStart.location!, origin).origin, upstreamUrl);
+  const desktop = `/auth/desktop?challenge=${"c".repeat(43)}&state=${"s".repeat(43)}&company=43`;
+  companyLookups.length = 0;
+  for (const path of [desktop, "/api/desktop/download?company=43"]) {
+    const limited = `portal_session=${seal({ ...prior, appOnly: true }, sessionKey)}`;
+    assert.equal((await navigate(path, { cookie: limited })).status, 403);
+    for (const session of [cookie, legacy]) {
+      const response = await navigate(path, { cookie: session, accept: "text/html" });
+      const login = new URL(response.location!, origin);
+      assert.deepEqual([response.status, login.pathname], [303, "/auth/trusted/login"]);
+      const start = await navigate(response.location!, { cookie: session });
+      assert.equal(new URL(start.location!, origin).origin, upstreamUrl);
+    }
+  }
+  assert.deepEqual(companyLookups, []);
+}
+
+test("company links require trusted sign-in after an invitation or primary login", async () => {
+  tenants = [{ id: alpha }];
+  await requiresTrustedLogin(await callback());
+  const invite = await fetch(`${base}/auth/invite`, {
+    method: "POST",
+    headers: { origin },
+    body: "token=test",
+    redirect: "manual",
+  });
+  await requiresTrustedLogin(invite);
+});
+
 test("a signed-in download names the company's workspace in its install token, or refuses", async () => {
-  const principal = trustedPrincipal(upstreamUrl, "idp-subject");
-  const now = Math.floor(Date.now() / 1000);
-  const session = { k: "session", sub: principal, org: "acme", auth: now, iat: now, exp: now + 3600, t: alpha };
-  const cookie = `portal_session=${seal(session, sessionKey)}`;
   companyMembers = { "42": alpha, "43": beta };
+  const signedIn = await trustedCallback("founder@acme.test", "/api/desktop/download?company=42");
+  const session = sessionOf(signedIn)!;
+  const cookie = cookieFrom(signedIn, "portal_session")!;
   const get = (path: string) =>
     fetch(`${base}${path}`, { headers: { cookie, accept: "text/html" }, redirect: "manual" });
   const installFor = async (path: string) => {
@@ -560,6 +618,24 @@ test("a signed-in download names the company's workspace in its install token, o
     };
   };
   try {
+    const download = await get("/api/desktop/download?company=43");
+    const ticket = new URL(download.headers.get("location")!, origin).searchParams.get("install")!;
+    for (const result of [await redeemDesktop(cookie, "&company=43"), await redeem({ install: ticket })]) {
+      assert.ok(cookieFrom(result, "portal_login_provider"));
+      const native = sessionOf(result)!;
+      assert.deepEqual(
+        [native.t, native.sub, native.trustedSub, native.trustedEmail],
+        [beta, session.sub, session.sub, "founder@acme.test"],
+      );
+      const target = "/api/desktop/download?company=42";
+      const resumed = await navigate(`/auth/trusted/login?returnTo=${encodeURIComponent(target)}`, {
+        cookie: cookieFrom(result, "portal_session")!,
+      });
+      assert.equal(resumed.location, target);
+    }
+    const app = "https://alpha-dash.apps.test/auth/desktop?company=43";
+    const resume = await get(`/auth/trusted/login?returnTo=${encodeURIComponent(app)}`);
+    assert.equal(resume.headers.get("location"), app);
     assert.deepEqual(await installFor("/api/desktop/download?company=43"), { company: "43", tenant: beta });
     assert.deepEqual(await installFor("/api/desktop/download?company=42"), { company: "42", tenant: alpha });
     assert.deepEqual(await installFor("/api/desktop/download"), { company: null, tenant: alpha });
@@ -578,6 +654,8 @@ test("a signed-in download names the company's workspace in its install token, o
       const first = await get(path);
       const login = new URL(first.headers.get("location")!, origin);
       assert.deepEqual([first.status, login.pathname], [303, "/auth/trusted/login"]);
+      const refresh = await get(`${login.pathname}${login.search}`);
+      assert.equal(new URL(refresh.headers.get("location")!, origin).origin, upstreamUrl);
       return login.searchParams.get("returnTo")!;
     };
     const refused = await get(await refreshOnce("/api/desktop/download?company=99"));
@@ -888,7 +966,7 @@ test("admin login binds the sole matching tenant and refuses multi-tenant ambigu
   coreCalls.length = 0;
   const ok = await post();
   assert.equal(ok.status, 303);
-  assert.equal(sessionOf(ok)?.t, alpha);
+  await requiresTrustedLogin(ok);
   assert.ok(coreCalls.some((c) => c.path === "/v1/admin/whoami" && c.tenant === alpha));
 });
 

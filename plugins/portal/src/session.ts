@@ -1,4 +1,5 @@
 import { createHmac, randomBytes } from "node:crypto";
+import { isTrustedPrincipalForIssuer } from "../../chassis/src/portal-identity.ts";
 import { open } from "../../chassis/src/sealed.ts";
 import { isTenantId } from "../../chassis/src/tenant.ts";
 
@@ -22,6 +23,8 @@ export function sessionLifetime(env: NodeJS.ProcessEnv = process.env): { ttl: nu
 export interface SessionClaims {
   k: "session";
   sub: string;
+  trustedSub?: string;
+  trustedEmail?: string;
   org: string;
   name?: string;
   auth?: number;
@@ -50,6 +53,20 @@ export interface TmpClaims {
   exp: number;
 }
 
+export function trustedSubject(session: SessionClaims | null, issuer: string | undefined): string | undefined {
+  if (!session?.trustedSub || session.appOnly || !issuer) return undefined;
+  return isTrustedPrincipalForIssuer(issuer, session.trustedSub) ? session.trustedSub : undefined;
+}
+
+export function validTrustedClaims(
+  p: Record<string, unknown>,
+): p is Record<string, unknown> & Pick<SessionClaims, "trustedSub" | "trustedEmail"> {
+  return (
+    (p.trustedSub === undefined || (typeof p.trustedSub === "string" && p.trustedSub === p.sub)) &&
+    (p.trustedEmail === undefined || (!!p.trustedSub && typeof p.trustedEmail === "string"))
+  );
+}
+
 export function openSession(
   token: string | null,
   key: Buffer,
@@ -68,6 +85,7 @@ export function openSession(
     typeof p.exp !== "number"
   )
     return null;
+  if (!validTrustedClaims(p)) return null;
   if (p.appOnly !== undefined && typeof p.appOnly !== "boolean") return null;
   if (p.t !== undefined && !isTenantId(p.t)) return null;
   if (expectedOrg !== undefined && p.org !== expectedOrg) return null;

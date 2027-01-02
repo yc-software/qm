@@ -1,3 +1,4 @@
+import { isTrustedPrincipalForIssuer } from "../../../plugins/chassis/src/portal-identity.ts";
 import { externalAppSharingAllowed } from "../../feature-flags.ts";
 import { verifySignedPayload } from "../../auth/signed-token.ts";
 import { INVITE_PURPOSE, INVITE_TTL_MS } from "../../admin/invite-email.ts";
@@ -153,6 +154,7 @@ async function orgTenant(ctx: ApiCtx): Promise<void> {
   );
   if (!issuer || !org || !principal)
     return sendJson(ctx.res, 400, { error: "bad_request", message: "issuer, org and principal required" });
+  if (!isTrustedPrincipalForIssuer(issuer, principal)) return sendJson(ctx.res, 200, { tenant: null });
   const email = (ctx.url.searchParams.get("email") ?? "").trim().toLowerCase();
   const tenant = await ctx.deps.sessions.tenantLookup.externalOrgTenant(issuer, org);
   const memberships = async () => [

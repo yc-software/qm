@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { encodeTrustedPrincipal } from "../../plugins/chassis/src/portal-identity.ts";
 import { orgId as configOrgId } from "../config.ts";
 import type { Principal, ScopeId } from "../types.ts";
 import { parseScopeId, scopeId } from "../types.ts";
@@ -10,7 +10,7 @@ import {
   type AdminRole,
   type GrantRole,
 } from "./admin-grant-store.ts";
-import { personKey, samePerson, TRUSTED_SUBJECT_PREFIX } from "../directory/person.ts";
+import { personKey, samePerson } from "../directory/person.ts";
 import type { UserStore } from "../identity/user-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { bootTenant } from "../tenants/boot.ts";
@@ -109,9 +109,9 @@ export interface AdminServiceOptions {
 }
 
 export function trustedSubjectPrincipal(issuer: string, subject: string): string {
-  if (!subject || subject.length > 255 || Buffer.from(subject).toString("utf8") !== subject)
-    throw new AdminError(400, "invalid trusted subject");
-  return `${TRUSTED_SUBJECT_PREFIX}${createHash("sha256").update(issuer).digest("hex")}:${Buffer.from(subject).toString("base64url")}`;
+  const principal = encodeTrustedPrincipal(issuer, subject);
+  if (!principal) throw new AdminError(400, "invalid trusted subject");
+  return principal;
 }
 
 function roles(grants: AdminGrant[]): string {

@@ -23,6 +23,7 @@ export interface VerifiedSignIn {
 
 export interface TrustedSignIn {
   sub: string;
+  email: string | null;
   name: string;
   freshAuth?: boolean;
 }
@@ -41,7 +42,7 @@ export interface ExternalOrg {
 interface ChoiceClaims {
   k: "choice";
   signIn?: VerifiedSignIn;
-  trusted?: TrustedSignIn;
+  trusted?: Omit<TrustedSignIn, "email">;
   returnTo: string;
   email?: string | null;
   selfServe?: { subject: string };
@@ -249,7 +250,7 @@ function workspacePicker(
   };
 }
 
-type Who = Pick<ChoiceClaims, "signIn" | "trusted" | "selfServe">;
+type Who = Pick<ChoiceClaims, "signIn" | "trusted" | "selfServe" | "email">;
 
 interface CardPage {
   title: string;
@@ -298,7 +299,7 @@ export function createTenantChoice(deps: TenantChoiceDeps) {
 
   const finish = (res: ServerResponse, who: Who, returnTo: string, tenant?: string): void | Promise<void> =>
     who.trusted
-      ? deps.finishTrustedSignIn(res, who.trusted, returnTo, tenant)
+      ? deps.finishTrustedSignIn(res, { ...who.trusted, email: who.email ?? null }, returnTo, tenant)
       : deps.finishSignIn(res, who.signIn!, returnTo, tenant);
 
   function pickerPage(
@@ -330,10 +331,9 @@ export function createTenantChoice(deps: TenantChoiceDeps) {
     who: Who,
     returnTo: string,
     tenants: SignInTenant[],
-    email: string | null | undefined,
   ): void {
     const exp = Math.floor(Date.now() / 1000) + deps.ttlS;
-    const cookie = seal({ k: "choice", ...who, returnTo, ...(email !== undefined ? { email } : {}), exp }, deps.key);
+    const cookie = seal({ k: "choice", ...who, returnTo, exp }, deps.key);
     res.setHeader("set-cookie", [
       clearCookie("portal_oidc_tmp", "/auth", deps.secureCookies),
       setCookie("portal_tenant_choice", cookie, {
@@ -352,10 +352,9 @@ export function createTenantChoice(deps: TenantChoiceDeps) {
     tenants: SignInTenant[],
     pin: string | undefined,
     req?: IncomingMessage,
-    email?: string | null,
   ): void | Promise<void> {
     if (pin !== undefined && !tenants.some(({ id }) => id === pin)) return deps.sendHtml(res, 403, noAccessHtml());
-    if (pin === undefined && tenants.length > 1) return offerChoice(req, res, who, returnTo, tenants, email);
+    if (pin === undefined && tenants.length > 1) return offerChoice(req, res, who, returnTo, tenants);
     return finish(res, who, returnTo, pin ?? tenants[0]?.id);
   }
 
@@ -375,7 +374,6 @@ export function createTenantChoice(deps: TenantChoiceDeps) {
     req: IncomingMessage | undefined,
     res: ServerResponse,
     identity: TrustedSignIn & {
-      email: string | null;
       returnTo: string;
       subject?: string;
       orgs?: ExternalOrg[];
@@ -386,12 +384,13 @@ export function createTenantChoice(deps: TenantChoiceDeps) {
       email: identity.email,
       principal: identity.sub,
     });
-    const who = { sub: identity.sub, name: identity.name, ...(identity.freshAuth ? { freshAuth: true } : {}) };
+    const who = {
+      trusted: { sub: identity.sub, name: identity.name, ...(identity.freshAuth ? { freshAuth: true } : {}) },
+      email: identity.email,
+    };
     if (identity.company !== undefined) {
       const tenant = await companyWorkspace(identity.company, identity, found.selfServe === true);
-      return tenant
-        ? finish(res, { trusted: who }, identity.returnTo, tenant)
-        : deps.sendHtml(res, 403, deps.noCompanyHtml(false));
+      return tenant ? finish(res, who, identity.returnTo, tenant) : deps.sendHtml(res, 403, deps.noCompanyHtml(false));
     }
     const pin = await deps.pin(identity.returnTo);
     const orgs = identity.orgs ?? [];
@@ -405,7 +404,7 @@ export function createTenantChoice(deps: TenantChoiceDeps) {
     ) {
       if (orgs.length === 1) {
         const tenant = await deps.selfServe({ subject: identity.subject, email: identity.email }, orgs[0]!);
-        return finish(res, { trusted: who }, identity.returnTo, tenant);
+        return finish(res, who, identity.returnTo, tenant);
       }
       const { subject } = identity;
       const exp = Math.floor(Date.now() / 1000) + deps.ttlS;
@@ -413,18 +412,11 @@ export function createTenantChoice(deps: TenantChoiceDeps) {
         id: `${ORG_OPTION}${seal({ k: "org", subject, org, exp }, deps.key)}`,
         brandName: org.name,
       }));
-      return offerChoice(
-        req,
-        res,
-        { trusted: who, selfServe: { subject } },
-        identity.returnTo,
-        options,
-        identity.email,
-      );
+      return offerChoice(req, res, { ...who, selfServe: { subject } }, identity.returnTo, options);
     }
     if (found.shared && !found.tenants.length)
       return deps.sendHtml(res, 403, pin === undefined ? deps.noWorkspaceHtml(identity.email) : noAccessHtml());
-    await settle(res, { trusted: who }, identity.returnTo, found.tenants, pin, req, identity.email);
+    await settle(res, who, identity.returnTo, found.tenants, pin, req);
   }
 
   async function companyWorkspace(

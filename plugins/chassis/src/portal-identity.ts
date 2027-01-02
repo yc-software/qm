@@ -1,5 +1,21 @@
+import { createHash } from "node:crypto";
+import { TRUSTED_SUBJECT_PREFIX } from "./principal-id.ts";
 import { open, seal } from "./sealed.ts";
 import { isTenantId } from "./tenant.ts";
+
+export function issuerHash(issuer: string): string {
+  return createHash("sha256").update(issuer).digest("hex");
+}
+
+export function encodeTrustedPrincipal(issuer: string, subject: string): string | undefined {
+  if (!subject || subject.length > 255 || Buffer.from(subject).toString("utf8") !== subject) return undefined;
+  return `${TRUSTED_SUBJECT_PREFIX}${issuerHash(issuer)}:${Buffer.from(subject).toString("base64url")}`;
+}
+
+export function isTrustedPrincipalForIssuer(issuer: string, principal: string): boolean {
+  const subject = Buffer.from(principal.slice(principal.lastIndexOf(":") + 1), "base64url").toString("utf8");
+  return encodeTrustedPrincipal(issuer, subject) === principal;
+}
 
 export interface PortalIdentity {
   p: string;

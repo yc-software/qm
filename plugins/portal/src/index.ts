@@ -64,6 +64,7 @@ import {
   appSessionKey,
   deriveKey,
   openSession,
+  trustedSubject,
   openImpersonation,
   impersonationFor,
   openTmp,
@@ -108,7 +109,7 @@ import {
 import { signedHeaders, withSourceAuthNonce } from "../../chassis/src/core-client.ts";
 import { coreClaimStore, claimOnce, ClaimStoreUnavailableError } from "../../chassis/src/claims.ts";
 import { coreEmailAdmission } from "../../chassis/src/external-members.ts";
-import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../../chassis/src/portal-identity.ts";
+import { issuerHash, mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../../chassis/src/portal-identity.ts";
 import { errMessage } from "../../chassis/src/errors.ts";
 import { personalTokenOf } from "../../chassis/src/personal-token.ts";
 import { escapeHtml } from "../../chassis/src/html-escape.ts";
@@ -264,13 +265,11 @@ const companyInstall = createCompanyInstall({
   org: ORG,
   sessionMaxTtlS: SESSION_MAX_TTL_S,
   companyTenant,
+  trustedIssuer: trustedOidc?.issuer,
   sendHtml: (res, status, html) => sendHtml(res, status, html),
   signInErrorHtml,
   noCompanyHtml,
 });
-const trustedSubjectPrefix = trustedOidc
-  ? `oidc:${createHash("sha256").update(trustedOidc.issuer).digest("hex")}:`
-  : undefined;
 const trustedSignInLabel = trustedOidc ? process.env.PORTAL_TRUSTED_OIDC_LABEL?.trim() || undefined : undefined;
 const trustedAssertions = Boolean(
   trustedOidc &&
@@ -293,7 +292,7 @@ const appHandoff = createAppHandoff({
   claim: (jti) => claimTrusted(`handoff:${jti}`, Date.now() + 120_000),
   session: (req) => currentSession(req),
   signOut: (res) => setSession(res, signedOutCookies(SECURE_COOKIES, COOKIE_DOMAIN, STALE_COOKIE_DOMAIN)),
-  signInApp: (res, who) => setAuthenticatedSession(res, who.sub, who.name, true, who.t, who.host),
+  signInApp: (res, who) => setAuthenticatedSession(res, who.sub, who.name, true, who.t, { appHost: who.host }),
   page: (res, status, html) => sendHtml(res, status, html),
   errorHtml: (detail) => signInErrorHtml(detail),
 });
@@ -716,12 +715,11 @@ function isSourceSignedPassthrough(method: string, pathname: string): boolean {
   return method === "POST" && pathname === "/v1/egress-audit";
 }
 
-function loginProviderCookie(sub: string): string[] {
+function loginProviderCookie(session: SessionClaims): string[] {
   if (!trustedOidc || !trustedSignInLabel) return [];
-  const issuerHash = createHash("sha256").update(trustedOidc.issuer).digest("hex");
   return [
-    sub.startsWith(`oidc:${issuerHash}:`)
-      ? setCookie("portal_login_provider", issuerHash, {
+    trustedSubject(session, trustedOidc.issuer)
+      ? setCookie("portal_login_provider", issuerHash(trustedOidc.issuer), {
           path: "/",
           maxAge: 365 * 24 * 60 * 60,
           secure: SECURE_COOKIES,
@@ -730,14 +728,14 @@ function loginProviderCookie(sub: string): string[] {
   ];
 }
 
-function sessionCookieSet(value: string, sub: string, domainWide = true): string[] {
+function sessionCookieSet(value: string, session: SessionClaims, domainWide = true): string[] {
   const attrs = {
     path: "/",
     maxAge: SESSION_TTL_S,
     secure: SECURE_COOKIES,
     ...(COOKIE_DOMAIN && domainWide ? { domain: COOKIE_DOMAIN } : {}),
   };
-  return [...sessionCookieHeaders(value, attrs, STALE_COOKIE_DOMAIN), ...loginProviderCookie(sub)];
+  return [...sessionCookieHeaders(value, attrs, STALE_COOKIE_DOMAIN), ...loginProviderCookie(session)];
 }
 
 function setSession(res: ServerResponse, headers: string[]): void {
@@ -759,7 +757,7 @@ function renewSessionCookie(req: IncomingMessage, res: ServerResponse): SessionC
     iat: now,
     exp: Math.min(now + SESSION_TTL_S, authenticatedAt + SESSION_MAX_TTL_S),
   };
-  setSession(res, sessionCookieSet(seal(renewed, sessionKey), renewed.sub));
+  setSession(res, sessionCookieSet(seal(renewed, sessionKey), renewed));
   return renewed;
 }
 
@@ -934,10 +932,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       }
     }
     const signedOutSession = currentSession(req);
-    const trustedSignOut = Boolean(trustedSubjectPrefix && signedOutSession?.sub.startsWith(trustedSubjectPrefix));
+    const trustedSignOut = trustedSubject(signedOutSession, trustedOidc?.issuer);
     const redirectTo = signedOutSession && (!AUTH_BROKER_UPSTREAM || trustedSignOut) ? "/auth/signed-out" : "/";
     setSession(res, [
-      ...(signedOutSession ? loginProviderCookie(signedOutSession.sub) : []),
+      ...(signedOutSession ? loginProviderCookie(signedOutSession) : []),
       ...signedOutCookies(SECURE_COOKIES, COOKIE_DOMAIN, STALE_COOKIE_DOMAIN),
       clearCookie("portal_oidc_tmp", "/auth", SECURE_COOKIES),
       ...(AUTH_BROKER_UPSTREAM ? [clearCookie("qm_idp_session", AUTH_BROKER_PREFIX, true)] : []),
@@ -973,7 +971,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 
   const cookieSession = renewSessionCookie(req, res);
   let session = cookieSession ?? currentSession(req);
-  if (session && !cookieSession) setSession(res, sessionCookieSet(seal(session, sessionKey), session.sub));
+  if (session && !cookieSession) setSession(res, sessionCookieSet(seal(session, sessionKey), session));
   let staleSession: SessionClaims | null = null;
   if (session && (!pathname.startsWith("/auth/") || pathname.startsWith("/auth/impersonate"))) {
     const canonical = await canonicalPrincipal(session.sub, session.t);
@@ -1212,7 +1210,12 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   }
 
   const download = method === "GET" && pathname === DESKTOP_DOWNLOAD_PATH;
-  if (download && SESSION_SECRET && (await companyInstall.download(res, session, url, SESSION_SECRET))) return;
+  if (
+    download &&
+    SESSION_SECRET &&
+    (await companyInstall.download(res, cookieSession?.trustedSub ? cookieSession : session, url, SESSION_SECRET))
+  )
+    return;
 
   const settingsPath = pathname === "/settings" || pathname.startsWith("/settings/");
   if (method === "GET" && wantsHtml(req) && !settingsPath && !download) {
@@ -1264,7 +1267,7 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
     const install = body.get("install");
     const claims =
       install === null
-        ? openDesktopLogin(
+        ? await openDesktopLogin(
             body.get("code") ?? "",
             body.get("verifier") ?? "",
             body.get("state") ?? "",
@@ -1290,7 +1293,7 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
       throw error;
     }
     setSession(res, [
-      ...sessionCookieSet(seal(claims.session, sessionKey), claims.session.sub),
+      ...sessionCookieSet(seal(claims.session, sessionKey), claims.session),
       clearCookie("portal_impersonate", "/", SECURE_COOKIES),
     ]);
     return json(res, 200, { ok: true });
@@ -1368,7 +1371,7 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
   }
   setSession(res, [clearCookie("portal_fresh_sign_in", "/auth/desktop", SECURE_COOKIES)]);
   const callback = new URL("qm-desktop://auth/callback");
-  callback.searchParams.set("code", mintDesktopLogin(session, SESSION_SECRET, ORIGIN, challenge, state));
+  callback.searchParams.set("code", await mintDesktopLogin(session, SESSION_SECRET, ORIGIN, challenge, state));
   callback.searchParams.set("state", state);
   callback.searchParams.set("iss", ORIGIN);
   return sendHtml(
@@ -1549,8 +1552,8 @@ async function trustedLogin(
   const pending = openTmp(readCookie(req.headers.cookie, "portal_oidc_tmp"), tmpKey, Date.now())?.returnTo;
   const returnTo = sanitizeReturnTo(url.searchParams.get("returnTo") ?? pending ?? null, PUBLIC_URL, APPS_DOMAIN);
   const existing = currentSession(req);
-  const signedIn = existing && !existing.appOnly && existing.sub.startsWith(trustedSubjectPrefix!);
-  if (signedIn) {
+  const signedIn = trustedSubject(existing, trustedOidc?.issuer);
+  if (signedIn && !companyInstall.isCompanyRetry(returnTo)) {
     res.writeHead(302, { location: returnTo, "cache-control": "no-store" });
     return void res.end();
   }
@@ -1607,7 +1610,7 @@ function setAuthenticatedSession(
   name = "",
   appOnly = false,
   tenant?: string,
-  appHost?: string,
+  { appHost, trusted }: { appHost?: string; trusted?: TrustedSignIn } = {},
 ): void {
   const key = appHost ? appSessionKey(SESSION_SECRET ?? DEV_SECRET, appHost) : sessionKey;
   const now = Math.floor(Date.now() / 1000);
@@ -1620,10 +1623,11 @@ function setAuthenticatedSession(
     exp: now + SESSION_TTL_S,
     ...(name ? { name } : {}),
     ...(appOnly ? { appOnly: true } : {}),
+    ...(trusted ? { trustedSub: trusted.sub, trustedEmail: trusted.email ?? undefined } : {}),
     ...(tenant ? { t: tenant } : {}),
   };
   setSession(res, [
-    ...sessionCookieSet(seal(session, key), session.sub, !appHost),
+    ...sessionCookieSet(seal(session, key), session, !appHost),
     clearCookie("portal_trusted_tmp", "/auth/trusted", SECURE_COOKIES),
     clearCookie("portal_oidc_tmp", "/auth", SECURE_COOKIES),
     clearCookie("portal_tenant_choice", "/auth", SECURE_COOKIES),
@@ -1638,8 +1642,7 @@ function authLogin(req: IncomingMessage, res: ServerResponse, url: URL): void {
     url.searchParams.get("provider") !== "primary" &&
     (companyInstall.requestedCompany(returnTo) !== undefined ||
       (trustedSignInLabel &&
-        readCookie(req.headers.cookie, "portal_login_provider") ===
-          createHash("sha256").update(trustedOidc.issuer).digest("hex")))
+        readCookie(req.headers.cookie, "portal_login_provider") === issuerHash(trustedOidc.issuer)))
   ) {
     res.writeHead(302, {
       location: `/auth/trusted/login?returnTo=${encodeURIComponent(returnTo)}`,
@@ -1650,7 +1653,7 @@ function authLogin(req: IncomingMessage, res: ServerResponse, url: URL): void {
   const localSession = localDevSession(req, Date.now(), true);
   if (localSession) {
     setSession(res, [
-      ...sessionCookieSet(seal(localSession, sessionKey), localSession.sub),
+      ...sessionCookieSet(seal(localSession, sessionKey), localSession),
       clearCookie("portal_oidc_tmp", "/auth", SECURE_COOKIES),
       ...(AUTH_BROKER_UPSTREAM ? [clearCookie("qm_idp_session", AUTH_BROKER_PREFIX, true)] : []),
       clearCookie(LOCAL_LOGOUT_COOKIE, "/", SECURE_COOKIES),
@@ -1714,12 +1717,11 @@ async function authCallback(req: IncomingMessage, res: ServerResponse, url: URL)
   if (companyInstall.requestedCompany(tmp.returnTo) !== undefined) return sendHtml(res, 403, noCompanyHtml(false));
   return tenantChoice.settle(
     res,
-    { signIn },
+    { signIn, email: verifiedEmail(signIn.userinfo) },
     tmp.returnTo,
     tenants,
     await appHandoff.pin(tmp.returnTo),
     req,
-    verifiedEmail(signIn.userinfo),
   );
 }
 
@@ -1730,7 +1732,7 @@ async function finishTrustedSignIn(
   tenant?: string,
 ): Promise<void> {
   await signedInNames.record(who.sub, who.name, tenant);
-  setAuthenticatedSession(res, who.sub, who.name, false, tenant);
+  setAuthenticatedSession(res, who.sub, who.name, false, tenant, { trusted: who });
   const location = sanitizeReturnTo(returnTo, PUBLIC_URL, APPS_DOMAIN);
   if (who.freshAuth) setSession(res, [freshSignInCookie(location, who.sub, tenant)]);
   res.writeHead(302, { location, "cache-control": "no-store" });
