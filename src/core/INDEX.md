@@ -76,7 +76,7 @@ Limits:
 - On a non-retryable error or the final attempt (and no cancel), `handleTurn` appends the not-yet-recorded user message and an `Error` item (`src/core/orchestrator.ts#failureUserItem`, `src/core/turn-error.ts#turnFailureItem`).
 - Run row updates: `deps.runs.rehome` (model account), `markBotLimited`, `setDeliveryState`, `noteTurnUserSeq`.
 - Prompt snapshots: `deps.promptSnapshots`, read and written through `src/core/orchestrator.ts#systemPromptSnapshot` and `src/core/orchestrator.ts#recordPromptBody`.
-- Files: inbound and newly registered outbound files go to the `FileArtifactStore` under `artifacts/<id>/<name>` (`src/core/attachments.ts#registerArtifact`); bytes in transit use the `BlobTransferStore`.
+- Files: inbound and newly registered outbound files go to the `FileArtifactStore` under `artifacts/<id>/<name>` (`src/core/attachments.ts#registerArtifact`); bytes in transit use the `BlobTransferStore` and are read back whole (`src/core/attachments.ts#buffer`).
 - Audit actions written here: `turn`, `turn.resume`, `turn.silent`, `turn.react`, `cron.script`, `security_posture.steer_block`, `security_posture.steer_failed_open`, `command_approval.unavailable`, `command_approval.expire`.
 - In memory, per process, lost on restart: `src/core/orchestrator.ts#securitySteersInFlight` (threads with a steer screen running), `src/core/orchestrator.ts#pendingCaptures` (memory captures chained per scope), and the extraction cache `src/core/documents.ts#const extracted`, a `WeakMap` keyed by the `DocumentInput` object.
 - Loaded once at import: six prompt files read by `src/resolution/prompt-vars.ts#loadProtocolFile` from `src/resolution/protocols/` (`src/core/orchestrator.ts#SHARED_CORE_MD` and the five constants after it).
