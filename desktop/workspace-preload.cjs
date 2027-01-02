@@ -3,6 +3,11 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("qmDesktop", {
   platform: process.platform,
   openBrowser: (url) => ipcRenderer.invoke("qm:open-browser", url),
+  workspaces: {
+    list: () => ipcRenderer.invoke("qm:workspaces"),
+    switch: (origin) => ipcRenderer.invoke("qm:workspace-switch", origin),
+    add: () => ipcRenderer.invoke("qm:workspace-add"),
+  },
   computer: {
     call: (args, clientId, deadline) => ipcRenderer.invoke("qm:computer-call", args, clientId, deadline),
     stop: (clientId) => ipcRenderer.invoke("qm:computer-stop", clientId),

@@ -1,4 +1,5 @@
-import { readFile, rename, rm, writeFile } from "node:fs/promises";
+import { renameSync, writeFileSync } from "node:fs";
+import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { instanceUrl } from "./url.mjs";
 
@@ -32,17 +33,18 @@ export async function readInstance(file) {
   const saved = JSON.parse(await readFile(file, "utf8"));
   return {
     url: instanceUrl(saved.url),
+    workspaces: saved.workspaces ?? [],
     ...(typeof saved.pendingCompany === "string" && saved.pendingCompany
       ? { pendingCompany: saved.pendingCompany }
       : {}),
   };
 }
 
-export async function saveInstance(file, url, pendingCompany) {
-  await writeFile(`${file}.tmp`, JSON.stringify({ url, ...(pendingCompany ? { pendingCompany } : {}) }), {
+export function saveInstance(file, url, pendingCompany, workspaces) {
+  writeFileSync(`${file}.tmp`, JSON.stringify({ url, workspaces, ...(pendingCompany ? { pendingCompany } : {}) }), {
     mode: 0o600,
   });
-  await rename(`${file}.tmp`, file);
+  renameSync(`${file}.tmp`, file);
 }
 
 export function redeem(session, instance, fields, cancel) {

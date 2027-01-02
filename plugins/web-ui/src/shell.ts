@@ -11,11 +11,13 @@ import { html, nothing, render, type TemplateResult } from "lit";
 import {
   Box,
   Brain,
+  Check,
   ChevronDown,
   ChevronsUp,
   Clock,
   Files,
   Ghost,
+  Globe,
   KeyRound,
   LayoutGrid,
   LogOut,
@@ -54,7 +56,7 @@ import { clearSkillsCache } from "./composer";
 import { allConversations, ensureDeliveryStream, mainConversation, onExitCanvas } from "./conversations";
 import { reloadIntoServedRelease } from "./stale-release";
 import { notificationPrompt, onNotificationStateChange, startNotifications } from "./notifications";
-import { clearAllDrafts, newChatDraftKey, saveDraft } from "./drafts";
+import { clearAllDrafts, flushDrafts, newChatDraftKey, saveDraft } from "./drafts";
 import { canFire, FIRE_AND_FORGET } from "./fire-and-forget";
 import { closeQuickFire, openQuickFire, quickFireOpen, quickFireShown, trackQuickFireKey } from "./quick-fire";
 import {
@@ -68,6 +70,7 @@ import {
 } from "./deep-link";
 import {
   adoptRemoteSplit,
+  canvasToast,
   drawCanvas,
   exitSplitIfActive,
   focusedPaneConversation,
@@ -159,8 +162,26 @@ let footerEl: HTMLElement | null = null;
 applyTheme();
 watchSystemTheme();
 
-function toggleUserMenu(e: Event): void {
+interface DesktopWorkspaces {
+  list: () => Promise<string[]>;
+  switch: (origin: string) => Promise<{ error?: string }>;
+  add: () => Promise<void>;
+}
+
+const desktopWorkspaces = () => (window as { qmDesktop?: { workspaces?: DesktopWorkspaces } }).qmDesktop?.workspaces;
+let workspaceOrigins: string[] = [];
+
+async function switchWorkspace(origin: string): Promise<void> {
+  closeUserMenu();
+  if (origin === location.origin) return;
+  flushDrafts();
+  const { error } = await desktopWorkspaces()!.switch(origin);
+  if (error) canvasToast(error);
+}
+
+async function toggleUserMenu(e: Event): Promise<void> {
   e.stopPropagation();
+  if (!userMenuOpen) workspaceOrigins = (await desktopWorkspaces()?.list()) ?? [];
   userMenuOpen = !userMenuOpen;
   renderSidebarFooter();
 }
@@ -723,6 +744,34 @@ function renderSidebarFooter(): void {
         ${
           userMenuOpen
             ? html`<div class="session-menu-popover user-menu-popover" role="menu">
+                ${workspaceOrigins.map(
+                  (origin) =>
+                    html`<button
+                      class="session-menu-option"
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked=${origin === location.origin ? "true" : "false"}
+                      @click=${() => switchWorkspace(origin)}
+                    >
+                      ${icon(origin === location.origin ? Check : Globe, 15)}
+                      <span class="user-name">${new URL(origin).host}</span>
+                    </button>`,
+                )}
+                ${
+                  desktopWorkspaces()
+                    ? html`<button
+                        class="session-menu-option"
+                        type="button"
+                        role="menuitem"
+                        @click=${() => {
+                          closeUserMenu();
+                          void desktopWorkspaces()!.add();
+                        }}
+                      >
+                        ${icon(Plus, 15)}<span>Add workspace</span>
+                      </button>`
+                    : nothing
+                }
                 <button class="session-menu-option" type="button" role="menuitem" @click=${signOutFromMenu}>
                   ${icon(LogOut, 15)}<span>Sign out</span>
                 </button>

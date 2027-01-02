@@ -356,6 +356,13 @@ test(
       assert.equal(active.enabled, false, "prepared windows remain quiescent until restart");
       assert.equal(JSON.parse(await readFile(path.join(directory, "instance.json"), "utf8")).url, active.url);
       resumeUpdate();
+      const senderFrame = (active.webContents.mainFrame = { origin: "https://new.example" });
+      const page = { sender: active.webContents, senderFrame };
+      assert.deepEqual(handlers.get("qm:workspaces")(page), ["https://old.example", "https://new.example"]);
+      await assert.rejects(handlers.get("qm:workspace-switch")(page, "https://unlisted.example"), /Unknown workspace/);
+      recording = true;
+      assert.match((await handlers.get("qm:workspace-switch")(page, "https://new.example")).error, /recording/);
+      recording = false;
       const closeOnMac = (window) => {
         let kept = false;
         Object.defineProperty(process, "platform", { value: "darwin" });
