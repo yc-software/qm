@@ -294,19 +294,11 @@ export function createSdkModalClient(opts: SdkModalClientOptions): ModalClient {
     },
     async terminate(sandboxId): Promise<void> {
       const { sdk, client } = await loadCtx();
-      let sbx: SdkSandbox;
-      try {
-        sbx = await client.sandboxes.fromId(sandboxId);
-      } catch (err) {
-        if (isSandboxIdLookupGone(sdk, err)) return;
+      const sbx = await client.sandboxes.fromId(sandboxId).catch((err: unknown) => {
+        if (isSandboxIdLookupGone(sdk, err)) return null;
         throw err;
-      }
-      try {
-        await sbx.terminate();
-      } catch (err) {
-        if (isSandboxGoneError(sdk, err)) return;
-        throw err;
-      }
+      });
+      if (sbx) await wrap(sdk, sbx).terminate();
     },
     async *listRunning(tags): AsyncIterable<string> {
       const { sdk, client, app } = await loadCtx();
