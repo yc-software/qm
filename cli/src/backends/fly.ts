@@ -88,14 +88,14 @@ function flyCoreMachineId(app: string): string {
     classifyFlyReachability(app, errMessage(error));
   }
   if (FLY_APP_NOT_FOUND.test(raw)) classifyFlyReachability(app, raw);
-  let parsed: { Machines?: Array<{ id?: string; ID?: string; state?: string }> };
+  let parsed: { Machines?: Array<{ id?: string; state?: string }> };
   try {
     parsed = JSON.parse(raw) as typeof parsed;
   } catch {
     throw new CoreUnreachableError(`could not reach the Fly core: fly status returned invalid JSON`);
   }
   const machine = parsed.Machines?.find((entry) => entry.state === "started") ?? parsed.Machines?.[0];
-  const machineId = machine?.id ?? machine?.ID;
+  const machineId = machine?.id;
   if (!machineId) throw new CoreUnreachableError(`could not reach the Fly core: no machine on ${app}`);
   return machineId;
 }
@@ -561,9 +561,7 @@ function flyOrgApps(flyOrg: string): Set<string> {
   return new Set(
     parsed.flatMap((entry) => {
       if (!entry || typeof entry !== "object") return [];
-      const name = String(
-        (entry as Record<string, unknown>).Name ?? (entry as Record<string, unknown>).name ?? "",
-      ).trim();
+      const name = String((entry as Record<string, unknown>).Name ?? "").trim();
       return name ? [name] : [];
     }),
   );
@@ -722,12 +720,11 @@ function flyImageDetails(app: string): FlyImageDetail[] {
 
 function currentImage(app: string): string {
   const out = fly(["status", "-a", app, "--json"]);
-  const machine = (JSON.parse(out) as { Machines?: Array<{ id?: string; ID?: string; config?: { image?: string } }> })
-    .Machines?.[0];
+  const machine = (JSON.parse(out) as { Machines?: Array<{ id?: string; config?: { image?: string } }> }).Machines?.[0];
   const image = machine?.config?.image;
   if (!image) throw new CliError(`no running machine/image found on ${app}`);
   if (/@sha256:[a-f0-9]{64}$/.test(image)) return image;
-  const machineId = machine.id ?? machine.ID;
+  const machineId = machine.id;
   const resolved = flyImageDetails(app).find((entry) =>
     machineId ? entry.machineId === machineId : entry.reference === image,
   );
@@ -1464,10 +1461,8 @@ export function verifyLocalFlyTokens(config: QmConfig, secrets: ReadonlyMap<stri
 
 interface FlyMachine {
   id?: string;
-  ID?: string;
   state?: string;
   region?: string;
-  Region?: string;
   config?: { image?: string; env?: Record<string, unknown> };
 }
 
@@ -1492,8 +1487,7 @@ function flyImageFailure(
   }
   const wrongImage = machines.filter((machine) => {
     if (machine.config?.image?.endsWith(`@${expectedDigest}`)) return false;
-    const machineId = machine.id ?? machine.ID;
-    return !imageDetails.some((entry) => entry.machineId === machineId && entry.digest === expectedDigest);
+    return !imageDetails.some((entry) => entry.machineId === machine.id && entry.digest === expectedDigest);
   });
   if (!wrongImage.length) return undefined;
   return `${app}: ${wrongImage.length} machine${wrongImage.length === 1 ? "" : "s"} do not run configured image digest ${expectedDigest}`;
@@ -1509,7 +1503,7 @@ function flyChecksFailure(app: string): string | undefined {
       .flatMap((value) => (Array.isArray(value) ? value : []))
       .filter((value): value is Record<string, unknown> => !!value && typeof value === "object");
     if (!checks.length) return `${app}: no health checks reported`;
-    const unhealthy = checks.filter((check) => String(check.status ?? check.Status ?? "").toLowerCase() !== "passing");
+    const unhealthy = checks.filter((check) => String(check.status ?? "").toLowerCase() !== "passing");
     if (unhealthy.length) {
       return `${app}: ${unhealthy.length} health check${unhealthy.length === 1 ? "" : "s"} not passing`;
     }
@@ -1582,10 +1576,10 @@ export async function flyCheckLive(
       );
       continue;
     }
-    const wrongRegion = machines.filter((machine) => (machine.region ?? machine.Region) !== ctx.region);
+    const wrongRegion = machines.filter((machine) => machine.region !== ctx.region);
     if (wrongRegion.length) {
       failures.push(
-        `${app}: machine region is ${wrongRegion.map((machine) => machine.region ?? machine.Region ?? "unknown").join(", ")} instead of ${ctx.region}`,
+        `${app}: machine region is ${wrongRegion.map((machine) => machine.region ?? "unknown").join(", ")} instead of ${ctx.region}`,
       );
       continue;
     }
@@ -1612,7 +1606,7 @@ export async function flyCheckLive(
       failures.push(`${app}: rendered config drift (${envDrift.join(", ")})`);
       continue;
     }
-    if (workload === "core") coreMachineId = machines[0]?.id ?? machines[0]?.ID ?? "";
+    if (workload === "core") coreMachineId = machines[0]?.id ?? "";
     const checksFailure = flyChecksFailure(app);
     if (checksFailure) {
       failures.push(checksFailure);
