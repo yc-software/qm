@@ -441,7 +441,7 @@ struct NativeSkillSuggestions: View {
         } else if !matches.isEmpty {
           ScrollView {
             VStack(spacing: 0) {
-              ForEach(matches.prefix(8)) { skill in
+              ForEach(matches) { skill in
                 Button {
                   draft = NativeSkillCompletion.inserting(skill.name, into: draft)
                 } label: {
