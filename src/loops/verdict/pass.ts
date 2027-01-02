@@ -7,6 +7,7 @@ import { errMessage } from "../../util/errors.ts";
 import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
 import { isResolved } from "../ledger-view.ts";
 import { isObj } from "../../util/objects.ts";
+import { forEachConcurrent } from "../../util/async.ts";
 import { draftOf } from "../sources/adapter.ts";
 import { INBOX_LEDGER_MAX_ITEMS, INBOX_LEDGER_RETENTION_MS } from "../inbox-loop.ts";
 import { changedSinceLastLook, SourceRateLimited, type ConversationFetcher } from "./fetch.ts";
@@ -175,23 +176,20 @@ export function createInboxPass(deps: InboxPassDeps): InboxPass {
       return undefined;
     });
     let limited: SourceRateLimited | undefined;
-    for (let index = 0; index < items.length && !limited; index += CONCURRENCY) {
-      await Promise.all(
-        items.slice(index, index + CONCURRENCY).map(async (item) => {
-          try {
-            if (await one(loop, item, ownerName, options.voiceProfile)) summary.verdicts++;
-            summary.checked++;
-          } catch (error) {
-            if (error instanceof SourceRateLimited) {
-              limited ??= error;
-              return;
-            }
-            summary.checked++;
-            fail("verdict_failed", `Inbox verdict for item ${item.id}: ${errMessage(error)}`, error);
-          }
-        }),
-      );
-    }
+    await forEachConcurrent([...items].reverse(), CONCURRENCY, async (item) => {
+      if (limited) return;
+      try {
+        if (await one(loop, item, ownerName, options.voiceProfile)) summary.verdicts++;
+        summary.checked++;
+      } catch (error) {
+        if (error instanceof SourceRateLimited) {
+          limited ??= error;
+          return;
+        }
+        summary.checked++;
+        fail("verdict_failed", `Inbox verdict for item ${item.id}: ${errMessage(error)}`, error);
+      }
+    });
     if (limited) {
       summary.scanned = false;
       const deferred = items.length - summary.checked;
