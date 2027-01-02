@@ -19,6 +19,8 @@ import { join } from "node:path";
 import { type Core } from "../src/wiring.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer } from "../src/api/server.ts";
+import { loopRoutes } from "../src/api/routes/loops.ts";
+import { loopItemRoutes } from "../src/api/routes/loop-items.ts";
 import { createControlService } from "../src/api/control-service.ts";
 import { scopeId, personalScope } from "../src/types.ts";
 import { artifactPath } from "../src/files/file-artifact-store.ts";
@@ -526,6 +528,47 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     assert.match(await res.text(), /audience not valid/);
     const ok = await get("/v1/keychain/overview", await capHeader(capFor("U1")));
     assert.notEqual(ok.status, 403);
+  });
+
+  it("lets an administrator pause a loop without directing its work", async () => {
+    const owner = await capHeader(capFor("U1", undefined, { personAuthority: true }));
+    const admin = await capHeader(capFor("admin-alice", undefined, { personAuthority: true }));
+    const schedule = { everyMs: 3_600_000 };
+    const definition = { name: "Review", playbook: "Read", successCondition: "Reviewed", schedule };
+    const created = await post("/v1/loops", definition, owner);
+    assert.equal(created.status, 200);
+    const { loop } = (await created.json()) as { loop: { id: string; cronId: string } };
+    const path = `/v1/loops/${loop.id}`;
+    const cron = `/v1/crons/${loop.cronId}`;
+    const unauthored = await capHeader(capFor("U1"));
+    for (const headers of [unauthored, admin]) {
+      const starts = [{ schedule: { firstFireAt: Date.now() + 60_000 } }, { enabled: true }, { archived: false }];
+      for (const body of starts) assert.equal((await patch(cron, body, headers)).status, 403);
+      for (const step of ["run", "enable"]) assert.equal((await post(`${cron}/${step}`, {}, headers)).status, 403);
+    }
+    assert.equal((await patch(cron, { schedule: { everyMs: 7_200_000 } }, owner)).status, 200);
+    assert.equal((await post(`${cron}/disable`, {}, admin)).status, 200);
+    assert.match(await (await post(`${cron}/run`, {}, owner)).text(), /is paused/);
+    assert.equal((await post(`${cron}/enable`, {}, owner)).status, 200);
+    assert.equal((await patch(path, { playbook: "Revise" }, admin)).status, 403);
+    assert.equal((await get(path, admin)).status, 403);
+    assert.equal((await patch(path, { state: "paused" }, admin)).status, 200);
+    assert.equal((await del(path, owner)).status, 200);
+  });
+
+  it("checks the internal audience before dispatching every capability-accessible loop route", async () => {
+    const headers = await capHeader(capFor("U1", undefined, { internalAudience: undefined }));
+    for (const route of [...loopRoutes, ...loopItemRoutes]) {
+      if (route.auth === "source") continue;
+      assert.ok("path" in route);
+      const { method, path } = route;
+      const response = await fetch(base + path, { method, headers });
+      assert.deepEqual(
+        [response.status, ((await response.json()) as { error: string }).error],
+        [403, "internal_audience_required"],
+        `${method} ${path}`,
+      );
+    }
   });
 
   it("Strict capabilities can observe but cannot directly mutate the control plane", async () => {
@@ -1037,8 +1080,19 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
       assert.ok(((await (await call("GET", `/v1/${k}`)).json()) as any)[k].length >= 1);
     for (const p of [`/v1/shares/file/${cFile}`, `/v1/shares/cron/${cron.id}`])
       assert.equal((await call("GET", p)).status, 200);
+    const createdLoop = await call("POST", "/v1/loops", tok, {
+      name: "Internal review",
+      playbook: "Review changes.",
+      successCondition: "Reviewed.",
+    });
+    assert.equal(createdLoop.status, 200);
+    const loopPath = `/v1/loops/${((await createdLoop.json()) as { loop: { id: string } }).loop.id}`;
+    assert.equal((await call("GET", "/v1/loops")).status, 200);
     await sync(["U1", "U2", "G-ROOM"]);
     for (const [m, p, s, b] of [
+      ["GET", "/v1/loops", 403],
+      ["PATCH", loopPath, 403, { destinationKey: ROOT.key }],
+      ["PATCH", loopPath, 403, { triage: { consolidate: { enabled: false } } }],
       ["GET", "/v1/webhooks", 403],
       ["GET", "/v1/crons", 403],
       ["GET", `/v1/shares/file/${cFile}`, 404],

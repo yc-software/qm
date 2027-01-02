@@ -7,6 +7,7 @@ import { createServer } from "../src/api/server.ts";
 import { CAPABILITY_TTL_MS, CONTROL_PLANE_AUD, mintCapabilityToken } from "../src/auth/capability-token.ts";
 import { scopeId } from "../src/types.ts";
 import { buildApp, stopAtEnd } from "./support/build-app.ts";
+import { storeMembers, testMember } from "./support/directory-fixtures.ts";
 import { testConfig } from "./support/test-config.ts";
 import { browserImpersonationCookie, browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
 
@@ -96,10 +97,12 @@ test("the flag alone opens inbox and loops to a person", async () => {
 });
 
 test("agents keep using loops through their capability without the person flag", async () => {
+  await storeMembers(built.directory, [testMember("hal")]);
   const cap = await mintCapabilityToken(
     {
       actorId: "hal",
       scopeId: scopeId("personal", "hal"),
+      audienceScopeId: scopeId("personal", "hal"),
       aud: CONTROL_PLANE_AUD,
       internalAudience: true,
       personAuthority: true,
@@ -115,6 +118,21 @@ test("loop grants and decisions refuse an impersonating admin and a token with n
   await flag("fay", true);
   const loopId = await firstInboxLoop("fay");
   const impersonating = `${browserSessionCookie("admin-alice")}; ${browserImpersonationCookie("admin-alice", "fay")}`;
+  for (const path of ["sync-cron", "sent-chat"])
+    assert.equal(
+      (await browser("fay", "POST", `/api/inbox/${path}`, { loopId, threadId: "t1" }, impersonating)).status,
+      403,
+    );
+  const synced = await browser("fay", "POST", "/api/inbox/sync-cron", { loopId });
+  const cron = `/api/crons/${((await synced.json()) as { syncCron: { id: string } }).syncCron.id}`;
+  for (const [method, path, body] of [
+    ["PATCH", cron, { schedule: { everyMs: 3_600_000 } }],
+    ["POST", `${cron}/run`, {}],
+  ] as const) {
+    assert.equal((await browser("fay", method, path, body, impersonating)).status, 403);
+    assert.equal((await browser("admin-alice", method, path, body)).status, 403);
+    assert.equal((await browser("fay", method, path, body)).status, 200);
+  }
   for (const [path, body] of [
     ["grants", { shipAction: "send" }],
     ["outputs/o1/decide", { decision: "ship" }],
@@ -129,10 +147,12 @@ test("loop grants and decisions refuse an impersonating admin and a token with n
       path,
     );
   }
+  await storeMembers(built.directory, [testMember("fay")]);
   const unbound = await mintCapabilityToken(
     {
       actorId: "fay",
       scopeId: scopeId("personal", "fay"),
+      audienceScopeId: scopeId("personal", "fay"),
       aud: CONTROL_PLANE_AUD,
       internalAudience: true,
       personAuthority: true,

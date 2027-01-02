@@ -800,6 +800,7 @@ export interface App {
   directoryMember(principalId: string): Promise<DirectoryMember | null>;
   directoryMembersFor(principalIds: readonly string[]): Promise<Map<string, DirectoryMember>>;
   samePerson(a: string, b: string): Promise<boolean>;
+  isRegisteredBot(actorId: string): Promise<boolean>;
   personMatcher(actorId: string): Promise<(id: string) => Promise<boolean>>;
   cronAdminUrl(cron: Cron): string | undefined;
   channelName(channelId: string): Promise<string | undefined>;

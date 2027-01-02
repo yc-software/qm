@@ -10,9 +10,16 @@ import { DEFAULT_CRON_TIMEZONE, userScheduleFromBody } from "../../cron/schedule
 import type { CapabilityClaims } from "../../auth/capability-token.ts";
 import { errMessage } from "../../util/errors.ts";
 import { sendJson } from "../http.ts";
+import { requireLoopOwner } from "./loop-access.ts";
 import { isObj } from "./shared.ts";
 import { notifyOwnerOfCronEdit } from "../../triggers/edit-notice.ts";
-import { administersCron, administersCronFires, cronTaskRewrite, retiresCron } from "../cron-administration.ts";
+import {
+  administersCron,
+  administersCronFires,
+  cronTaskRewrite,
+  retiresCron,
+  startsCron,
+} from "../cron-administration.ts";
 import { CRON_PATCH_NOTHING_TO_CHANGE } from "../control-service.ts";
 import { tenantOf, withActor, withInternalAudience, type ApiCtx, type Route } from "./route.ts";
 
@@ -87,6 +94,11 @@ async function gateSourceCron(
   if (principalId && (await mayAct(app, cron, { actorId: principalId }))) return cron;
   sendJson(res, 404, { error: "not_found" });
   return null;
+}
+
+async function maySchedule(ctx: ApiCtx, cron: Cron): Promise<boolean> {
+  const owns = () => ctx.app.samePerson(cron.owner, ctx.url.searchParams.get("principalId") ?? "");
+  return !cron.loopId || requireLoopOwner(ctx, owns);
 }
 
 async function gateSourceCronRead(ctx: ApiCtx, id: string): Promise<Cron | null> {
@@ -261,11 +273,12 @@ async function listCrons(ctx: ApiCtx): Promise<void> {
   if (!viewer) return sendJson(res, 400, { error: "bad_request", message: "viewer required" });
   const { owned, visible } = await app.listCronsForViewer(viewer);
   const admits = await app.cronAdministration(tenantOf(ctx), { actorId: viewer }, [...owned, ...visible]);
-  const permission = (i: number) => {
-    if (admits[i]) return "manage";
-    return i < owned.length ? "retire" : "read";
+  const permission = (cron: Cron, i: number) => {
+    const owns = i < owned.length;
+    if (admits[i] && (owns || !cron.loopId)) return "manage";
+    return owns || admits[i] ? "retire" : "read";
   };
-  const decorate = (cron: Cron, i: number) => ({ ...cron, permission: permission(i) });
+  const decorate = (cron: Cron, i: number) => ({ ...cron, permission: permission(cron, i) });
   return sendJson(res, 200, {
     crons: owned.map((cron, i) => decorate(cron, i)),
     visible: visible.map((cron, i) => decorate(cron, owned.length + i)),
@@ -324,6 +337,7 @@ async function runCronNow(ctx: ApiCtx): Promise<void> {
   }
   const cron = await gateSourceCron(ctx, id, administersCronFires);
   if (!cron) return;
+  if (!(await maySchedule(ctx, cron))) return;
   if (cron.archived || !cron.enabled)
     return sendJson(res, 400, {
       error: "bad_request",
@@ -449,6 +463,7 @@ async function patchCronAsPerson(ctx: ApiCtx, cron: Cron, body: unknown): Promis
   const { res, app, url } = ctx;
   if (!isPersonCronPatch(body))
     return sendJson(res, 400, { error: "bad_request", message: PERSON_CRON_PATCH_BAD_REQUEST });
+  if (startsCron(body) && !(await maySchedule(ctx, cron))) return;
   const schedule = body.schedule !== undefined ? userScheduleFromBody(body.schedule)! : undefined;
   const editor = url.searchParams.get("principalId")!;
   const rewrite = body.task !== undefined ? await cronTaskRewrite(app, cron, { actorId: editor }) : {};

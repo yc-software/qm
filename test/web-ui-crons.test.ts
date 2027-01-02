@@ -261,6 +261,16 @@ test("a channel member sees a teammate's cron read-only via the web until the ow
     grantedBy: "bob",
   });
   assert.equal(await aliceView(), "manage");
+  const { getCron } = built.app;
+  const { list } = built.crons;
+  const loopBound = <T extends object>(cron: T) => ({ ...cron, loopId: "L1" });
+  built.crons.list = async () => (await list()).map(loopBound);
+  built.app.getCron = async (id) => loopBound((await getCron(id))!);
+  assert.equal(await aliceView(), "retire", "only a loop's owner is offered controls that start it");
+  const start = await fetch(`${coreBase}/api/crons/${privCron.id}/run`, asUser("alice", { method: "POST" }));
+  assert.equal(start.status, 403);
+  Object.assign(built.app, { getCron });
+  built.crons.list = list;
   const aliceDisable = await fetch(`${coreBase}/api/crons/${privCron.id}/disable`, asUser("alice", { method: "POST" }));
   assert.equal(aliceDisable.status, 200, "a write grantee manages it");
   assert.equal((await built.app.getCron(privCron.id))!.owner, "bob");

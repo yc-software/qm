@@ -75,6 +75,8 @@ async function call(
     sessionForThread?: string;
     flagEnabled?: (flag: string, scope: string) => Promise<boolean>;
     managers?: string[];
+    admin?: boolean;
+    appOwner?: string;
   },
 ): Promise<{ status: number; body: unknown }> {
   const url = new URL(`http://x${over.path}`);
@@ -82,9 +84,11 @@ async function call(
   assert.ok(found, `${over.method} ${over.path} should match a loop item route`);
   const { res, out } = fakeRes();
   const app = {
+    isOrgAdmin: async () => over.admin === true,
     membershipControlsScope: async () => false,
     managesScope: async (id: string) => over.managers?.includes(id) ?? false,
     samePerson: async (a: string, b: string) => a === b,
+    isRegisteredBot: async (id: string) => id === over.appOwner,
     getCron: async (id: string) => w.crons.get(id) ?? null,
     createCron: async (input: Record<string, unknown>) => {
       const cron = { id: `cron-${++cronSeq}`, enabled: true, ...input } as unknown as Cron;
@@ -374,12 +378,37 @@ test("send posts through the source adapter, records the outcome, and refuses a 
   assert.equal(again.status, 409);
   assert.equal(w.sent.length, 1, "a resend never reaches the source");
   const bot = { ...CAP, botActor: true };
-  await w.loops.store.update(loop.id, { restore: { ...loop, botActor: true } });
+  const { get } = w.loops.store;
+  w.loops.store.get = async (id) => {
+    const found = await get(id);
+    return found && { ...found, botActor: true };
+  };
   const ingest = { items: [{ ...ITEM, slack: { ...ITEM.slack, ts: "1.3" } }] };
-  await call(w, { method: "POST", path: `/v1/loops/${loop.id}/items`, body: ingest, capability: bot });
+  const request = { method: "POST", path: `/v1/loops/${loop.id}/items`, body: ingest, capability: bot };
+  assert.equal((await call(w, request)).status, 403);
+  assert.equal((await call(w, { ...request, appOwner: bot.actorId })).status, 200);
   const botItem = (await w.loops.items.byLoop(loop.id)).find((entry) => entry.id !== item.id)!;
-  const action = `/v1/loops/${loop.id}/items/${botItem.id}/action`;
-  const botSend = await call(w, { method: "POST", path: action, body: { kind: "send" }, capability: bot });
+  const path = `/v1/loops/${loop.id}/items/${botItem.id}`;
+  const follow = await call(w, {
+    method: "POST",
+    path: `${path}/followup`,
+    body: { message: "Revise." },
+    appOwner: bot.actorId,
+    capability: bot,
+  });
+  assert.equal(follow.status, 200);
+  const action = `${path}/action`;
+  const urgent = { kind: "prioritize", args: { priority: "urgent" } };
+  const ranked = { method: "POST", path: action, body: urgent, capability: bot };
+  assert.equal((await call(w, ranked)).status, 403);
+  assert.equal((await call(w, { ...ranked, appOwner: bot.actorId })).status, 200);
+  const botSend = await call(w, {
+    method: "POST",
+    path: action,
+    body: { kind: "send" },
+    capability: bot,
+    appOwner: bot.actorId,
+  });
   assert.deepEqual([botSend.status, w.sent.length], [403, 1]);
 });
 
@@ -607,6 +636,27 @@ test("sync-cron is created once, refreshes stale task text, and disables on requ
   assert.equal(w.crons.size, 2);
   const disabled = await call(w, { method: "POST", path: "/v1/loops/inbox/sync-cron", body: { enabled: false } });
   assert.equal((disabled.body as { syncCron: { enabled: boolean } }).syncCron.enabled, false);
+  const loopId = (created.body as { loop: Loop }).loop.id;
+  for (const state of ["quarantined", "archived"] as const) {
+    await w.loops.store.setState(loopId, state);
+    const blocked = await call(w, { method: "POST", path: "/v1/loops/inbox/sync-cron", body: { loopId } });
+    assert.equal(blocked.status, 409);
+    const rest = await call(w, { method: "POST", path: "/v1/loops/inbox/sync-cron", body: {} });
+    assert.deepEqual([rest.status, (rest.body as { loops: unknown[] }).loops.length], [200, 1]);
+    assert.equal(w.crons.get(syncCron.id)!.enabled, false);
+  }
+  await w.loops.store.setState(loopId, "paused");
+  const { get } = w.loops.store;
+  let reads = 0;
+  w.loops.store.get = async (id) => {
+    const found = await get(id);
+    if (id === loopId && ++reads === 1) await w.loops.store.setState(id, "quarantined");
+    return found;
+  };
+  const raced = await call(w, { method: "POST", path: "/v1/loops/inbox/sync-cron", body: { loopId } });
+  w.loops.store.get = get;
+  const kept = (await get(loopId))!;
+  assert.deepEqual([raced.status, kept.state, w.crons.get(kept.cronId!)?.enabled], [409, "quarantined", false]);
   const tooFast = await call(w, { method: "POST", path: "/v1/loops/inbox/sync-cron", body: { everyMs: 30_000 } });
   assert.equal(tooFast.status, 400);
   w.loops.store.list = async () => {
@@ -779,6 +829,27 @@ test("a new Slack thread cannot overwrite an unrelated unthreaded DM card", asyn
   assert.equal(result.status, 200);
   assert.equal((await w.loops.items.byLoop(loop.id)).length, 2);
   assert.equal((await w.loops.items.get(original!.id))!.proposal!.data.body, "Keep this edit");
+});
+
+test("loop administration does not authorize another person's ledger actions", async () => {
+  const w = world();
+  const { loop, item } = await seed(w);
+  const path = `/v1/loops/${loop.id}/items`;
+  const ada = { ...CAP, actorId: "ada", scopeId: personalScope("ada"), audienceScopeId: personalScope("ada") };
+  assert.equal((await call(w, { method: "GET", path, capability: ada, admin: true })).status, 403);
+  const detail = `${path}/${item.id}`;
+  const reader = { ...CAP, personAuthority: false };
+  assert.equal((await call(w, { method: "GET", path: detail, capability: reader })).status, 200);
+  assert.equal((await call(w, { method: "GET", path: detail, capability: ada, admin: true })).status, 403);
+  for (const capability of [ada, PORTAL, reader]) {
+    for (const kind of ["edit", "send", "react"]) {
+      const body = { kind, args: { name: "eyes", proposal: { body: "revision" } } };
+      const action = `${path}/${item.id}/action?principalId=ada`;
+      assert.equal((await call(w, { method: "POST", path: action, body, capability, admin: true })).status, 403);
+    }
+  }
+  assert.deepEqual(w.sent, []);
+  assert.deepEqual((await w.loops.items.get(item.id))?.proposal?.data, item.proposal?.data);
 });
 
 test("a loop's agent takes instructions only from its owner", async () => {

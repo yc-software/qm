@@ -34,7 +34,7 @@ import {
 import { DEFAULT_CRON_TIMEZONE } from "../cron/schedule.ts";
 import { flatText } from "../util/text.ts";
 import { personaOwner } from "../personas/persona-owner.ts";
-import { canAdministerLoop } from "./loop-administration.ts";
+import { canAdministerLoop, mayStartLoop } from "./loop-administration.ts";
 import { resolveCapabilityDestination } from "./capability-destination.ts";
 import { withSlackUnfurlOption, principalDestination } from "../reach/reach.ts";
 import { resolveRoomAudience, type ResolvedRoomAudience } from "../reach/room-audience.ts";
@@ -65,6 +65,7 @@ import {
   canAdministerCron,
   cronTaskRewrite,
   ownsGuestCron,
+  startsCron,
   cronTrialAudience,
   ownsCron,
   retiresCron,
@@ -142,6 +143,12 @@ type SignOff = (step: SignOffStep) => Promise<boolean>;
 
 const SIGN_OFF_PENDING = "this step waits on the approval card sent to the person";
 const unsigned: SignOff = async () => false;
+const LOOP_OWNER_ONLY = {
+  ok: false,
+  code: "forbidden",
+  message:
+    "Only the loop owner can run or schedule its loop. They can ask for it themselves, in a message of their own.",
+} as const;
 
 export interface CronPatchRequest {
   runtime?: Cron["runtime"];
@@ -487,6 +494,8 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     if (!(await mayChange(app, cron, capability))) return { ok: false, code: "forbidden", message: "not your cron" };
     return { ok: true, cron, ownFire };
   }
+  const maySchedule = async (cron: Cron, capability: ActionClaims) =>
+    !cron.loopId || mayStartLoop(app, cron, capability);
   async function authorizedCronRun(id: string, capability: ActionClaims) {
     const auth = await authorizedCron(id, capability, false, administersCronFires);
     if (!auth.ok || parseScopeId(auth.cron.ownerScopeId).kind !== "personal") return auth;
@@ -747,6 +756,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       );
       if (!auth.ok) return auth;
       const before = auth.cron;
+      if (startsCron(req) && !(await maySchedule(before, capability))) return LOOP_OWNER_ONLY;
       const patch = patchFromCronPatchRequest(before, req, capability);
       if ("ok" in patch) return patch;
       if (req.script !== undefined && !(await ownsCron(app, before, capability)))
@@ -846,6 +856,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     async setCronEnabled(id, enabled, capability) {
       const auth = await authorizedCron(id, capability, false, enabled ? administersCron : retiresCron);
       if (!auth.ok) return auth;
+      if (enabled && !(await maySchedule(auth.cron, capability))) return LOOP_OWNER_ONLY;
       if (auth.cron.enabled === enabled) return { ok: true, cron: auth.cron };
       await app.setCronEnabled(id, enabled);
       await notifyEdit(auth.cron, capability, [`enabled=${enabled}`]);
@@ -857,6 +868,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       const auth = await authorizedCronRun(id, capability);
       if (!auth.ok) return auth;
       const { cron } = auth;
+      if (!(await maySchedule(cron, capability))) return LOOP_OWNER_ONLY;
       if (!scheduler)
         return {
           ok: false,

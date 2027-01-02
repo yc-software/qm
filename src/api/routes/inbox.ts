@@ -11,7 +11,8 @@ import {
 } from "../../loops/ledger-view.ts";
 import { uiStateId } from "../../surfaces/ui-state.ts";
 import { sendJson } from "../http.ts";
-import { actingPrincipal, forInboxLoopsPeople, inboxPreviewEnabled } from "./loops.ts";
+import { actingPrincipal } from "./loop-access.ts";
+import { forInboxLoopsPeople, inboxPreviewEnabled } from "./loops.ts";
 import { cronSummary } from "./loop-items.ts";
 import { isObj } from "./shared.ts";
 import { withActor, type ApiCtx, type Route } from "./route.ts";

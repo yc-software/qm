@@ -10,7 +10,7 @@ export function refuseImpersonated(res: ServerResponse): void {
 }
 
 const PERSON_REQUIRED =
-  "This step needs a person's own authority, and this turn carries none: it is a bot's work, it has an external audience, or it is a conversation's own task.";
+  "This step needs a person's own authority, and this turn carries none. They can ask for it themselves, in a message in a conversation with no outside guests.";
 
 export function refuseWithoutPerson(res: ServerResponse): void {
   sendJson(res, 403, { error: "authority_required", message: PERSON_REQUIRED });

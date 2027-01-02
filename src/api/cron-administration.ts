@@ -36,6 +36,10 @@ async function managesPersonaCron(
   return personaManagers && app.managesScope(actorId, cron.ownerScopeId);
 }
 
+export function startsCron(patch: { schedule?: unknown; enabled?: boolean; archived?: boolean }): boolean {
+  return patch.schedule !== undefined || patch.enabled === true || patch.archived === false;
+}
+
 export function ownsGuestCron(cron: Cron, actor: ActingClaims) {
   return cron.ownerScopeId === actor.scopeId && samePerson(cron.owner, actor.actorId);
 }

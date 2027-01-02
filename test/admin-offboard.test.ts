@@ -220,6 +220,22 @@ test("offboarding previews, then disables, revokes, archives and retires what th
   }
 });
 
+test("offboarding leaves a loop quarantined after the plan was made in quarantine", async () => {
+  const s = await start();
+  try {
+    const { store } = s.built.loops;
+    const by = { owner: "U1", createdBy: "U1", ownerScopeId: personalScope("U1") };
+    const { loop } = await store.create({ ...by, name: "inbox", playbook: "triage", successCondition: "done" });
+    const planned = await store.list();
+    await store.setState(loop.id, "quarantined");
+    store.list = async () => planned;
+    assert.equal((await s.offboard("U1", { apply: true })).status, 200);
+    assert.equal((await store.get(loop.id))?.state, "quarantined");
+  } finally {
+    await s.close();
+  }
+});
+
 test("if the offboarding record can't be written, offboarding fails before changing anything", async () => {
   const s = await start();
   try {

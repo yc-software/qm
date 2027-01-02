@@ -421,7 +421,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/loops/:id/autopilot",
         summary:
-          "toggle every ship action between review and auto — body {enabled}; enabling raises an approval card to the person and creates standing grants, while disabling is allowed for agents and revokes every active grant",
+          "toggle every ship action between review and auto — body {enabled}; enabling raises an approval card to the person and creates standing grants, while disabling revokes every active grant and raises a card only when the turn lacks the owner's authority",
       },
     ],
   },

@@ -1035,6 +1035,10 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   const membershipControlsScope = createMembershipControlsScope(scopeMembershipDeps);
   const currentCompleteMembers = createCurrentScopeMembers(scopeMembershipDeps, true);
 
+  async function isRegisteredBot(actorId: string): Promise<boolean> {
+    return (await deps.users?.resolve([actorId]))?.get(actorId)?.kind === "app";
+  }
+
   async function authorizesCapabilityScope(rawClaims: ScopeAuthorizationClaims, rules = live): Promise<boolean> {
     const claims = await hydrateCapabilityMembers(rawClaims, deps.runs);
     await deps.identity.refresh?.();
@@ -1054,7 +1058,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       hasAttestedInternalActor(claims) &&
       claims.internalAudience === true &&
       capabilityMembership !== true &&
-      (await deps.users?.resolve([claims.actorId]))?.get(claims.actorId)?.kind === "app";
+      (await isRegisteredBot(claims.actorId));
     if (
       (kind === "channel" &&
         !(
@@ -1507,6 +1511,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     mayWriteSession,
     principalCanManageScope,
     membershipControlsScope,
+    isRegisteredBot,
     authorizesCapabilityScope,
     principalManagesArtifactHome,
     rulesForRequest,

@@ -1,25 +1,29 @@
 import { z } from "zod";
 import type { Cron } from "../../triggers/types.ts";
-import type { Loop, LoopItem, LoopSourcePayload } from "../../loops/types.ts";
+import type { Loop, LoopItem, LoopSourcePayload, LoopState } from "../../loops/types.ts";
 import { isAccountType } from "../../connectors/oauth.ts";
 import { canonicalJson } from "../../../cli/src/canonical-json.ts";
 import { errMessage } from "../../util/errors.ts";
 import { MAX_INBOUND_FILES } from "../../core/attachments.ts";
 import { publicFetch } from "../../util/network.ts";
-import { ownPrivateConversation } from "../../directory/person.ts";
-import { sendJson } from "../http.ts";
+import { refuseImpersonated, sendJson } from "../http.ts";
 import { isObj } from "./shared.ts";
-import { withActor, type ApiCtx, type Route } from "./route.ts";
+import { withActor, withInternalAudience, type ApiCtx, type Route } from "./route.ts";
 import {
   requireLoopAuthority,
+  requireLoopOwner,
   loadAdministrable,
+  loadLoopForWork,
+  readableItems,
   actingPrincipal,
+} from "./loop-access.ts";
+import {
   forInboxLoopsPeople,
   inboxPreviewEnabled,
+  requiresReactivation,
   underLoopLifecycleLock,
   type LoopServiceDeps,
 } from "./loops.ts";
-import { parseScopeId } from "../../types.ts";
 import { isLedgerState, ledgerItemView, ledgerState, sortLedgerItems } from "../../loops/ledger-view.ts";
 import { loopItemId, type IngestEntryInput } from "../../loops/item-ledger.ts";
 import { LOOP_ITEM_PRIORITIES, removeFromGroup, settleGroup } from "../../loops/triage.ts";
@@ -94,22 +98,11 @@ function parseIngestEntry(loop: Loop, raw: unknown): IngestEntryInput | { error:
   };
 }
 
-function readableItems(ctx: ApiCtx, loop: Loop): boolean {
-  if (!ctx.capability || parseScopeId(loop.ownerScopeId).kind !== "personal") return true;
-  const { actorId, scopeId, audienceScopeId } = ctx.capability;
-  if (ownPrivateConversation(actorId, scopeId, audienceScopeId)) return true;
-  sendJson(ctx.res, 403, {
-    error: "forbidden",
-    message: "a personal loop's items are reachable only from its owner's own scope",
-  });
-  return false;
-}
-
 async function listItems(ctx: ApiCtx): Promise<void> {
   const loaded = await loadAdministrable(ctx);
   if (!loaded) return;
   const { deps, loop } = loaded;
-  if (!readableItems(ctx, loop)) return;
+  if (!(await readableItems(ctx, loop))) return;
   const wanted = ctx.url.searchParams.get("state");
   if (wanted !== null && !isLedgerState(wanted)) {
     return sendJson(ctx.res, 400, { error: "bad_request", message: "unknown state filter" });
@@ -125,13 +118,13 @@ async function listItems(ctx: ApiCtx): Promise<void> {
 }
 
 async function ingestItems(ctx: ApiCtx): Promise<void> {
-  const loaded = await loadAdministrable(ctx);
+  const loaded = await loadLoopForWork(ctx);
   if (!loaded) return;
   const { deps, loop } = loaded;
   if (!ctx.capability) {
     return sendJson(ctx.res, 403, { error: "forbidden", message: "ledger items are ingested by the agent" });
   }
-  if (!readableItems(ctx, loop)) return;
+  if (!(await readableItems(ctx, loop))) return;
   const body = isObj(ctx.body) ? ctx.body : {};
   if (!Array.isArray(body.items) || body.items.length === 0) {
     return sendJson(ctx.res, 400, { error: "bad_request", message: "items (non-empty array) required" });
@@ -153,15 +146,18 @@ async function ingestItems(ctx: ApiCtx): Promise<void> {
   sendJson(ctx.res, 200, await deps.items.ingest(entries));
 }
 
-async function loadItem(ctx: ApiCtx): Promise<{
+async function loadItem(
+  ctx: ApiCtx,
+  loadLoop: typeof loadAdministrable,
+): Promise<{
   deps: LoopServiceDeps;
   loop: Loop;
   item: LoopItem;
   actorId: string;
 } | null> {
-  const loaded = await loadAdministrable(ctx);
+  const loaded = await loadLoop(ctx);
   if (!loaded) return null;
-  if (!readableItems(ctx, loaded.loop)) return null;
+  if (!(await readableItems(ctx, loaded.loop))) return null;
   const item = await loaded.deps.items.get(ctx.params.itemId ?? "");
   if (!item || item.loopId !== loaded.loop.id) {
     sendJson(ctx.res, 404, { error: "not_found", message: "no such ledger item" });
@@ -173,15 +169,6 @@ async function loadItem(ctx: ApiCtx): Promise<{
     item,
     actorId: loaded.acting.actorId,
   };
-}
-
-async function ownerInstructs(ctx: ApiCtx, loop: Loop, actorId: string): Promise<boolean> {
-  if (await ctx.app.samePerson(loop.owner, actorId)) return true;
-  sendJson(ctx.res, 403, {
-    error: "forbidden",
-    message: "a loop's agent works with its owner's authority, so only its owner can instruct it",
-  });
-  return false;
 }
 
 const IMAGE_MAX_BYTES = 8_000_000;
@@ -205,7 +192,7 @@ function slackFileUrl(url: string): boolean {
 }
 
 async function serveItemImage(ctx: ApiCtx): Promise<void> {
-  const loaded = await loadItem(ctx);
+  const loaded = await loadItem(ctx, loadAdministrable);
   if (!loaded) return;
   const { loop, item } = loaded;
   const ctxIndex = Number.parseInt(ctx.url.searchParams.get("ctx") ?? "", 10);
@@ -250,7 +237,7 @@ async function serveItemImage(ctx: ApiCtx): Promise<void> {
 }
 
 async function getItem(ctx: ApiCtx): Promise<void> {
-  const loaded = await loadItem(ctx);
+  const loaded = await loadItem(ctx, loadAdministrable);
   if (!loaded) return;
   sendJson(ctx.res, 200, await itemDetail(ctx, loaded.deps, loaded.loop, loaded.item));
 }
@@ -275,7 +262,7 @@ function proposalFrom(item: LoopItem, raw: unknown): LoopSourcePayload | null {
 }
 
 async function actOnItem(ctx: ApiCtx): Promise<void> {
-  const loaded = await loadItem(ctx);
+  const loaded = await loadItem(ctx, loadLoopForWork);
   if (!loaded) return;
   const { deps, loop } = loaded;
   let item = loaded.item;
@@ -401,7 +388,6 @@ async function actOnItem(ctx: ApiCtx): Promise<void> {
   }
 
   if (!(await requireLoopAuthority(ctx, deps, loop))) return;
-  if (!(await ownerInstructs(ctx, loop, loaded.actorId))) return;
   const turn = await deps.fire.itemAction(loop, item, kind, args);
   if (!turn.ok) {
     return sendJson(ctx.res, 502, { error: "action_failed", message: turn.userNote ?? "the agent turn did not run" });
@@ -433,7 +419,7 @@ const followUpOptionsSchema = z.object({
 });
 
 async function followUpOnItem(ctx: ApiCtx): Promise<void> {
-  const loaded = await loadItem(ctx);
+  const loaded = await loadItem(ctx, loadLoopForWork);
   if (!loaded) return;
   const { deps, loop, item } = loaded;
   if (!(await requireLoopAuthority(ctx, deps, loop))) return;
@@ -452,7 +438,6 @@ async function followUpOnItem(ctx: ApiCtx): Promise<void> {
       message: "the draft changed; review it before continuing",
     });
   }
-  if (!(await ownerInstructs(ctx, loop, loaded.actorId))) return;
   try {
     const next = await deps.fire.followUp(
       loop,
@@ -497,6 +482,7 @@ async function getInboxLoop(ctx: ApiCtx): Promise<void> {
 export async function ensureSentChat(ctx: ApiCtx): Promise<void> {
   const owner = ctx.actor?.p;
   if (!owner) return sendJson(ctx.res, 403, { error: "forbidden" });
+  if (ctx.actor?.imp) return refuseImpersonated(ctx.res);
   const deps = ctx.deps.loops;
   const body = isObj(ctx.body) ? ctx.body : {};
   const threadId = typeof body.threadId === "string" ? body.threadId.trim() : "";
@@ -567,41 +553,53 @@ async function ensureInboxSyncCron(ctx: ApiCtx): Promise<void> {
   const targets = defaults.filter((loop) => !requested || loop.id === requested);
   if (!targets.length) return sendJson(ctx.res, 404, { error: "not_found" });
   const results: Array<{ loop: Loop | null; syncCron: ReturnType<typeof cronSummary> }> = [];
+  const stopped: LoopState[] = [];
   for (const loop of targets) {
     const sync = async () => {
-      const current = (await deps.store.get(loop.id)) ?? loop;
+      const current = await deps.store.get(loop.id);
+      if (!current) return sendJson(ctx.res, 404, { error: "not_found" });
+      if (!(await requireLoopOwner(ctx, () => ctx.app.samePerson(current.owner, owner)))) return;
+      if (enable && requiresReactivation(current.state)) return stopped.push(current.state);
       const task = inboxSyncCronAction(inboxSource(current) ?? "gmail");
       let cron = current.cronId ? await ctx.app.getCron(current.cronId) : null;
       if (!cron && enable) {
         cron = await ctx.app.createCron({
           loopId: loop.id,
-          ownerScopeId: loop.ownerScopeId,
+          ownerScopeId: current.ownerScopeId,
           owner,
           createdBy: owner,
           destination: principalDestination(owner, owner),
           schedule: { everyMs },
-          title: `${loop.name} sync`,
+          title: `${current.name} sync`,
           action: task,
         });
         await deps.store.update(loop.id, { cronId: cron.id });
       }
       if (cron) {
         if (enable && cron.action !== task)
-          await ctx.app.updateCron(cron.id, { action: task, title: `${loop.name} sync` }, acting);
+          await ctx.app.updateCron(cron.id, { action: task, title: `${current.name} sync` }, acting);
         await ctx.app.setCronEnabled(cron.id, enable);
-        if (enable && current.state === "paused") await deps.store.setState(loop.id, "enabled");
+        if (enable && current.state === "paused")
+          await deps.store.setState(loop.id, "enabled", ({ state }) => state === "paused");
+        const settled = enable ? await deps.store.get(loop.id) : null;
+        if (settled && settled.state !== "enabled") {
+          await ctx.app.setCronEnabled(cron.id, false);
+          return stopped.push(settled.state);
+        }
       }
       results.push({
         loop: await deps.store.get(loop.id),
         syncCron: cronSummary(cron ? await ctx.app.getCron(cron.id) : null),
       });
+      return true;
     };
-    await deps.lock.withLock(`loop-lifecycle:${loop.id}`, sync);
+    if (!(await deps.lock.withLock(`loop-lifecycle:${loop.id}`, sync))) return;
   }
+  if (!results.length) return sendJson(ctx.res, 409, { error: "conflict", message: `Loop is ${stopped[0]}.` });
   sendJson(ctx.res, 200, { ...results[0], loops: results });
 }
 
-export const loopItemRoutes: ReadonlyArray<Route<ApiCtx>> = [
+export const loopItemRoutes: ReadonlyArray<Route<ApiCtx>> = withInternalAudience<ApiCtx>([
   ...forInboxLoopsPeople([
     { method: "POST", path: "/v1/loops/inbox/sent-chat", actor: "person", auth: "source", handle: ensureSentChat },
   ]),
@@ -613,7 +611,13 @@ export const loopItemRoutes: ReadonlyArray<Route<ApiCtx>> = [
     "query.principalId",
     forInboxLoopsPeople([
       { method: "GET", path: "/v1/loops/:id/items/:itemId/image", auth: "source", handle: serveItemImage },
-      { method: "POST", path: "/v1/loops/inbox/sync-cron", auth: "source", handle: ensureInboxSyncCron },
+      {
+        method: "POST",
+        path: "/v1/loops/inbox/sync-cron",
+        auth: "source",
+        browser: "self",
+        handle: ensureInboxSyncCron,
+      },
       { method: "GET", path: "/v1/loops/:id/items", auth: "either", handle: listItems },
       { method: "GET", path: "/v1/loops/:id/items/:itemId", auth: "either", handle: getItem },
       {
@@ -632,4 +636,4 @@ export const loopItemRoutes: ReadonlyArray<Route<ApiCtx>> = [
       },
     ]),
   ),
-];
+]);
