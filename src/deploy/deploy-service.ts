@@ -396,6 +396,18 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     await deps.deployStore.setAppliedVersion(id, version, placedCommit);
   };
 
+  const placeVersion = async (id: string, v: AppVersion, placed = v, alwaysOn?: boolean): Promise<DeployEndpoint> => {
+    const endpoint = await applyVersion(id, placed, alwaysOn);
+    await markVersionRunning(id, v.version, endpoint, placed.commit);
+    return endpoint;
+  };
+
+  const takeDown = async (d: PublishedApp, status: "archived" | "stopped"): Promise<void> => {
+    await deps.provider.destroy(d);
+    await deps.deployStore.setStatus(d.id, status);
+    await deps.deployStore.setEndpoint(d.id, null);
+  };
+
   const liveEdits = createLiveEdits({
     deployStore: deps.deployStore,
     provider: deps.provider,
@@ -415,8 +427,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     const v = await deps.deployStore.addVersionFromCommit(before.id, commit);
     if (!v) return null;
     await deps.deployStore.deleteDraft(before.id);
-    const endpoint = await applyVersion(before.id, v);
-    await markVersionRunning(before.id, v.version, endpoint);
+    await placeVersion(before.id, v);
     appAudit(audit.principalId, audit.action, `${before.id}@v${v.version}`, before.ownerScopeId);
     return v;
   };
@@ -485,10 +496,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         if (!endpointsEqual(again, cur.endpoint)) await deps.deployStore.setEndpoint(cur.id, again);
         return again;
       }
-      const placed = (await liveEdits.runningVersion(cur)) ?? v;
-      const fresh = await applyVersion(cur.id, placed);
-      await markVersionRunning(cur.id, v.version, fresh, placed.commit);
-      return fresh;
+      return placeVersion(cur.id, v, (await liveEdits.runningVersion(cur)) ?? v);
     });
   };
 
@@ -498,9 +506,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       if (!cur || cur.status !== "running" || !(await deps.provider.rotationDue?.(cur))) return;
       const v = currentVersionOf(cur);
       if (!v) return;
-      const placed = (await liveEdits.runningVersion(cur)) ?? v;
-      const endpoint = await applyVersion(cur.id, placed);
-      await markVersionRunning(cur.id, v.version, endpoint, placed.commit);
+      await placeVersion(cur.id, v, (await liveEdits.runningVersion(cur)) ?? v);
       await deps.provider.park?.(cur).catch((e) => swallow("deploy: park rotated app", e));
     });
 
@@ -598,8 +604,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       ...(homeDir ? { homeDir } : {}),
       ...(env ? { env } : {}),
     });
-    const endpoint = await applyVersion(id, v, input.alwaysOn);
-    await markVersionRunning(id, v.version, endpoint);
+    await placeVersion(id, v, v, input.alwaysOn);
     appAudit(before.createdBy, "deploy_version", `${id}@v${v.version}`, before.ownerScopeId);
     return (await deps.deployStore.get(id))!;
   }
@@ -616,8 +621,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     await withdrawLoanUnlessPublisher(d, actor);
     await deps.deployStore.deleteDraft(id);
     await deps.deployStore.setCurrentVersion(id, version);
-    const endpoint = await applyVersion(id, target, alwaysOn);
-    await markVersionRunning(id, version, endpoint);
+    await placeVersion(id, target, target, alwaysOn);
     appAudit(d.createdBy, "deploy_rollback", `${id}@v${version}`, d.ownerScopeId);
   }
 
@@ -698,8 +702,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
           ...(input.thumbnail !== undefined ? { thumbnail: input.thumbnail } : {}),
           ...(embedAncestors ? { embedAncestors } : {}),
         });
-      const endpoint = await applyVersion(d.id, d.versions[0]!);
-      await markVersionRunning(d.id, d.versions[0]!.version, endpoint);
+      await placeVersion(d.id, d.versions[0]!);
       appAudit(input.createdBy, "deploy", d.id, input.ownerScopeId);
       return (await deps.deployStore.get(d.id))!;
     });
@@ -727,10 +730,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     async archiveApp(id) {
       return withDeployLock(id, async () => {
         const d = await deps.deployStore.get(id);
-        if (!d) return;
-        await deps.provider.destroy(d);
-        await deps.deployStore.setStatus(id, "archived");
-        await deps.deployStore.setEndpoint(id, null);
+        if (d) await takeDown(d, "archived");
       });
     },
 
@@ -743,9 +743,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         const version = currentVersionOf(d);
         if (!version) throw new Error(`no such version ${d.currentVersion}`);
         try {
-          const placed = (await liveEdits.runningVersion(d)) ?? version;
-          const endpoint = await applyVersion(id, placed);
-          await markVersionRunning(id, version.version, endpoint, placed.commit);
+          await placeVersion(id, version, (await liveEdits.runningVersion(d)) ?? version);
         } catch (error) {
           await deps.provider
             .destroy(d)
@@ -971,9 +969,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
           await withDeployLock(id, async () => {
             const cur = await deps.deployStore.get(id);
             if (!cur || cur.status !== "running" || cur.alwaysOn) return;
-            await deps.provider.destroy(cur);
-            await deps.deployStore.setStatus(id, "stopped");
-            await deps.deployStore.setEndpoint(id, null);
+            await takeDown(cur, "stopped");
             stopped++;
           });
         });
