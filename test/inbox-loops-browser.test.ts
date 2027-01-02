@@ -161,7 +161,7 @@ test("an inbox item image is served only as a sandboxed image, sending the Slack
   const api = "https://slack.com/api/chat.postMessage?text=hi";
   itemImages.set(file, () => new Response(png, { headers: { "content-type": "image/png" } }));
   itemImages.set(api, () => new Response("<h1>admin</h1>", { status: 403, headers: { "content-type": "text/html" } }));
-  await flag("ivy", true);
+  for (const user of ["ivy", "admin-alice"]) await flag(user, true);
   await built.keychain!.setConnectorToken("slack.com", "ivy", { accessToken: "xoxp-ivy" }, "personal");
   const loopId = await firstInboxLoop("ivy");
   await built.loops.items.ingest([
@@ -177,13 +177,17 @@ test("an inbox item image is served only as a sandboxed image, sending the Slack
     },
   ]);
   const [item] = await built.loops.items.byLoop(loopId);
-  const image = await browser("ivy", "GET", `/api/loops/${loopId}/items/${item!.id}/image?ctx=-1&i=0`);
+  const path = `/api/loops/${loopId}/items/${item!.id}/image?ctx=-1`;
+  const impersonating = `${browserSessionCookie("admin-alice")}; ${browserImpersonationCookie("admin-alice", "ivy")}`;
+  assert.equal((await browser("ivy", "GET", `${path}&i=0`, undefined, impersonating)).status, 403);
+  assert.equal((await browser("admin-alice", "GET", `${path}&i=0`)).status, 403);
+  const image = await browser("ivy", "GET", `${path}&i=0`);
   assert.equal(image.status, 200, await image.clone().text());
   assert.equal(image.headers.get("content-type"), "image/png");
   assert.equal(image.headers.get("content-security-policy"), "sandbox");
   assert.equal(image.headers.get("x-content-type-options"), "nosniff");
   assert.deepEqual(Buffer.from(await image.arrayBuffer()), png);
-  const refused = await browser("ivy", "GET", `/api/loops/${loopId}/items/${item!.id}/image?ctx=-1&i=1`);
+  const refused = await browser("admin-alice", "GET", `${path}&i=1`);
   assert.deepEqual([refused.status, await refused.json()], [502, { error: "upstream" }]);
   assert.deepEqual(Object.fromEntries(imageAuth), { [file]: "Bearer xoxp-ivy", [api]: null });
   await flag("ivy", false);
