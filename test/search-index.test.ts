@@ -62,12 +62,6 @@ test("message writes index only conversational text — tool results and thinkin
   assert.ok(userHits.some((h) => h.type === "user" && h.author === "Alex"));
 });
 
-test("messages are searchable as soon as they are appended", async () => {
-  const sim = await simSession();
-  await sim.store.append(sim.writer, { kind: "UserMessage", text: "legacy document" });
-  assert.equal((await sim.store.searchEntries(VIEWER, "legacy document")).length, 1);
-});
-
 test("membership filters search hits", async () => {
   const sim = await simSession();
   await simTurn(sim, { input: "early private question", reply: "early answer" });

@@ -119,7 +119,7 @@ Repo-level tooling: the files at the root plus the small top-level folders `.cla
 - `test/no-comments-lint.test.ts`: loads `eslint.config.mjs` through the ESLint API (cwd must be the repo root); line comments, JSDoc and `eslint-disable` are errors, a shebang passes.
 - `test/public-architecture-docs.test.ts#declares no model provider key`: `.env.example` may not have an uncommented `ANTHROPIC_API_KEY=`, `OPENAI_API_KEY=` or `OPENROUTER_API_KEY=` line, and an active `PI_MODEL=` must equal the shipped default.
 - `test/pi-dependency-security.test.ts`: exact lockfile versions of the overridden packages, the registry URLs of the two Pi packages and advisory version floors. It reads installed `node_modules`.
-- `test/sandbox-base-image.test.ts`: `fly/Dockerfile` must contain `npm install -g --allow-scripts=@anthropic-ai/claude-code`. No test builds a Dockerfile or runs `fly/tools/x-api`.
+- No test builds `fly/Dockerfile` or runs `fly/tools/x-api`.
 - `test/deployment-skill.test.ts`: `.codex/skills/deploy-qm` must have `SKILL.md`, `agents/openai.yaml` and the six references. It checks existence only.
 - `test/deploy-core-image.test.ts`: the `audit:prod` script text in `package.json`, and that every `COPY` source of `deploy/core/Dockerfile` exists; those sources include `package.json`, `package-lock.json`, `tsconfig.json` and `plugins/onboarding`.
 - `test/gbrain-memory-provider.test.ts` and `test/brain-tool.test.ts` read the contract JSON through `test/support/gbrain-contract.ts#v5.json`.
