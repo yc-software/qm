@@ -18,7 +18,7 @@ import { desktopDownloadUrl } from "./core-fetch";
 import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
 import { inDesktopApp } from "./desktop-computer";
 import { nextGridIndex } from "./grid-nav";
-import { ADMIN_HOME_URL, appState, can, switchView } from "./shell";
+import { adminHomeUrl, appState, can, switchView } from "./shell";
 import { icon } from "./icons";
 import type { View } from "./shell-state";
 
@@ -60,7 +60,7 @@ export function destinations(): Destination[] {
   if (can("admin") || can("owner")) {
     list.push({
       view: null,
-      href: can("admin") ? ADMIN_HOME_URL : ADMIN_HOME_URL.replace(/\/history$/, "/governance"),
+      href: adminHomeUrl(),
       glyph: ShieldUser,
       label: "Admin",
       blurb: "Org settings, people, and policy",

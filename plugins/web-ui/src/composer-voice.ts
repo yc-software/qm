@@ -160,10 +160,14 @@ export function composerVoice(host: ComposerVoiceHost): ComposerVoice {
     await call.start();
   }
 
-  function hangUp(): void {
+  function endCall(): void {
     call?.finish();
     call?.dispose();
     call = null;
+  }
+
+  function hangUp(): void {
+    endCall();
     host.redraw();
     host.focus();
   }
@@ -292,16 +296,12 @@ export function composerVoice(host: ComposerVoiceHost): ComposerVoice {
     },
     reset() {
       dictation?.cancel();
-      call?.finish();
-      call?.dispose();
-      call = null;
+      endCall();
     },
     dispose() {
       dictation?.dispose();
-      call?.finish();
-      call?.dispose();
       dictation = null;
-      call = null;
+      endCall();
     },
   };
 }

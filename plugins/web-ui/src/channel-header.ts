@@ -10,7 +10,7 @@ interface HeaderPinWire {
   default?: boolean;
 }
 
-const channelHeaderState = {
+const INITIAL = {
   scope: null as string | null,
   loading: false,
   saving: false,
@@ -22,6 +22,8 @@ const channelHeaderState = {
   noticeKind: "" as "" | "saved" | "error",
 };
 
+const channelHeaderState = { ...INITIAL };
+
 let loadSeq = 0;
 let redraw: () => void = () => {};
 
@@ -31,15 +33,7 @@ function channelHeaderApplies(scopeId: string): boolean {
 
 export function resetChannelHeader(): void {
   loadSeq += 1;
-  channelHeaderState.scope = null;
-  channelHeaderState.loading = false;
-  channelHeaderState.saving = false;
-  channelHeaderState.on = false;
-  channelHeaderState.configured = null;
-  channelHeaderState.orgDefault = false;
-  channelHeaderState.loaded = false;
-  channelHeaderState.notice = "";
-  channelHeaderState.noticeKind = "";
+  Object.assign(channelHeaderState, INITIAL);
 }
 
 export async function loadChannelHeader(scopeId: string, onChange: () => void): Promise<void> {
