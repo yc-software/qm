@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { until } from "./until.ts";
 
 test("opting into a new chat skips the saved multiview layout on a bare visit", async () => {
   const { harness } = await import("./deep-link-boot-fixture.ts");
@@ -24,8 +25,7 @@ test("by default the saved multiview layout reopens", async () => {
   try {
     h.releaseSessions();
     await h.boot();
-    for (let i = 0; i < 200 && document.querySelectorAll(".split-pane-content").length < 2; i++)
-      await new Promise((resolve) => setTimeout(resolve, 10));
+    await until(() => document.querySelectorAll(".split-pane-content").length >= 2);
     assert.equal(document.querySelectorAll(".split-pane-content").length, 2);
   } finally {
     await h.close();

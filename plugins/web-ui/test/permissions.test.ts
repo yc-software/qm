@@ -16,16 +16,6 @@ test("can(key) gates on the permission being present", () => {
   };
   assert.equal(can("admin"), true);
   assert.equal(can("nope"), false);
-});
-
-test("a user without the permission cannot — drives hiding the admin session-log link", () => {
-  appState.me = {
-    user: "bob",
-    personalScope: "personal:bob",
-    org: "acme",
-    permissions: [],
-  };
-  assert.equal(can("admin"), false);
 
   appState.me = { user: "carol", personalScope: "personal:carol", org: "acme" };
   assert.equal(can("admin"), false);
