@@ -459,13 +459,6 @@ const routes: Route<ApiCtx>[] = [
     { method: "POST", path: "/v1/admin/files/upload", auth: "either", streamBody: true, handle: uploadAdminFile },
     {
       method: "GET",
-      path: "/v1/admin/session-archives",
-      auth: "either",
-      admin: { privateRead: "always" },
-      handle: listSessionArchives,
-    },
-    {
-      method: "GET",
       path: "/v1/admin/errors",
       auth: "either",
       admin: { privateRead: "always" },
@@ -670,6 +663,13 @@ const routes: Route<ApiCtx>[] = [
     },
   ]).map((route) => ({ ...route, browser: "self" as const })),
   ...withAdmin([
+    {
+      method: "GET",
+      path: "/v1/admin/session-archives",
+      auth: "either",
+      admin: { privateRead: "always" },
+      handle: listSessionArchives,
+    },
     {
       method: "GET",
       path: "/v1/admin/deliveries/shadow",
