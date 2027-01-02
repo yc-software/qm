@@ -65,16 +65,10 @@ export function uploadBlobKey(tenantId: string, id: string): string {
   return `${UPLOAD_BLOB_PREFIX}${tenantId.replaceAll("-", "")}/${id}`;
 }
 
-export function parseUploadBlobKey(blobKey: string): { tenantId?: string; id: string } | null {
+export function parseUploadBlobKey(blobKey: string): { owns: (tenantId: string) => boolean; id: string } | null {
   if (!blobKey.startsWith(UPLOAD_BLOB_PREFIX) || !BLOB_KEY.test(blobKey)) return null;
-  const rest = blobKey.slice(UPLOAD_BLOB_PREFIX.length);
-  const slash = rest.indexOf("/");
-  if (slash === -1) return { id: rest };
-  const hex = rest.slice(0, slash);
-  return {
-    tenantId: `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`,
-    id: rest.slice(slash + 1),
-  };
+  const [hex = "", id] = blobKey.slice(UPLOAD_BLOB_PREFIX.length).split("/");
+  return id ? { owns: (tenantId) => tenantId.replaceAll("-", "") === hex, id } : { owns: () => true, id: hex };
 }
 
 export function editBlobKey(tenantId: string): string {
@@ -83,6 +77,12 @@ export function editBlobKey(tenantId: string): string {
 
 export function isEditBlobKey(blobKey: string): boolean {
   return blobKey.startsWith(EDIT_BLOB_PREFIX) && BLOB_KEY.test(blobKey);
+}
+
+function explicitKey(opts?: PutBytesOptions): string | undefined {
+  if (opts?.blobKey !== undefined && !isEditBlobKey(opts.blobKey))
+    throw new Error(`invalid edit blob key: ${opts.blobKey}`);
+  return opts?.blobKey;
 }
 
 function collect(source: ByteSource, maxBytes?: number): Promise<{ data: Buffer; sha256: string }> {
@@ -96,10 +96,9 @@ export function createMemoryDurableByteStore(): DurableByteStore {
   const blobs = new Map<string, Buffer>();
   return {
     async put(source, opts) {
-      if (opts?.blobKey !== undefined && !isEditBlobKey(opts.blobKey))
-        throw new Error(`invalid edit blob key: ${opts.blobKey}`);
+      const explicit = explicitKey(opts);
       const { data, sha256 } = await collect(source, opts?.maxBytes);
-      const blobKey = opts?.blobKey ?? keyFor(sha256);
+      const blobKey = explicit ?? keyFor(sha256);
       if (!blobs.has(blobKey)) blobs.set(blobKey, data);
       return { blobKey, sizeBytes: data.length, sha256 };
     },
@@ -116,21 +115,17 @@ export function createMemoryDurableByteStore(): DurableByteStore {
 
 export function createLocalDurableByteStore(dir: string): DurableByteStore {
   const base = join(dir, "files");
-  let ensured: Promise<unknown> | null = null;
-  const ensureDir = (): Promise<unknown> => (ensured ??= mkdir(base, { recursive: true }));
 
   return {
     async put(source, opts) {
-      if (opts?.blobKey !== undefined && !isEditBlobKey(opts.blobKey))
-        throw new Error(`invalid edit blob key: ${opts.blobKey}`);
-      const explicitPath = opts?.blobKey ? join(base, opts.blobKey.slice("files/".length)) : null;
+      const explicit = explicitKey(opts);
+      const explicitPath = explicit ? join(base, explicit.slice("files/".length)) : null;
       const targetDir = explicitPath ? dirname(explicitPath) : base;
-      if (explicitPath) await mkdir(targetDir, { recursive: true });
-      else await ensureDir();
+      await mkdir(targetDir, { recursive: true });
       const partPath = explicitPath ? `${explicitPath}.part` : join(targetDir, `${randomUUID()}.part`);
       try {
         const { sha256, sizeBytes } = await spoolBytes(source, partPath, opts?.maxBytes);
-        const blobKey = opts?.blobKey ?? keyFor(sha256);
+        const blobKey = explicit ?? keyFor(sha256);
         await rename(partPath, join(base, blobKey.slice("files/".length)));
         return { blobKey, sizeBytes, sha256 };
       } finally {
@@ -181,10 +176,9 @@ export function createS3DurableByteStore(options: S3DurableByteOptions): Durable
       let uploadId: string | undefined;
       let Key: string | undefined;
       try {
-        if (opts?.blobKey !== undefined && !isEditBlobKey(opts.blobKey))
-          throw new Error(`invalid edit blob key: ${opts.blobKey}`);
+        const explicit = explicitKey(opts);
         const { sha256, sizeBytes } = await spoolBytes(source, path, opts?.maxBytes);
-        const blobKey = opts?.blobKey ?? keyFor(sha256);
+        const blobKey = explicit ?? keyFor(sha256);
         Key = s3Key(blobKey);
         if (sizeBytes === 0) {
           await client.send(new PutObjectCommand({ Bucket: bucket, Key, Body: Buffer.alloc(0) }));

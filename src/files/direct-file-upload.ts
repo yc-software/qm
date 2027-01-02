@@ -85,7 +85,7 @@ export function createDirectFileUploads(options: {
     const tenantId = explicitTenantId(tenant);
     if (row.blobKey === undefined) return untenantedUploadKey(row.id);
     const parsed = typeof row.blobKey === "string" ? parseUploadBlobKey(row.blobKey) : null;
-    if (!parsed || parsed.id !== row.id || (parsed.tenantId && parsed.tenantId !== tenantId))
+    if (!parsed || parsed.id !== row.id || !parsed.owns(tenantId))
       throw new FileUploadError("invalid upload storage key", 409);
     return row.blobKey;
   };
@@ -395,7 +395,7 @@ export function createDirectFileUploads(options: {
           const held = await claimThenBind(
             async () => {
               const claimed = await store.claimById(parsed.id);
-              return parsed.tenantId ? claimed.filter((row) => row.tenantId === parsed.tenantId) : claimed;
+              return claimed.filter((row) => parsed.owns(row.tenantId));
             },
             async (claimed) => {
               const row = await store.get(claimed);
