@@ -15,20 +15,40 @@ const baseUrl = process.env.DATABASE_URL;
 const databaseUrl = baseUrl ? testDatabaseUrl() : undefined;
 const skip = databaseUrl ? false : "set DATABASE_URL to a disposable Postgres database";
 
+function pgSwarms(clients = 1) {
+  const factories = Array.from({ length: clients }, () => createPostgresMapFactory(databaseUrl!));
+  const runtime = createPostgresRunStore(databaseUrl!);
+  const sessions = createPostgresSessionStore(databaseUrl!);
+  const stores = factories.map((factory) =>
+    createSwarmStore(factory.map<SwarmStorage>("swarms", ["pending"]), {
+      runs: runtime.runs,
+      sessions,
+      pg: factory.pool,
+    }),
+  );
+  return {
+    factories,
+    runtime,
+    sessions,
+    stores,
+    fixture: (options: Parameters<typeof swarmFixture>[0] = {}) =>
+      swarmFixture({ store: stores[0]!, sessions, runs: runtime.runs, ...options }),
+    remove: (id: string) => factories[0]!.map<SwarmStorage>("swarms", ["pending"]).delete(id),
+    close: async () => {
+      await runtime.close();
+      await Promise.all(factories.map((factory) => factory.pool.close()));
+    },
+  };
+}
+
 test(
   "Postgres delayed ready acknowledgment cannot roll back a delivered worker across phase locks",
   { skip },
   async (context) => {
-    const factory = createPostgresMapFactory(databaseUrl!);
-    const runtime = createPostgresRunStore(databaseUrl!);
-    const sessions = createPostgresSessionStore(databaseUrl!);
-    const backing = factory.map<SwarmStorage>("swarms", ["pending"]);
-    const fixture = await swarmFixture({
-      store: createSwarmStore(backing, { runs: runtime.runs, sessions, pg: factory.pool }),
-      sessions,
-      runs: runtime.runs,
-      lock: createPostgresAdvisoryLock(factory.pool),
-    });
+    const pg = pgSwarms();
+    const { runtime, sessions } = pg;
+    const factory = pg.factories[0]!;
+    const fixture = await pg.fixture({ lock: createPostgresAdvisoryLock(factory.pool) });
     const second = createSwarmService({
       ...fixture.serviceOptions,
       lock: createPostgresAdvisoryLock(factory.pool),
@@ -81,12 +101,11 @@ test(
       acknowledgment.resolve();
       context.mock.timers.reset();
       await fixture.serviceOptions.lock.withLock(resourceLock, async () => undefined);
-      await backing.delete(fixture.root.id);
+      await pg.remove(fixture.root.id);
       const pool = await factory.pool.pool();
       const clients = await Promise.all(Array.from({ length: pool.idleCount }, () => pool.connect()));
       for (const client of clients) client.release(true);
-      await runtime.close();
-      await factory.pool.close();
+      await pg.close();
     }
   },
 );
@@ -147,19 +166,12 @@ test(
   "Postgres completed runs cannot authorize agent operations but remain valid human initialization history",
   { skip },
   async () => {
-    const factory = createPostgresMapFactory(databaseUrl!);
-    const runtime = createPostgresRunStore(databaseUrl!);
-    const sessions = createPostgresSessionStore(databaseUrl!);
-    const backing = factory.map<SwarmStorage>("swarms", ["pending"]);
-    const store = createSwarmStore(backing, { runs: runtime.runs, sessions, pg: factory.pool });
+    const pg = pgSwarms();
+    const { runtime } = pg;
+    const store = pg.stores[0]!;
     let rootId: string | undefined;
     try {
-      const fixture = await swarmFixture({
-        store,
-        sessions,
-        runs: runtime.runs,
-        lock: createPostgresAdvisoryLock(factory.pool),
-      });
+      const fixture = await pg.fixture({ lock: createPostgresAdvisoryLock(pg.factories[0]!.pool) });
       rootId = fixture.root.id;
       if (fixture.caller.kind !== "agent") throw new Error("wrong caller");
       const run = (await runtime.runs.get(fixture.caller.claims.runId!))!;
@@ -175,38 +187,22 @@ test(
       await fixture.service.spawn(human, { requestId: "human", text: "Work" });
       await assert.rejects(fixture.service.inspect(fixture.caller), /active capability run required/);
     } finally {
-      if (rootId) await backing.delete(rootId);
-      await runtime.close();
-      await factory.pool.close();
+      if (rootId) await pg.remove(rootId);
+      await pg.close();
     }
   },
 );
 
 test("Postgres swarms atomically bound concurrent pools across independent clients", { skip }, async () => {
-  const first = createPostgresMapFactory(databaseUrl!);
-  const second = createPostgresMapFactory(databaseUrl!);
-  const sessions = createPostgresSessionStore(databaseUrl!);
-  const runtime = createPostgresRunStore(databaseUrl!);
-  const store = createSwarmStore(first.map<SwarmStorage>("swarms", ["pending"]), {
-    runs: runtime.runs,
-    sessions,
-    pg: first.pool,
-  });
+  const pg = pgSwarms(2);
+  const [first, second] = pg.factories;
+  const store = pg.stores[0]!;
   try {
-    const fixture = await swarmFixture({
-      store,
-      sessions,
-      runs: runtime.runs,
-      lock: createPostgresAdvisoryLock(first.pool),
-    });
+    const fixture = await pg.fixture({ lock: createPostgresAdvisoryLock(first!.pool) });
     const sibling = createSwarmService({
       ...fixture.serviceOptions,
-      store: createSwarmStore(second.map<SwarmStorage>("swarms", ["pending"]), {
-        runs: runtime.runs,
-        sessions,
-        pg: second.pool,
-      }),
-      lock: createPostgresAdvisoryLock(second.pool),
+      store: pg.stores[1]!,
+      lock: createPostgresAdvisoryLock(second!.pool),
     });
     const attempts = await Promise.allSettled([
       fixture.service.spawn(fixture.caller, { requestId: "first", count: 20, text: "Work" }),
@@ -222,32 +218,20 @@ test("Postgres swarms atomically bound concurrent pools across independent clien
       /rollback/,
     );
     assert.equal((await store.get(fixture.root.id))!.notificationCount, 20);
-    await first.map<SwarmStorage>("swarms", ["pending"]).delete(fixture.root.id);
+    await pg.remove(fixture.root.id);
   } finally {
-    await runtime.close();
-    await Promise.all([first.pool.close(), second.pool.close()]);
+    await pg.close();
   }
 });
 
 test("Postgres session, message, reservation and outbox recovery deduplicate durable work", { skip }, async () => {
-  const first = createPostgresMapFactory(databaseUrl!);
-  const second = createPostgresMapFactory(databaseUrl!);
-  const sessions = createPostgresSessionStore(databaseUrl!);
+  const pg = pgSwarms(2);
+  const [first, second] = pg.factories;
+  const store = pg.stores[0]!;
   const restoredSessions = createPostgresSessionStore(databaseUrl!);
-  const runtime = createPostgresRunStore(databaseUrl!);
   const restoredRuntime = createPostgresRunStore(databaseUrl!);
-  const store = createSwarmStore(first.map<SwarmStorage>("swarms", ["pending"]), {
-    runs: runtime.runs,
-    sessions,
-    pg: first.pool,
-  });
   try {
-    const fixture = await swarmFixture({
-      store,
-      sessions,
-      runs: runtime.runs,
-      lock: createPostgresAdvisoryLock(first.pool),
-    });
+    const fixture = await pg.fixture({ lock: createPostgresAdvisoryLock(first!.pool) });
     const [member] = await fixture.service.spawn(fixture.caller, {
       requestId: "pool",
       text: "Work",
@@ -261,12 +245,8 @@ test("Postgres session, message, reservation and outbox recovery deduplicate dur
       ...fixture.serviceOptions,
       sessions: restoredSessions,
       runs: restoredRuntime.runs,
-      store: createSwarmStore(second.map<SwarmStorage>("swarms", ["pending"]), {
-        runs: runtime.runs,
-        sessions,
-        pg: second.pool,
-      }),
-      lock: createPostgresAdvisoryLock(second.pool),
+      store: pg.stores[1]!,
+      lock: createPostgresAdvisoryLock(second!.pool),
     });
     await store.update(initial.id, (swarm) => {
       swarm.messages[0]!.notifications[member!.id] = { state: "pending" };
@@ -299,28 +279,19 @@ test("Postgres session, message, reservation and outbox recovery deduplicate dur
       (await fixture.service.read(fixture.caller, { after: binaryText.seq - 1 }))[0]!.text,
       "body\u0000\ud800",
     );
-    await first.map<SwarmStorage>("swarms", ["pending"]).delete(initial.id);
+    await pg.remove(initial.id);
   } finally {
-    await Promise.all([runtime.close(), restoredRuntime.close()]);
-    await Promise.all([first.pool.close(), second.pool.close()]);
+    await restoredRuntime.close();
+    await pg.close();
   }
 });
 
 test("Postgres rolls back a swarm mutation whose run expires while waiting for the write lock", { skip }, async () => {
-  const factory = createPostgresMapFactory(databaseUrl!);
-  const runtime = createPostgresRunStore(databaseUrl!);
-  const sessions = createPostgresSessionStore(databaseUrl!);
-  const store = createSwarmStore(factory.map<SwarmStorage>("swarms", ["pending"]), {
-    runs: runtime.runs,
-    sessions,
-    pg: factory.pool,
-  });
-  const fixture = await swarmFixture({
-    store,
-    sessions,
-    runs: runtime.runs,
-    lock: createPostgresAdvisoryLock(factory.pool),
-  });
+  const pg = pgSwarms();
+  const { runtime } = pg;
+  const factory = pg.factories[0]!;
+  const store = pg.stores[0]!;
+  const fixture = await pg.fixture({ lock: createPostgresAdvisoryLock(factory.pool) });
   const client = await (await factory.pool.pool()).connect();
   try {
     await fixture.service.spawn(fixture.caller, { requestId: "initial", text: "Work" });
@@ -341,26 +312,16 @@ test("Postgres rolls back a swarm mutation whose run expires while waiting for t
   } finally {
     await client.query("ROLLBACK");
     client.release();
-    await runtime.close();
-    await factory.pool.close();
+    await pg.close();
   }
 });
 
 for (const scenario of ["same request", "distinct requests", "conflicting settings"] as const) {
   test(`Postgres complete initial pools race safely across independent clients: ${scenario}`, { skip }, async () => {
-    const first = createPostgresMapFactory(databaseUrl!);
-    const second = createPostgresMapFactory(databaseUrl!);
-    const sessions = createPostgresSessionStore(databaseUrl!);
-    const runtime = createPostgresRunStore(databaseUrl!);
-    const stores = [first, second].map((factory) =>
-      createSwarmStore(factory.map<SwarmStorage>("swarms", ["pending"]), {
-        runs: runtime.runs,
-        sessions,
-        pg: factory.pool,
-      }),
-    );
+    const pg = pgSwarms(2);
+    const { stores } = pg;
     try {
-      const f = await swarmFixture({ store: stores[0]!, sessions, runs: runtime.runs });
+      const f = await pg.fixture();
       const sibling = createSwarmService({ ...f.serviceOptions, store: stores[1]! });
       const ready = Promise.withResolvers<void>();
       let arrivals = 0;
@@ -390,10 +351,9 @@ for (const scenario of ["same request", "distinct requests", "conflicting settin
       assert.equal(swarm.pending, true);
       assert.equal(swarm.template.turnWallClockMs, swarm.settings.turnMs);
       if (scenario === "same request") assert.deepEqual(results[0], results[1]);
-      await first.map<SwarmStorage>("swarms", ["pending"]).delete(f.root.id);
+      await pg.remove(f.root.id);
     } finally {
-      await runtime.close();
-      await Promise.all([first.pool.close(), second.pool.close()]);
+      await pg.close();
     }
   });
 }
@@ -402,56 +362,37 @@ test(
   "Postgres lost initial acknowledgment leaves one complete pool that a new client can retry",
   { skip },
   async () => {
-    const first = createPostgresMapFactory(databaseUrl!);
-    const second = createPostgresMapFactory(databaseUrl!);
-    const sessions = createPostgresSessionStore(databaseUrl!);
-    const runtime = createPostgresRunStore(databaseUrl!);
-    const store = createSwarmStore(first.map<SwarmStorage>("swarms", ["pending"]), {
-      runs: runtime.runs,
-      sessions,
-      pg: first.pool,
-    });
+    const pg = pgSwarms(2);
+    const [store, restartedStore] = pg.stores;
     try {
-      const f = await swarmFixture({ store, sessions, runs: runtime.runs });
-      const create = store.create.bind(store);
-      store.create = async (...args) => {
+      const f = await pg.fixture();
+      const create = store!.create.bind(store);
+      store!.create = async (...args) => {
         await create(...args);
         throw new Error("lost acknowledgment");
       };
       const request = { requestId: "initial", text: "work", settings: { turnMs: 777 } };
       await assert.rejects(f.service.spawn(f.caller, request), /lost acknowledgment/);
-      const restartedStore = createSwarmStore(second.map<SwarmStorage>("swarms", ["pending"]), {
-        runs: runtime.runs,
-        sessions,
-        pg: second.pool,
-      });
-      const restarted = createSwarmService({ ...f.serviceOptions, store: restartedStore });
-      const committed = (await restartedStore.get(f.root.id))!;
+      const restarted = createSwarmService({ ...f.serviceOptions, store: restartedStore! });
+      const committed = (await restartedStore!.get(f.root.id))!;
       assert.equal(committed.members.length, 2);
       assert.equal(committed.messages.length, 1);
       assert.equal(committed.pending, true);
       const workers = await restarted.spawn(f.caller, request);
       assert.equal(workers[0]!.id, committed.members[1]!.id);
-      assert.deepEqual(await restartedStore.get(f.root.id), committed);
-      await first.map<SwarmStorage>("swarms", ["pending"]).delete(f.root.id);
+      assert.deepEqual(await restartedStore!.get(f.root.id), committed);
+      await pg.remove(f.root.id);
     } finally {
-      await runtime.close();
-      await Promise.all([first.pool.close(), second.pool.close()]);
+      await pg.close();
     }
   },
 );
 
 test("Postgres initial pool expires atomically while waiting for the write lock", { skip }, async (context) => {
-  const factory = createPostgresMapFactory(databaseUrl!);
-  const runtime = createPostgresRunStore(databaseUrl!);
-  const sessions = createPostgresSessionStore(databaseUrl!);
-  const store = createSwarmStore(factory.map<SwarmStorage>("swarms", ["pending"]), {
-    runs: runtime.runs,
-    sessions,
-    pg: factory.pool,
-  });
-  const f = await swarmFixture({ store, sessions, runs: runtime.runs });
-  const client = await (await factory.pool.pool()).connect();
+  const pg = pgSwarms();
+  const store = pg.stores[0]!;
+  const f = await pg.fixture();
+  const client = await (await pg.factories[0]!.pool.pool()).connect();
   const entered = Promise.withResolvers<void>();
   const create = store.create.bind(store);
   store.create = async (...args) => {
@@ -477,7 +418,6 @@ test("Postgres initial pool expires atomically while waiting for the write lock"
     context.mock.timers.reset();
     await client.query("ROLLBACK");
     client.release();
-    await runtime.close();
-    await factory.pool.close();
+    await pg.close();
   }
 });

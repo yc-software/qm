@@ -1,13 +1,16 @@
 import { channelPair, groupPair, privateRoom, testMember } from "./support/directory-fixtures.ts";
 import { testTenant } from "./support/test-tenant.ts";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { describeTwoTenants } from "./support/two-tenants.ts";
 import { withTenant } from "../src/tenants/context.ts";
+import pg from "pg";
 
 const URL = testDatabaseUrl();
+const raw = new pg.Pool({ connectionString: URL });
+after(() => raw.end());
 
 describeTwoTenants("directory snapshots", (db) => {
   test("independent sync clocks and overlapping rooms when the writer can see both tenants", async () => {
@@ -158,10 +161,9 @@ test("pg directory: replace is a full per-org swap and skips an unchanged roster
   await store.replace(testTenant, [testMember("U-a", "Alice"), testMember("U-b", "Bob")]);
   assert.equal((await store.list()).length, 2);
 
-  const direct = (await freshPg(URL)).query;
-  const t0 = await direct("SELECT updated_at FROM directory_sync WHERE org_id = $1", ["default-org"]);
+  const t0 = await raw.query("SELECT updated_at FROM directory_sync WHERE org_id = $1", ["default-org"]);
   await store.replace(testTenant, [testMember("U-b", "Bob"), testMember("U-a", "Alice")]);
-  const t1 = await direct("SELECT updated_at FROM directory_sync WHERE org_id = $1", ["default-org"]);
+  const t1 = await raw.query("SELECT updated_at FROM directory_sync WHERE org_id = $1", ["default-org"]);
   assert.equal(t0.rows[0]?.updated_at, t1.rows[0]?.updated_at, "unchanged roster must not rewrite directory_sync");
   assert.equal((await store.list()).length, 2);
 
@@ -253,8 +255,7 @@ test("pg directory: group-DM resolve-by-set + membership gate; a change re-write
   assert.deepEqual(await store.listGroupsFor("U-sam"), ["G-1"]);
   assert.deepEqual((await store.rosterPrincipalIds("group", "G-1")).sort(), ["U-alice", "U-carol", "U-sam"]);
 
-  const direct = (await freshPg(URL)).query;
-  const t0 = await direct("SELECT groups_hash FROM directory_sync WHERE org_id = $1", ["default-org"]);
+  const t0 = await raw.query("SELECT groups_hash FROM directory_sync WHERE org_id = $1", ["default-org"]);
   await store.replaceGroups(testTenant, [
     { groupId: "G-2", principalId: "U-carol" },
     { groupId: "G-2", principalId: "U-alice" },
@@ -262,7 +263,7 @@ test("pg directory: group-DM resolve-by-set + membership gate; a change re-write
     { groupId: "G-1", principalId: "U-alice" },
     { groupId: "G-1", principalId: "U-carol" },
   ]);
-  const t1 = await direct("SELECT groups_hash FROM directory_sync WHERE org_id = $1", ["default-org"]);
+  const t1 = await raw.query("SELECT groups_hash FROM directory_sync WHERE org_id = $1", ["default-org"]);
   assert.equal(t0.rows[0]?.groups_hash, t1.rows[0]?.groups_hash, "identical set must not rewrite the hash");
   assert.equal(await store.groupMember("G-1", "U-sam"), true);
 
@@ -303,12 +304,6 @@ test("pg directory: listChannelsFor returns public ∪ private-member, ordered b
     ["general", "theirs"],
   );
 });
-
-async function freshPg(url: string) {
-  const pg = (await import("pg")).default;
-  const p = new pg.Pool({ connectionString: url });
-  return { query: (text: string, params?: unknown[]) => p.query(text, params) };
-}
 
 test("pg directory: concurrent pushes for one org serialize instead of 500ing on the PK", async () => {
   const stores = Array.from({ length: 6 }, () => createPostgresDirectoryStore(URL));
@@ -561,10 +556,7 @@ test("pg live channel observations survive older snapshots but yield to later re
   const { directoryObservationCases } = await import("./support/directory-observation-cases.ts");
   const store = createPostgresDirectoryStore(URL);
   await store.replaceChannels(testTenant, [], [], Date.now());
-  const pg = (await import("pg")).default;
-  const pool = new pg.Pool({ connectionString: URL });
-  await pool.query("UPDATE directory_sync SET channels_synced_at = NULL, channels_hash = NULL");
-  await pool.end();
+  await raw.query("UPDATE directory_sync SET channels_synced_at = NULL, channels_hash = NULL");
   await directoryObservationCases(store);
 });
 
