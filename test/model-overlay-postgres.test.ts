@@ -2,15 +2,13 @@ import { verificationUpstream } from "./support/model-verification-upstream.ts";
 import assert from "node:assert/strict";
 import { fork, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { randomUUID } from "node:crypto";
-import pg from "pg";
 import { test } from "node:test";
 import { createPostgresMapFactory } from "../src/persistence/durable-map.ts";
 import { createModelOverlayStore } from "../src/model/model-overlay-store.ts";
-import { seedTestTenant, TEST_TENANT } from "./support/test-tenant.ts";
+import { TEST_TENANT } from "./support/test-tenant.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
 import { withTenant } from "../src/tenants/context.ts";
 
-const databaseUrl = process.env.MODEL_OVERLAY_TEST_DATABASE_URL;
 const headers = { "content-type": "application/json", "x-admin-actor": "admin-alice@default-org" };
 const runtimePath = "/v1/runtime-config?principalId=admin-alice@default-org&scopeId=personal:admin-alice@default-org";
 
@@ -38,35 +36,17 @@ async function stop(child: ChildProcess) {
 
 test(
   "Postgres persistence: two serving processes refresh add/update/delete, including a cold start",
-  { skip: !databaseUrl, timeout: 90_000 },
+  { timeout: 90_000 },
   async (t) => {
-    assert.ok(databaseUrl);
-    assert.ok(
-      ["127.0.0.1", "localhost"].includes(new URL(databaseUrl).hostname),
-      "use a dedicated local test database",
-    );
     const upstream = await verificationUpstream();
     t.after(() => upstream.close());
-    const pool = new pg.Pool({ connectionString: databaseUrl });
-    const database = `model_overlay_${randomUUID().replaceAll("-", "")}`;
-    t.after(async () => {
-      try {
-        await pool.query(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
-      } finally {
-        await pool.end();
-      }
-    });
-    await pool.query(`CREATE DATABASE ${database}`);
-    const url = new URL(databaseUrl);
-    url.pathname = `/${database}`;
-    const isolatedDatabaseUrl = url.toString();
-    await seedTestTenant(isolatedDatabaseUrl);
-    const factory = createPostgresMapFactory(isolatedDatabaseUrl);
+    const databaseUrl = testDatabaseUrl();
+    const factory = createPostgresMapFactory(databaseUrl);
     const processes: ChildProcess[] = [];
     try {
-      const first = await start(isolatedDatabaseUrl, upstream.url);
+      const first = await start(databaseUrl, upstream.url);
       processes.push(first.child);
-      const second = await start(isolatedDatabaseUrl, upstream.url);
+      const second = await start(databaseUrl, upstream.url);
       processes.push(second.child);
       const read = async (base: string) => {
         const response = await fetch(base + runtimePath, { headers });
@@ -122,7 +102,7 @@ test(
       const both = (await read(second.base)).modelCatalog;
       assert.ok(both["overlay-race-model"]);
       assert.equal(both["custom/race-gateway/overlay-race-model"]?.name, "overlay-race-model");
-      const cold = await start(isolatedDatabaseUrl, upstream.url);
+      const cold = await start(databaseUrl, upstream.url);
       processes.push(cold.child);
       const coldConfig = await read(cold.base);
       assert.equal(coldConfig.effective.modelId, "overlay-pg-model");

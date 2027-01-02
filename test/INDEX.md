@@ -66,7 +66,7 @@ Root tests and support:
 - `test/support/tenant-map.ts#tenantMap` implements part of `DurableMap`; `select`, `selectEntries`, `claimIds`, `claimTenants`, `deleteBefore`, `claimTenantsWhere`, `merge`, `mutateMany` and `transaction` throw `not used by these tests`.
 - The `fakeSandbox` in `test/support/context-compaction.ts`, `test/support/prompt-modes.ts` and `test/support/system-prompt-order.ts` throws on every sandbox call; `test/support/system-prompt-order.ts#readSandbox` allows `provision`, `readFile` and `teardown`.
 - With `mock.module(...)`, the module under test must be imported dynamically after the mock is registered.
-- Gated by environment: `test/model-overlay-postgres.test.ts` and `test/pg-pool-routing.test.ts` (gates and where CI sets them: `.github/INDEX.md`), two tests in `test/render-deploy-runner.test.ts` (uid 0), `test/integration/admin-login.test.ts` (`QM_ADMIN_LOGIN_ENV_FILE`).
+- Gated by environment: `test/pg-pool-routing.test.ts` (gate and where CI sets it: `.github/INDEX.md`), two tests in `test/render-deploy-runner.test.ts` (uid 0), `test/integration/admin-login.test.ts` (`QM_ADMIN_LOGIN_ENV_FILE`).
 
 Live runner:
 
