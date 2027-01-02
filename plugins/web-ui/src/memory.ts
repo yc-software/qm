@@ -1,3 +1,4 @@
+import { format } from "date-fns";
 import { html, nothing, render } from "lit";
 import { Pencil, Search, Trash2 } from "lucide";
 import { api } from "./core-fetch";
@@ -83,7 +84,7 @@ function factRow(fact: Fact) {
   return html`<div class="memory-fact">
     <div>
       <div>${text}</div>
-      <div class="card-meta">Captured ${new Date(fact.createdAt).toISOString().slice(0, 10)}</div>
+      <div class="card-meta">Captured ${format(fact.createdAt, "yyyy-MM-dd")}</div>
     </div>
     <button
       class="icon-btn"

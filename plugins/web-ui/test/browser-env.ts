@@ -59,6 +59,7 @@ export async function browserEnv(
     PointerEvent: win.PointerEvent,
     customElements: win.customElements,
     DOMParser: win.DOMParser,
+    FormData: win.FormData,
     getComputedStyle: win.getComputedStyle.bind(win),
     ResizeObserver: class {
       observe() {}

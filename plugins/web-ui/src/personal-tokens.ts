@@ -1,3 +1,4 @@
+import { addDays, format, parseISO } from "date-fns";
 import { LitElement, html, nothing } from "lit";
 import { errMessage } from "../../chassis/src/errors";
 import { reportHandledError } from "./browser-errors";
@@ -5,8 +6,7 @@ import { api } from "./core-fetch";
 import { settingsSection } from "./settings-layout";
 
 const PATH = "/api/personal-tokens";
-const DAY_MS = 86_400_000;
-const dayFromNow = (days: number) => new Date(Date.now() + days * DAY_MS).toISOString().slice(0, 10);
+const dayFromNow = (days: number) => format(addDays(Date.now(), days), "yyyy-MM-dd");
 
 interface Token {
   id: string;
@@ -54,7 +54,7 @@ class PersonalTokens extends LitElement {
     const form = new FormData(event.currentTarget as HTMLFormElement);
     const body = JSON.stringify({
       name: form.get("name"),
-      expiresAt: new Date(String(form.get("expiry"))).toISOString(),
+      expiresAt: parseISO(String(form.get("expiry"))).toISOString(),
     });
     void this.change(() => api(PATH, { method: "POST", body }));
   }

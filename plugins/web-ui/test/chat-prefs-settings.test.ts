@@ -30,6 +30,7 @@ test("chat preference rows persist to per-user ui-state", async (t) => {
         if (init?.method === "PUT") autonomy = JSON.parse(String(init.body)).on;
         return Response.json({ on: autonomy });
       }
+      if (init?.method === "POST") stored.set("token", JSON.parse(String(init.body)));
       return Response.json(url.pathname.endsWith("/api/approval-grants") ? { grants: [], sessions: [] } : {});
     },
     plugins: [
@@ -56,12 +57,11 @@ test("chat preference rows persist to per-user ui-state", async (t) => {
     appState.me = { user: "alice", personalScope: "personal:alice", org: "acme" };
     appState.currentView = "settings";
     appState.mainEl = document.querySelector("#app");
-    const choice = (group: string, label: string) =>
-      [...document.querySelectorAll<HTMLButtonElement>(`[aria-label="${group}"] button`)].find(
-        (el) => el.textContent?.trim() === label,
-      )!;
+    const buttons = (g: string) => [...document.querySelectorAll<HTMLButtonElement>(`[aria-label="${g}"] button`)];
+    const choice = (group: string, label: string) => buttons(group).find((el) => el.textContent?.trim() === label)!;
+    const navItems = () => [...document.querySelectorAll(".settings-nav-item")].map((el) => el.textContent?.trim());
     const checked = (group: string) =>
-      [...document.querySelectorAll<HTMLButtonElement>(`[aria-label="${group}"] button`)]
+      buttons(group)
         .filter((el) => el.getAttribute("aria-checked") === "true")
         .map((el) => el.textContent?.trim());
     let changes = 0;
@@ -70,7 +70,7 @@ test("chat preference rows persist to per-user ui-state", async (t) => {
     await t.test("defaults keep today's behavior", () => {
       renderSettings();
       assert.deepEqual(
-        [...document.querySelectorAll(".settings-nav-item")].map((el) => el.textContent?.trim()),
+        navItems(),
         ["General", "My connections", "My spend"],
         "people who aren't admins see their own spend next to General",
       );
@@ -81,17 +81,14 @@ test("chat preference rows persist to per-user ui-state", async (t) => {
     });
 
     await t.test("owners see Connectors only when the deployment has no app connections", () => {
-      const navHas = (title: string) =>
-        [...document.querySelectorAll(".settings-nav-item")].some((el) => el.textContent?.trim() === title);
       appState.me = { ...appState.me, permissions: ["owner"] };
       renderSettings();
-      assert.equal(navHas("Connectors"), true);
+      assert.equal(navItems().includes("Connectors"), true);
       appState.me = { ...appState.me, appConnections: true };
       renderSettings();
-      assert.equal(navHas("Connectors"), false);
-      assert.equal(navHas("My connections"), true);
+      assert.equal(navItems().includes("Connectors"), false);
+      assert.equal(navItems().includes("My connections"), true);
       appState.me = { user: "alice", personalScope: "personal:alice", org: "acme" };
-      renderSettings();
     });
 
     await t.test(
@@ -176,6 +173,13 @@ test("chat preference rows persist to per-user ui-state", async (t) => {
       await new Promise((resolve) => setTimeout(resolve, 0));
       assert.deepEqual(scrolled, ["approvals"]);
       history.replaceState(null, "", "/settings");
+    });
+
+    await t.test("a personal token expires at the start of the day picked, west of UTC too", () => {
+      const [name, expiry] = document.querySelectorAll<HTMLInputElement>("qm-personal-tokens input");
+      [process.env.TZ, name.value, expiry.value] = ["America/Los_Angeles", "Laptop", "2027-01-31"];
+      name.form?.requestSubmit();
+      assert.deepEqual(stored.get("token"), { name: "Laptop", expiresAt: new Date(2027, 0, 31).toISOString() });
     });
 
     stop();
