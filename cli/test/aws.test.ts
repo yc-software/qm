@@ -204,6 +204,18 @@ function fakeDocker(t: TestContext, dir: string, script = "#!/bin/sh\nexit 0\n")
   return bin;
 }
 
+function loggingDocker(t: TestContext, dir: string, digestByte?: string): string {
+  const log = join(dir, "docker.log");
+  writeFileSync(log, "");
+  const digest = digestByte ? `console.log("Digest: sha256:${digestByte.repeat(64)}");\n` : "";
+  fakeDocker(
+    t,
+    dir,
+    `#!/usr/bin/env node\nrequire("node:fs").appendFileSync(${JSON.stringify(log)}, process.argv.slice(2).join(" ") + "\\n");\n${digest}`,
+  );
+  return log;
+}
+
 function gitIn(dir: string, ...args: string[]): string {
   const result = spawnSync("git", ["-C", dir, "-c", "user.email=test@acme.example", "-c", "user.name=test", ...args], {
     encoding: "utf8",
@@ -1961,13 +1973,7 @@ test("AWS image transfer preserves the source manifest instead of pulling the ho
 test("AWS source builds honor configured build args and record git provenance", async (t) => {
   const dir = tempDir(t);
   const sourceDir = join(dir, "source");
-  const dockerLog = join(dir, "docker.log");
-  writeFileSync(dockerLog, "");
-  fakeDocker(
-    t,
-    dir,
-    `#!/usr/bin/env node\nrequire("node:fs").appendFileSync(${JSON.stringify(dockerLog)}, process.argv.slice(2).join(" ") + "\\n");\n`,
-  );
+  const dockerLog = loggingDocker(t, dir);
   mkdirSync(join(sourceDir, "deploy", "core"), { recursive: true });
   writeFileSync(join(sourceDir, "deploy", "core", "Dockerfile"), "FROM scratch\nLABEL service=core\n");
   const head = commitAll(sourceDir);
@@ -2018,13 +2024,7 @@ test("AWS source builds honor configured build args and record git provenance", 
 test("AWS source builds honor a per-service dockerfile override and stamp GIT_SHA, suffixed -dirty on a dirty checkout", async (t) => {
   const dir = tempDir(t);
   const sourceDir = join(dir, "source");
-  const dockerLog = join(dir, "docker.log");
-  writeFileSync(dockerLog, "");
-  fakeDocker(
-    t,
-    dir,
-    `#!/usr/bin/env node\nrequire("node:fs").appendFileSync(${JSON.stringify(dockerLog)}, process.argv.slice(2).join(" ") + "\\n");\n`,
-  );
+  const dockerLog = loggingDocker(t, dir);
   mkdirSync(join(sourceDir, "deploy", "core"), { recursive: true });
   writeFileSync(join(sourceDir, "deploy", "core", "Dockerfile"), "FROM scratch\nLABEL service=core\n");
   mkdirSync(join(sourceDir, "layered"), { recursive: true });
@@ -2527,13 +2527,7 @@ test("AWS migration polls a long-running task to its deadline without stopping i
 test("AWS builds one immutable candidate manifest and deploys its exact digest without rebuilding", async (t) => {
   const dir = tempDir(t);
   const candidatePath = join(dir, "candidate.json");
-  const dockerLog = join(dir, "docker.log");
-  writeFileSync(dockerLog, "");
-  fakeDocker(
-    t,
-    dir,
-    `#!/usr/bin/env node\nrequire("node:fs").appendFileSync(${JSON.stringify(dockerLog)}, process.argv.slice(2).join(" ") + "\\n");\n`,
-  );
+  const dockerLog = loggingDocker(t, dir);
   const single = oneServiceConfig();
   const fake = statefulAws(t, dir, single);
   await awsUp(single, dir, {
@@ -3215,29 +3209,23 @@ test("secrets push never creates secret containers outside Terraform", async (t)
   const dir = tempDir(t);
   const secretsConfig: QmConfig = { ...oneServiceConfig(), env: {} };
   writeOperatorSecrets(dir, secretsConfig);
-  const denied = fakeAws(
-    t,
-    dir,
-    `
+  const putFails = (error: string) =>
+    fakeAws(
+      t,
+      dir,
+      `
 if (a.includes("dynamodb get-item")) console.log("{}");
 else if (a.includes("ecs describe-services")) console.log(JSON.stringify({ services: [{ serviceName: "acme-core", desiredCount: 0, runningCount: 0, tags: [{ key: "Deployment", value: "acme" }, { key: "ManagedBy", value: "terraform" }] }], failures: [] }));
-else if (a.includes("put-secret-value")) { console.error("An error occurred (AccessDeniedException) when calling the PutSecretValue operation"); process.exit(1); }
+else if (a.includes("put-secret-value")) { console.error("An error occurred (${error}) when calling the PutSecretValue operation"); process.exit(1); }
 console.log("");`,
-  );
+    );
+  const denied = putFails("AccessDeniedException");
   await assert.rejects(() => awsSecretsPush(secretsConfig, dir), /AccessDeniedException/);
   assert.ok(
     !readFileSync(denied.log, "utf8").includes("create-secret"),
     "a non-missing error must not be masked by create-secret",
   );
-  const missing = fakeAws(
-    t,
-    dir,
-    `
-if (a.includes("dynamodb get-item")) console.log("{}");
-else if (a.includes("ecs describe-services")) console.log(JSON.stringify({ services: [{ serviceName: "acme-core", desiredCount: 0, runningCount: 0, tags: [{ key: "Deployment", value: "acme" }, { key: "ManagedBy", value: "terraform" }] }], failures: [] }));
-else if (a.includes("put-secret-value")) { console.error("An error occurred (ResourceNotFoundException) when calling the PutSecretValue operation"); process.exit(1); }
-console.log("");`,
-  );
+  const missing = putFails("ResourceNotFoundException");
   await assert.rejects(() => awsSecretsPush(secretsConfig, dir), /apply the rendered Terraform before pushing secrets/);
   assert.doesNotMatch(readFileSync(missing.log, "utf8"), /create-secret/);
 });
@@ -3395,13 +3383,7 @@ test("AWS live check uses the package-pinned source image without consulting mut
   );
   restoreEnvAfter(t, "AWS_FAKE_IMAGE_STATE", "AWS_FAKE_ALB_DNS", "AWS_FAKE_SECRET_VALUE");
   seedTaskDefinition(fake.state, single, "core", task, CANDIDATE_IMAGE);
-  const dockerLog = join(dir, "docker.log");
-  writeFileSync(dockerLog, "");
-  fakeDocker(
-    t,
-    dir,
-    `#!/usr/bin/env node\nrequire("node:fs").appendFileSync(${JSON.stringify(dockerLog)}, process.argv.slice(2).join(" ") + "\\n");\nconsole.log("Digest: sha256:${"a".repeat(64)}");\n`,
-  );
+  const dockerLog = loggingDocker(t, dir, "a");
   await assert.doesNotReject(() => awsCheckLive(single, { report: false }));
   await assert.rejects(
     () =>
@@ -3607,13 +3589,7 @@ test("AWS plan uses the package-pinned source image without consulting or mutati
     task,
     `123456789012.dkr.ecr.us-west-2.amazonaws.com/qm-core@sha256:${"b".repeat(64)}`,
   );
-  const dockerLog = join(dir, "docker.log");
-  writeFileSync(dockerLog, "");
-  fakeDocker(
-    t,
-    dir,
-    `#!/usr/bin/env node\nrequire("node:fs").appendFileSync(${JSON.stringify(dockerLog)}, process.argv.slice(2).join(" ") + "\\n");\nconsole.log("Digest: sha256:${"b".repeat(64)}");\n`,
-  );
+  const dockerLog = loggingDocker(t, dir, "b");
   const { lines, restore: restoreConsole } = captureConsole();
   try {
     await awsUp(single, dir, { dryRun: true });
@@ -3628,13 +3604,7 @@ test("AWS plan uses the package-pinned source image without consulting or mutati
 
 test("aws up resolves image digests only while holding the deploy lease", async (t) => {
   const dir = tempDir(t);
-  const dockerLog = join(dir, "docker.log");
-  writeFileSync(dockerLog, "");
-  fakeDocker(
-    t,
-    dir,
-    `#!/usr/bin/env node\nrequire("node:fs").appendFileSync(${JSON.stringify(dockerLog)}, process.argv.slice(2).join(" ") + "\\n");\n`,
-  );
+  const dockerLog = loggingDocker(t, dir);
   const fake = statefulAws(t, dir, oneServiceConfig());
   const { restore: restoreConsole } = captureConsole();
   try {
@@ -4559,40 +4529,27 @@ test("shared ALB validates company routes while rejecting sibling overlap", (t) 
   const primary = targetGroupArn(awsTargetGroupName(config, "core-public"));
   const services = new Map([["core", { loadBalancers: frontDoorAttachments({ blueGreen: true }) }]]);
   const hostname = new URL(company.publicUrl).hostname;
-  for (const variant of [
-    "valid",
-    "same-host",
-    "wildcard",
-    "own-target",
-    "wrong-host",
-    "apps",
-    "apps-missing",
-    "apps-wrong",
-    "sibling-apps",
+  const appDomain = `apps.${hostname}`;
+  const apps = {
+    ...company,
+    env: {
+      ...company.env,
+      core: { ...company.env.core, DEPLOY_APPS_DOMAIN: appDomain, PORTAL_APPS_DOMAIN: appDomain },
+    },
+  };
+  for (const { door, selected, ok } of [
+    { door: {}, selected: company, ok: true },
+    { door: { siblingHost: hostname }, selected: company, ok: false },
+    { door: { siblingHost: "*.example" }, selected: company, ok: false },
+    { door: { siblingOwnTarget: true }, selected: company, ok: false },
+    { door: { sharedHost: "wrong.example" }, selected: company, ok: false },
+    { door: { sharedAppsHost: `*.${appDomain}` }, selected: apps, ok: true },
+    { door: {}, selected: apps, ok: false },
+    { door: { sharedAppsHost: `*.wrong.${hostname}` }, selected: apps, ok: false },
+    { door: { siblingAppsHost: "*.apps.other.example" }, selected: company, ok: true },
   ]) {
-    const appDomain = `apps.${hostname}`;
-    const selected = variant.startsWith("apps")
-      ? {
-          ...company,
-          env: {
-            ...company.env,
-            core: { ...company.env.core, DEPLOY_APPS_DOMAIN: appDomain, PORTAL_APPS_DOMAIN: appDomain },
-          },
-        }
-      : company;
-    const dir = tempDir(t);
-    fakeAws(t, dir, "", {
-      blueGreen: true,
-      sharedHost: variant === "wrong-host" ? "wrong.example" : hostname,
-      ...(variant === "apps" ? { sharedAppsHost: `*.${appDomain}` } : {}),
-      ...(variant === "apps-wrong" ? { sharedAppsHost: `*.wrong.${hostname}` } : {}),
-      ...(variant === "sibling-apps" ? { siblingAppsHost: "*.apps.other.example" } : {}),
-      siblingHost:
-        ({ "same-host": hostname, wildcard: "*.example" } as Record<string, string>)[variant] ?? "other.example",
-      siblingOwnTarget: variant === "own-target",
-    });
-    if (["valid", "apps", "sibling-apps"].includes(variant))
-      assert.equal(assertAwsPublicRouting(selected, services).get("core-public"), primary);
+    fakeAws(t, tempDir(t), "", { blueGreen: true, sharedHost: hostname, siblingHost: "other.example", ...door });
+    if (ok) assert.equal(assertAwsPublicRouting(selected, services).get("core-public"), primary);
     else assert.throws(() => assertAwsPublicRouting(selected, services), /shared ALB/);
   }
   assert.throws(
