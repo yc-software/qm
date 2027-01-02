@@ -13,6 +13,7 @@ import {
   type Attachment,
   type ButtonInteraction,
   type ClientOptions,
+  type Interaction,
   type Message,
   type MessageReaction,
   type PartialMessage,
@@ -321,10 +322,8 @@ export function createDiscordGateway(deps: DiscordGatewayDeps): DiscordGateway {
       : button.reply({ content, flags: MessageFlags.Ephemeral })
     ).catch((error: unknown) => report(deps, error));
 
-  const interactionCreate = (interaction: unknown) => {
+  const interactionCreate = (button: Interaction) => {
     void (async () => {
-      if (!(typeof interaction === "object" && interaction && "isButton" in interaction)) return;
-      const button = interaction as ButtonInteraction;
       if (!button.isButton()) return;
       const snap = messageSnapshot(button.message, deps);
       const event =
@@ -360,24 +359,14 @@ export function createDiscordGateway(deps: DiscordGatewayDeps): DiscordGateway {
   const reactionAdd = reaction("reaction.added");
   const reactionRemove = reaction("reaction.removed");
 
-  return {
-    start() {
-      deps.client.on(Events.MessageCreate, messageCreate);
-      deps.client.on(Events.MessageUpdate, messageUpdate);
-      deps.client.on(Events.MessageDelete, messageDelete);
-      deps.client.on(Events.MessageBulkDelete, messageDeleteBulk);
-      deps.client.on(Events.MessageReactionAdd, reactionAdd);
-      deps.client.on(Events.MessageReactionRemove, reactionRemove);
-      deps.client.on(Events.InteractionCreate, interactionCreate);
-    },
-    stop() {
-      deps.client.off(Events.MessageCreate, messageCreate);
-      deps.client.off(Events.MessageUpdate, messageUpdate);
-      deps.client.off(Events.MessageDelete, messageDelete);
-      deps.client.off(Events.MessageBulkDelete, messageDeleteBulk);
-      deps.client.off(Events.MessageReactionAdd, reactionAdd);
-      deps.client.off(Events.MessageReactionRemove, reactionRemove);
-      deps.client.off(Events.InteractionCreate, interactionCreate);
-    },
+  const listen = (method: "on" | "off") => {
+    deps.client[method](Events.MessageCreate, messageCreate);
+    deps.client[method](Events.MessageUpdate, messageUpdate);
+    deps.client[method](Events.MessageDelete, messageDelete);
+    deps.client[method](Events.MessageBulkDelete, messageDeleteBulk);
+    deps.client[method](Events.MessageReactionAdd, reactionAdd);
+    deps.client[method](Events.MessageReactionRemove, reactionRemove);
+    deps.client[method](Events.InteractionCreate, interactionCreate);
   };
+  return { start: () => listen("on"), stop: () => listen("off") };
 }

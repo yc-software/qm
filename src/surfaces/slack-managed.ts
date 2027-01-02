@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
+import { z } from "zod";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { App as BoltApp, Receiver } from "@slack/bolt";
 import type { SlackInstallationStore } from "./slack-installation.ts";
@@ -12,10 +12,13 @@ import {
 import { sendJson } from "../api/http.ts";
 import { isBearerSecret } from "../auth/source-auth.ts";
 import { swallow, swallowAs } from "../util/errors.ts";
+import { constantTimeEqual } from "../util/crypto.ts";
 import { boundTenant } from "../tenants/context.ts";
 import { tenantSettings } from "../tenants/settings.ts";
 
 export class SlackInstallStartError extends Error {}
+
+const SetupStatus = z.object({ companyOwned: z.boolean(), appReady: z.boolean(), connected: z.boolean() });
 
 export function createManagedSlack(opts: {
   serviceUrl: string;
@@ -43,18 +46,14 @@ export function createManagedSlack(opts: {
     if (!token) throw new SlackInstallStartError("Slack installation isn't enabled for this workspace yet.");
     return token;
   };
-  const bearerMatches = (req: IncomingMessage, token: string | undefined): boolean => {
-    if (!token) return false;
-    const actual = Buffer.from(req.headers.authorization ?? "");
-    const expected = Buffer.from(`Bearer ${token}`);
-    return actual.length === expected.length && timingSafeEqual(actual, expected);
-  };
+  const bearerMatches = (req: IncomingMessage, token: string | undefined): boolean =>
+    !!token && constantTimeEqual(req.headers.authorization ?? "", `Bearer ${token}`);
   const relayed = (req: IncomingMessage): boolean => bearerMatches(req, opts.token);
   const authenticated = (req: IncomingMessage): boolean => bearerMatches(req, bridgeToken()) || relayed(req);
   return {
     authenticated,
     relayed,
-    async setupStatus(): Promise<{ companyOwned: boolean; appReady: boolean; connected: boolean } | undefined> {
+    async setupStatus(): Promise<z.infer<typeof SetupStatus> | undefined> {
       const response = await (opts.fetchImpl ?? fetch)(new URL("/install/status", serviceUrl), {
         headers: { authorization: `Bearer ${credential()}` },
         signal: AbortSignal.timeout(5_000),
@@ -62,14 +61,9 @@ export function createManagedSlack(opts: {
       });
       if (response.status === 404) return undefined;
       if (!response.ok) throw new Error(`Slack setup status is unavailable (HTTP ${response.status})`);
-      const data = (await response.json()) as Record<string, unknown>;
-      if ([data.companyOwned, data.appReady, data.connected].some((v) => typeof v !== "boolean"))
-        throw new Error("Invalid Slack setup status");
-      return {
-        companyOwned: data.companyOwned as boolean,
-        appReady: data.appReady as boolean,
-        connected: data.connected as boolean,
-      };
+      const parsed = SetupStatus.safeParse(await response.json());
+      if (!parsed.success) throw new Error("Invalid Slack setup status");
+      return parsed.data;
     },
     async start(step: "setup" | "install" = "install", origin?: string): Promise<{ url: string }> {
       const token = credential();
