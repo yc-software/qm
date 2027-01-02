@@ -100,7 +100,7 @@ for (const [kind, first, second] of [
   ["channel", mention("@bot start the task", "C1", "100.1"), mention("actually make it blue", "C1", "100.1")],
   ["DM", dm("why did you choose this for me", "D1"), dm("@bot why did you choose this", "D1")],
 ] as const) {
-  test(`spine ON: a mid-turn ${kind} message STEERS the live run instead of forking a second turn`, async () => {
+  test(`a mid-turn ${kind} message STEERS the live run instead of forking a second turn`, async () => {
     const built = freshApp();
     const liveRunId = (await built.app.turn(first)).runId!;
 
@@ -119,7 +119,7 @@ for (const [kind, first, second] of [
   });
 }
 
-test("spine ON: an empty mid-turn message is refused out loud — no second turn, no signal", async () => {
+test("an empty mid-turn message is refused out loud — no second turn, no signal", async () => {
   const built = freshApp();
   const channel = "C5";
   const root = "500.5";
@@ -136,7 +136,7 @@ test("spine ON: an empty mid-turn message is refused out loud — no second turn
   );
 });
 
-test("spine ON: a bare 'stop' mid-turn routes through the ABORT interrupt (not a steer)", async () => {
+test("a bare 'stop' mid-turn routes through the ABORT interrupt (not a steer)", async () => {
   const built = freshApp();
   const channel = "C2";
   const root = "200.2";
@@ -151,7 +151,7 @@ test("spine ON: a bare 'stop' mid-turn routes through the ABORT interrupt (not a
   assert.equal(signals[0]!.kind, "abort", "a bare stop aborts the live run");
 });
 
-test("spine ON: an OVERHEARD thread-follow (unprompted, not addressed) STEERS the live run", async () => {
+test("an OVERHEARD thread-follow (unprompted, not addressed) STEERS the live run", async () => {
   const built = freshApp();
   const channel = "C6";
   const root = "600.6";
@@ -176,7 +176,7 @@ test("spine ON: an OVERHEARD thread-follow (unprompted, not addressed) STEERS th
   assert.equal(runs.filter((r) => r.sessionId === `ch:${channel}:${root}`).length, 1, "no second run enqueued");
 });
 
-test("spine ON: the steer signal carries the message's real surface ts (so the agent can persist + dedupe it)", async () => {
+test("the steer signal carries the message's real surface ts (so the agent can persist + dedupe it)", async () => {
   const built = freshApp();
   const channel = "C8";
   const root = "800.8";
@@ -212,7 +212,7 @@ test("an un-mentioned bare 'stop' from the person who started the run stops it",
   );
 });
 
-test("spine ON: an overheard bare 'stop' folds in as steer text (a bystander does NOT abort)", async () => {
+test("an overheard bare 'stop' folds in as steer text (a bystander does NOT abort)", async () => {
   const built = freshApp();
   const channel = "C7";
   const root = "700.7";
@@ -642,7 +642,7 @@ for (const personalSide of ["ambient", "mention"] as const) {
   });
 }
 
-test("spine ON: the FIRST message (no live run) engages normally — no steer", async () => {
+test("the FIRST message (no live run) engages normally — no steer", async () => {
   const built = freshApp();
   const channel = "C4";
   const root = "400.4";

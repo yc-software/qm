@@ -8,7 +8,7 @@ import type { AddressInfo } from "node:net";
 import { sharedMessages, type SessionShare } from "../src/sessions/session-share.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { sessionSharingRoutes } from "../src/api/routes/session-sharing.ts";
-import type { ApiCtx } from "../src/api/routes/route.ts";
+import { findRoute, type ApiCtx } from "../src/api/routes/route.ts";
 import { scopeId } from "../src/types.ts";
 import { storedItem, type Item, type NewItem } from "../src/sessions/items.ts";
 import { testMap } from "./support/test-database.ts";
@@ -128,30 +128,22 @@ test("fresh shares freeze messages and authorized attachments with separate audi
   let fileData: string | null = "<script>attachment contents</script>";
   const server = createServer(async (req, res) => {
     const url = new URL(req.url!, "http://localhost");
-    const parts = url.pathname.split("/");
     const method = req.method!;
-    const route = sessionSharingRoutes.find(
-      (route) =>
-        "method" in route &&
-        route.method === method &&
-        "path" in route &&
-        route.path.split("/")[2] === parts[2] &&
-        route.path.split("/").length === parts.length,
-    );
-    if (!route) {
+    const found = findRoute(sessionSharingRoutes, method, url.pathname);
+    if (!found) {
       res.writeHead(404);
       res.end();
       return;
     }
     let body = "";
     for await (const chunk of req) body += chunk;
-    await route.handle({
+    await found.route.handle({
       req,
       res,
       method,
       url,
       pathname: url.pathname,
-      params: { id: "s1", token: parts[3], fileId: parts[5] },
+      params: found.params,
       body: body ? JSON.parse(body) : null,
       tenant,
       actor: null,
