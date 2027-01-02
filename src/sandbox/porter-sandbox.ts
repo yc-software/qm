@@ -160,6 +160,34 @@ export function createPorterSandbox(opts: PorterSandboxOptions): Sandbox {
     return entry;
   }
 
+  async function scopeVolume(slug: string): Promise<{ id: string; created: boolean }> {
+    const volumeName = `${slug}-home`;
+    try {
+      return await ensurePorterVolume(client, volumeName);
+    } catch (e) {
+      throw new Error(`porter volume ${volumeName}: ${errMessage(e)}`, { cause: e });
+    }
+  }
+
+  async function createScopeBody(
+    scope: string,
+    slug: string,
+    egressMode: "proxy" | "open",
+    volumeId: string,
+    memoryGb?: number,
+  ): Promise<BodyEntry> {
+    const chosen = await opts.imageFor?.(scope);
+    const ref = await createBody(slug, egressMode, { mountPath: homeDir, id: volumeId }, "scope", memoryGb, chosen);
+    scopeByBody.set(ref.name, scope);
+    return ref;
+  }
+
+  const getBody = (id: string): Promise<PorterSandboxLike | null> =>
+    client.sandboxes.get(id).catch((e) => {
+      if (e instanceof NotFoundError) return null;
+      throw e;
+    });
+
   async function ensureScopeBody(
     scope: string,
     egressMode: "proxy" | "open",
@@ -168,13 +196,7 @@ export function createPorterSandbox(opts: PorterSandboxOptions): Sandbox {
     const slug = porterScopeSlug(prefix, scope);
     return provisionQueue(scope, () =>
       advisoryLock.withLock(`porter-provision:${scope}`, async () => {
-        const volumeName = `${slug}-home`;
-        let volume: { id: string; created: boolean };
-        try {
-          volume = await ensurePorterVolume(client, volumeName);
-        } catch (e) {
-          throw new Error(`porter volume ${volumeName}: ${errMessage(e)}`, { cause: e });
-        }
+        const volume = await scopeVolume(slug);
         const existing = await liveBody(slug);
         if (existing) {
           const wantProxy = egressMode === "proxy";
@@ -187,16 +209,7 @@ export function createPorterSandbox(opts: PorterSandboxOptions): Sandbox {
           await retirePorterBody(existing.sb, true);
         }
         onStatus?.("Starting your computer…");
-        const chosen = await opts.imageFor?.(scope);
-        const ref = await createBody(
-          slug,
-          egressMode,
-          { mountPath: homeDir, id: volume.id },
-          "scope",
-          memoryGb,
-          chosen,
-        );
-        scopeByBody.set(ref.name, scope);
+        const ref = await createScopeBody(scope, slug, egressMode, volume.id, memoryGb);
         return { name: ref.name, coldStart: volume.created };
       }),
     );
@@ -225,10 +238,7 @@ export function createPorterSandbox(opts: PorterSandboxOptions): Sandbox {
 
   async function refFor(id: string): Promise<BodyEntry> {
     for (const entry of bodies.values()) if (entry.name === id) return entry;
-    const fetched = await client.sandboxes.get(id).catch((e) => {
-      if (e instanceof NotFoundError) return null;
-      throw e;
-    });
+    const fetched = await getBody(id);
     if (!fetched) throw new Error(`porter sandbox ${id} not found`);
     return { name: id, sb: fetched };
   }
@@ -365,14 +375,15 @@ export function createPorterSandbox(opts: PorterSandboxOptions): Sandbox {
         machine = `check failed: ${errMessage(e)}`;
       }
       let guestResponsive = false;
+      let probeError: string | undefined;
       if (name) {
         try {
           guestResponsive = (await execRaw(name, "true", GUEST_PROBE_TIMEOUT_SEC)).code === 0;
         } catch (e) {
-          void e;
+          probeError = errMessage(e);
         }
       }
-      return { machine, guestResponsive };
+      return { machine, guestResponsive, ...(probeError ? { probeError } : {}) };
     },
 
     async restartComputer(scopeId: string, memoryGb?: number): Promise<void> {
@@ -384,17 +395,8 @@ export function createPorterSandbox(opts: PorterSandboxOptions): Sandbox {
           const egressMode = live.some((b) => b.tags?.[EGRESS_TAG] === "proxy") ? "proxy" : "open";
           bodies.delete(slug);
           for (const b of live) await retirePorterBody(b, true);
-          const volume = await ensurePorterVolume(client, `${slug}-home`);
-          const chosen = await opts.imageFor?.(scopeId);
-          const ref = await createBody(
-            slug,
-            egressMode,
-            { mountPath: homeDir, id: volume.id },
-            "scope",
-            memoryGb,
-            chosen,
-          );
-          scopeByBody.set(ref.name, scopeId);
+          const volume = await scopeVolume(slug);
+          await createScopeBody(scopeId, slug, egressMode, volume.id, memoryGb);
         }),
       );
     },
@@ -411,12 +413,7 @@ export function createPorterSandbox(opts: PorterSandboxOptions): Sandbox {
           activeScratch.delete(slug);
           const ref = bodies.get(slug);
           bodies.delete(slug);
-          const target =
-            ref?.sb ??
-            (await client.sandboxes.get(handle.id).catch((e) => {
-              if (e instanceof NotFoundError) return null;
-              throw e;
-            }));
+          const target = ref?.sb ?? (await getBody(handle.id));
           if (!target) {
             scratchSlugByName.delete(handle.id);
             return;
@@ -433,12 +430,7 @@ export function createPorterSandbox(opts: PorterSandboxOptions): Sandbox {
         const ref = cachedSlug ? bodies.get(cachedSlug) : undefined;
         if (cachedSlug) bodies.delete(cachedSlug);
         try {
-          const target =
-            ref?.sb ??
-            (await client.sandboxes.get(handle.id).catch((e) => {
-              if (e instanceof NotFoundError) return null;
-              throw e;
-            }));
+          const target = ref?.sb ?? (await getBody(handle.id));
           const slug = target?.tags?.[SCOPE_TAG] ?? cachedSlug;
           if (target) await retirePorterBody(target, true);
           if (slug) await client.volumes.delete(`${slug}-home`);
