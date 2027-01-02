@@ -136,6 +136,7 @@ test("app WebSocket: a signed-in owner's upgrade is proxied to the app and frame
       ["vite-hmr"],
     );
     assert.equal(ws.status, 101);
+    assert.equal(ws.socket!.protocol, "vite-hmr");
     assert.equal(await roundTrip(ws.socket!, "hello"), "echo:hello");
     const req = seen[0]!;
     assert.equal(req.url, "/ws?room=1");
