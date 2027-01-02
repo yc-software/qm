@@ -71,7 +71,7 @@ A persona is a named identity (name, description, instructions, icon) that a con
 - `test/personas.test.ts`: app integration (built app, Postgres with owner DDL, fake Sprites, mock agent, local HTTP server, stub Slack client). Pins roles, sharing between bots, channel pins, versions and restore, what a persona holds reaching the turns that wear it, deliveries naming the persona and its Slack app, decision-rule routing, Slack channel provisioning, room-bound capabilities being unable to manage, and revoked owners' triggers stopping.
 - `test/personas.test.ts` asserts on wording: the notes returned by `routedPersonaTurn` (`can't use it here`, `pinned here` followed by `PUT /v1/sessions/:id/persona`, `routed … persona`) and the pin-conflict message `already has another persona pinned`. Rewording them fails the test.
 - `test/persona-handover.test.ts`: the last active owner leaving hands the persona to the default admin; offboarding lists only the handovers it causes; an access change that leaves no active owner is refused.
-- `test/projects-to-bots-migration.test.ts` and `test/turn-context.test.ts` build the store and service directly on a test database, outside the built app.
+- `test/turn-context.test.ts` builds the store and service directly on a test database, outside the built app.
 
 ## Traps
 

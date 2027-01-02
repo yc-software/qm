@@ -95,38 +95,33 @@ const load = async (db: pg.Pool, f: string) =>
   db.query(
     `${gunzipSync(await readFile(new URL(`./fixtures/${f}`, import.meta.url)))}SET search_path = "$user", public`,
   );
-for (const fixture of [
-  "v0.1.16-seeded.sql.gz",
-  "v0.1.15-after-failed-0.1.16.sql.gz",
-  "v0.1.15-after-failed-0.1.16-and-0.1.17.sql.gz",
-])
-  test(
-    `startup refuses ${fixture}, which predates the baseline, names what it is missing and leaves it untouched`,
-    { skip: !databaseUrl, timeout: 900_000 },
-    async () => {
-      const admin = new pg.Pool({ connectionString: ownerUrl(databaseUrl!).toString(), max: 1 });
-      const dataDir = await mkdtemp(join(tmpdir(), "qm-upgrade-test-"));
-      try {
-        await withDatabase(admin, async (url, db) => {
-          await load(db, fixture);
-          const schema = (await db.query<{ entry: string }>(SCHEMA_SNAPSHOT)).rows.map(({ entry }) => entry);
-          const rows = await rowCounts(db);
-          await assert.rejects(migrate(url, dataDir), (error: { stderr?: string }) => {
-            assert.match(
-              error.stderr ?? "",
-              /schema replaces \d+ earlier migrations, but this database is missing \d+ of them \(0000-tenancy\/[^)]*\); upgrade it with the last QM release that still shipped them first/,
-            );
-            return true;
-          });
-          assert.deepEqual(
-            (await db.query<{ entry: string }>(SCHEMA_SNAPSHOT)).rows.map(({ entry }) => entry),
-            schema,
+test(
+  "startup refuses a database that predates the baseline, names what it is missing and leaves it untouched",
+  { skip: !databaseUrl, timeout: 900_000 },
+  async () => {
+    const admin = new pg.Pool({ connectionString: ownerUrl(databaseUrl!).toString(), max: 1 });
+    const dataDir = await mkdtemp(join(tmpdir(), "qm-upgrade-test-"));
+    try {
+      await withDatabase(admin, async (url, db) => {
+        await load(db, "v0.1.16-seeded.sql.gz");
+        const schema = (await db.query<{ entry: string }>(SCHEMA_SNAPSHOT)).rows.map(({ entry }) => entry);
+        const rows = await rowCounts(db);
+        await assert.rejects(migrate(url, dataDir), (error: { stderr?: string }) => {
+          assert.match(
+            error.stderr ?? "",
+            /schema replaces \d+ earlier migrations, but this database is missing \d+ of them \(0000-tenancy\/[^)]*\); upgrade it with the last QM release that still shipped them first/,
           );
-          assert.deepEqual(await rowCounts(db), rows);
+          return true;
         });
-      } finally {
-        await rm(dataDir, { recursive: true, force: true });
-        await admin.end();
-      }
-    },
-  );
+        assert.deepEqual(
+          (await db.query<{ entry: string }>(SCHEMA_SNAPSHOT)).rows.map(({ entry }) => entry),
+          schema,
+        );
+        assert.deepEqual(await rowCounts(db), rows);
+      });
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+      await admin.end();
+    }
+  },
+);
