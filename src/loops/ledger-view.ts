@@ -115,7 +115,7 @@ export function ledgerItemView(item: LoopItem, loop: Pick<Loop, "triage">, forAg
   };
 }
 
-export const PRIORITY_RANK: Record<LoopItemPriority, number> = { urgent: 0, high: 1, normal: 2, low: 3 };
+export const LOOP_ITEM_PRIORITIES: readonly LoopItemPriority[] = ["urgent", "high", "normal", "low"];
 
 type TriageKey = [number, number, number, string, number, number, number, number, string];
 
@@ -128,7 +128,7 @@ export function triageKeys<T extends Triaged>(
 ): Map<string, TriageKey> {
   const own = (item: T): [number, number, number] => {
     const loop = loopOf(item);
-    const rank = loop && prioritizes(loop) ? PRIORITY_RANK[item.triage?.priority ?? "normal"] : PRIORITY_RANK.normal;
+    const rank = LOOP_ITEM_PRIORITIES.indexOf((loop && prioritizes(loop) && item.triage?.priority) || "normal");
     return [isResolved(item) ? 1 : 0, rank, -recency(item)];
   };
   const groupOf = (item: T): string | undefined => {

@@ -21,8 +21,8 @@ import type { LoopItemLedger } from "./item-ledger.ts";
 import type { LoopOutputStore } from "./output-store.ts";
 import type { ShipGrantStore } from "./ship-grant-store.ts";
 import {
-  DEFAULT_MAX_ATTEMPTS,
   DuplicateLoopFireError,
+  maxItemAttempts,
   runLoopFire,
   type CapturedArtifact,
   type FireSummary,
@@ -351,7 +351,7 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
       await applyGovernor(loopId);
       return { status: "silent", note };
     }
-    const maxAttempts = loop.caps?.maxItemAttempts ?? DEFAULT_MAX_ATTEMPTS;
+    const maxAttempts = maxItemAttempts(loop);
     const grants = await deps.grants.byLoop(loopId);
     const workOutputs = new Map<string, CapturedArtifact[]>();
     let members: Promise<LoopItem[]> | undefined;
@@ -432,14 +432,6 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
               attempt,
               maxAttempts,
             );
-          },
-          authorizeAutoShip: async (output) => {
-            const currentLoop = await deps.loops.get(loop.id);
-            if (!currentLoop || !isRunnable(currentLoop)) return null;
-            const currentGrants = await deps.grants.byLoop(loop.id);
-            return decideShip(currentLoop, outputCandidate(output), currentGrants).outcome === "auto"
-              ? currentLoop
-              : null;
           },
           ship: async ({ output }) => shipOutput(loop.id, output.id, loop.owner, "auto-shipped by policy", true),
         },

@@ -1,8 +1,6 @@
 import type { Loop, LoopItem, LoopItemPriority } from "./types.ts";
 import type { LoopItemLedger, TriagePatch } from "./item-ledger.ts";
-import { consolidates, isResolved, prioritizes, PRIORITY_RANK } from "./ledger-view.ts";
-
-export const LOOP_ITEM_PRIORITIES: readonly LoopItemPriority[] = ["urgent", "high", "normal", "low"];
+import { consolidates, isResolved, LOOP_ITEM_PRIORITIES, prioritizes } from "./ledger-view.ts";
 
 export const DEFAULT_PRIORITIZE_INSTRUCTIONS =
   "Rank by how soon a person needs to act: production outages, security issues, and customers blocked right now are urgent; real user-facing breakage or a person waiting on a decision is high; routine work is normal; noise, FYIs, and anything that can wait a week is low.";
@@ -44,7 +42,8 @@ export function heldMembers(loop: Loop, items: LoopItem[]): Set<string> {
 
 export function workOrder(loop: Loop, queued: LoopItem[], items: LoopItem[]): LoopItem[] {
   const held = heldMembers(loop, items);
-  const rank = (item: LoopItem): number => (prioritizes(loop) ? PRIORITY_RANK[item.triage?.priority ?? "normal"] : 0);
+  const rank = (item: LoopItem): number =>
+    prioritizes(loop) ? LOOP_ITEM_PRIORITIES.indexOf(item.triage?.priority ?? "normal") : 0;
   return queued.filter((item) => !held.has(item.id)).sort((a, b) => rank(a) - rank(b) || a.createdAt - b.createdAt);
 }
 
