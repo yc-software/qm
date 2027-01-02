@@ -118,7 +118,7 @@ test("a merge asked for with the work approves the PR it opened, once", async (t
           app: built.app,
           deps: { ...built, brokerFetch, autoPilotAsk },
         } as unknown as ApiCtx);
-        return out as { status: number; body: { reason?: string } };
+        return out as { status: number; body: { reason?: string; error?: string } };
       };
       return { run, call, finish: () => built.runs.complete(run.id, runLeaseToken, { status: "ok", reply: "done" }) };
     };
@@ -148,7 +148,7 @@ test("a merge asked for with the work approves the PR it opened, once", async (t
           const turn = await start("Check CI", automation, undefined, actor, at);
           const { status, body } = await turn.call(put);
           await turn.finish();
-          return status === 200 ? "merged" : (body.reason ?? JSON.stringify(body));
+          return status === 200 ? "merged" : `${body.error}: ${body.reason}`;
         };
       },
       say: async (said: string, id = actor.id) => (await start(said, {}, undefined, { ...actor, id })).finish(),
@@ -280,14 +280,14 @@ test("a merge asked for with the work approves the PR it opened, once", async (t
   const green = await kickoff(ASKED);
   await green.say("use blue");
   const check = await green.arm();
-  assert.match(await check("another-run"), /not the scheduled check/, "only the watch's own run carries the request");
+  assert.match(await check("another-run"), /held: .*not the scheduled check/, "only its own run carries the request");
   assert.equal(await check(), "merged", "a scheduled check can use the approval");
-  assert.match(await check(), /already attempted/, "once");
+  assert.match(await check(), /held: .*already attempted/, "once");
   for (const [said, later, why] of [
-    [ASKED, (chat) => chat.say("looks good"), /new instructions/],
-    [ASKED, (chat) => stopJob(chat.run.id), /stopped/],
-    [ASKED, async (chat) => (reviewing = () => stopJob(chat.run.id)), /stopped/],
-    ["Build it", async () => {}, /./],
+    [ASKED, (chat) => chat.say("looks good"), /held: .*new instructions/],
+    [ASKED, (chat) => stopJob(chat.run.id), /held: .*stopped/],
+    [ASKED, async (chat) => (reviewing = () => stopJob(chat.run.id)), /held: .*stopped/],
+    ["Build it", async () => {}, /consent_required: /],
   ] as [string, (chat: typeof green) => Promise<unknown>, RegExp][]) {
     const chat = await kickoff(said);
     const scheduled = await chat.arm();
@@ -298,7 +298,8 @@ test("a merge asked for with the work approves the PR it opened, once", async (t
     assert.equal(writes, before, `${said} ${why}`);
   }
   within = false;
-  assert.match(await (await (await kickoff(ASKED)).arm())(), /adds billing/, "nor does it cover more than was asked");
+  const wide = await (await kickoff(ASKED)).arm();
+  assert.match(await wide(), /consent_required: .*adds billing/, "nor does it cover more than was asked");
   within = true;
 
   const helped = await kickoff(ASKED);

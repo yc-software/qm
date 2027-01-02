@@ -118,7 +118,7 @@ export async function chatMergeConsent(
   ) => {
     const asker = await askedBy(run);
     if (!asker) return;
-    if (typeof asker === "string") return { why: asker, disclosure: undefined };
+    if (typeof asker === "string") return { why: asker, disclosure: undefined, held: true };
     const tooLong = (error: unknown) => {
       if (!(error instanceof ReviewTooLarge)) throw error;
       return { why: `this could not be checked against the request: ${error.message}`, disclosure: undefined };
@@ -138,6 +138,7 @@ export async function chatMergeConsent(
   if (!replyId || !replied) {
     const given = deps.watch && (await fromOpened(deps.watch));
     if (given && !("why" in given)) return given;
+    if (given && "held" in given && given.held) return refuse(given.why);
     return askAgain(given?.why ?? "this turn does not answer the person's own message", source, given?.disclosure);
   }
   const before = await chatBefore(deps.sessions, replied);

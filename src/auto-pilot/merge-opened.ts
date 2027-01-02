@@ -50,7 +50,7 @@ export async function upFrontRequest(
     return no("a message before this request has no verified sender");
   const chat = { ...found, askedAt: replied.createdAt };
   const initial = await followUps(tenant, deps, chat, run, replied);
-  if ("why" in initial) return no(initial.why);
+  if ("why" in initial) return { ...no(initial.why), held: initial.stopped };
   const judge = chatJudge(tenant, deps.questions, deps.ask, target, chat, replied, null);
   const { consent, reason } = await judge("");
   if (consent !== true) return no(reason);
