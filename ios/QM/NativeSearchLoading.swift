@@ -10,8 +10,11 @@ final class NativePeopleSearchModel {
       matches = []
       error = nil
       completed = false
-      loader.loading = query.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2
+      loader.loading = searchable
     }
+  }
+  private var searchable: Bool {
+    query.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2
   }
   private(set) var matches: [DirectoryPerson] = []
   private(set) var error: String?
@@ -29,7 +32,7 @@ final class NativePeopleSearchModel {
     matches = []
     error = nil
     completed = false
-    guard query.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2 else {
+    guard searchable else {
       loader.cancel()
       return
     }
@@ -71,49 +74,25 @@ struct NativePeopleSearchLoading: View {
   }
 }
 
-struct NativeCatalogLoading: View {
+struct NativeListLoading: View {
   let label: String
+  var rows: [[CGFloat]] = [[0.52, 0.68], [0.67, 0.68], [0.43, 0.68]]
   @ScaledMetric(relativeTo: .headline) private var titleHeight: CGFloat = 13
   @ScaledMetric(relativeTo: .caption) private var detailHeight: CGFloat = 8
-  @ScaledMetric(relativeTo: .body) private var actionHeight: CGFloat = 10
 
   var body: some View {
     NativeLoadingSection(label: label) {
       VStack(spacing: 0) {
-        ForEach(0..<2) { row in
+        ForEach(rows.indices, id: \.self) { row in
           VStack(alignment: .leading, spacing: 8) {
-            NativeSkeletonLine(fraction: row == 0 ? 0.43 : 0.58, height: titleHeight)
-            NativeSkeletonLine(fraction: 0.90, height: detailHeight)
-            NativeSkeletonLine(fraction: row == 0 ? 0.62 : 0.77, height: detailHeight)
-            NativeSkeletonLine(fraction: 0.25, height: actionHeight)
-              .padding(.top, 8)
-          }
-          .padding(.vertical, 12)
-          .modifier(NativeLoadingPulse(phaseOffset: Double(row) * 0.18))
-          if row == 0 { Divider() }
-        }
-      }
-    }
-    .padding(.vertical, 6)
-  }
-}
-
-struct NativeAppCollectionLoading: View {
-  let label: String
-  @ScaledMetric(relativeTo: .headline) private var titleHeight: CGFloat = 13
-  @ScaledMetric(relativeTo: .caption) private var detailHeight: CGFloat = 8
-
-  var body: some View {
-    NativeLoadingSection(label: label) {
-      VStack(spacing: 0) {
-        ForEach(0..<3) { row in
-          VStack(alignment: .leading, spacing: 6) {
-            NativeSkeletonLine(fraction: [0.52, 0.67, 0.43][row], height: titleHeight)
-            NativeSkeletonLine(fraction: 0.68, height: detailHeight).opacity(0.6)
+            ForEach(rows[row].indices, id: \.self) { line in
+              NativeSkeletonLine(
+                fraction: rows[row][line], height: line == 0 ? titleHeight : detailHeight)
+            }
           }
           .padding(.vertical, 12)
           .modifier(NativeLoadingPulse(phaseOffset: Double(row) * 0.15))
-          if row < 2 { Divider() }
+          if row < rows.count - 1 { Divider() }
         }
       }
     }

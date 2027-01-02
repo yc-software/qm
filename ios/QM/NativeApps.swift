@@ -26,11 +26,11 @@ struct NativeApp: Decodable, Identifiable {
     } ?? id
   }
   var canManage: Bool { permission == "write" }
-  func tab(user: String) -> String {
-    if status == "archived" { return "Archived" }
+  func tab(user: String) -> NativeAppsTab {
+    if status == "archived" { return .archived }
     return ownerScopeId == "personal:\(user)"
       || (ownerScopeId.flatMap(ScopeKind.init(scopeId:)) != .personal && createdBy == user)
-      ? "Yours" : "Shared"
+      ? .yours : .shared
   }
   func url(base: URL) -> URL? {
     guard let webUrl, let url = URL(string: webUrl, relativeTo: base)?.absoluteURL,
@@ -47,6 +47,18 @@ struct NativeApp: Decodable, Identifiable {
     return origins
   }
 }
+enum NativeAppsTab: String, CaseIterable {
+  case yours = "Yours"
+  case shared = "Shared"
+  case archived = "Archived"
+  var empty: (title: String, detail: String) {
+    switch self {
+    case .yours: ("No apps here yet", "Apps you create with QM will appear here.")
+    case .shared: ("No shared apps", "Apps shared with you will appear here.")
+    case .archived: ("No archived apps", "Archived apps will appear here.")
+    }
+  }
+}
 struct NativeAppList: Decodable { let apps: [NativeApp] }
 struct NativeAppResult: Decodable { let app: NativeApp }
 
@@ -55,7 +67,7 @@ struct NativeAppsView: View {
   let user: String
   var scope: String? = nil
   @State private var apps: [NativeApp] = []
-  @State private var tab = "Yours"
+  @State private var tab = NativeAppsTab.yours
   @State private var query = ""
   @State private var error: String?
   @State private var loading = true
@@ -70,7 +82,7 @@ struct NativeAppsView: View {
   var body: some View {
     QMList {
       Picker("Show", selection: $tab) {
-        ForEach(["Yours", "Shared", "Archived"], id: \.self) { Text($0) }
+        ForEach(NativeAppsTab.allCases, id: \.self) { Text($0.rawValue) }
       }.pickerStyle(.segmented)
       if let error {
         Text(error).foregroundStyle(.red)
@@ -89,22 +101,14 @@ struct NativeAppsView: View {
         }
       }
       if loading && apps.isEmpty {
-        NativeAppCollectionLoading(label: "Loading apps…")
+        NativeListLoading(label: "Loading apps…")
       } else if filtered.isEmpty && !loading && error == nil {
         if !query.isEmpty {
           ContentUnavailableView.search(text: query)
         } else {
           ContentUnavailableView(
-            tab == "Shared"
-              ? "No shared apps"
-              : tab == "Archived" ? "No archived apps" : "No apps here yet",
-            systemImage: "square.stack.3d.up",
-            description: Text(
-              tab == "Shared"
-                ? "Apps shared with you will appear here."
-                : tab == "Archived"
-                  ? "Archived apps will appear here."
-                  : "Apps you create with QM will appear here."))
+            tab.empty.title, systemImage: "square.stack.3d.up",
+            description: Text(tab.empty.detail))
         }
       }
     }
@@ -213,7 +217,7 @@ struct NativeAppDetail: View {
         }
         if app.versions?.isEmpty != false && error == nil {
           if loader.loading || current == nil {
-            NativeAppCollectionLoading(label: "Loading version history…")
+            NativeListLoading(label: "Loading version history…")
           } else {
             Text("No version history available.").foregroundStyle(.secondary)
           }
@@ -324,33 +328,29 @@ final class AppPermissionsModel {
   var savingScope: String?
   var savingPublic = false
   var loaded = false
-  var loading = true
   var error: String?
   var busy: Bool { savingScope != nil || savingPublic }
-  private var saves = 0
+  private let loader = LoadGuard()
+  var loading: Bool { loader.loading }
   private var endpoint: String { "api/apps/\(app.id.apiComponent)/share" }
   init(client: APIClient, app: NativeApp) {
     self.client = client
     self.app = app
   }
   func load() async {
-    loading = true
-    defer { loading = false }
-    let started = saves
-    do {
-      let result: NativeAppGrants = try await client.fetch(endpoint)
-      try Task.checkCancellation()
-      guard started == saves else { return }
+    await loader.run {
+      try await client.fetch(endpoint) as NativeAppGrants
+    } apply: { result in
       apply(result)
       loaded = true
-    } catch {
-      if !Task.isCancelled, started == saves { self.error = error.localizedDescription }
+    } failed: {
+      error = $0.localizedDescription
     }
   }
   @discardableResult
   func change(_ scope: String, access: String) async -> Bool {
     guard !busy else { return false }
-    saves += 1
+    loader.cancel()
     savingScope = scope
     defer { savingScope = nil }
     do {
@@ -364,7 +364,7 @@ final class AppPermissionsModel {
   func setPublic(_ value: Bool) async {
     guard !busy, value != isPublic else { return }
     let previous = isPublic
-    saves += 1
+    loader.cancel()
     isPublic = value
     savingPublic = true
     defer { savingPublic = false }
@@ -422,7 +422,7 @@ struct NativeAppPermissions: View {
         ).font(.caption).foregroundStyle(.secondary)
       }
       Section("People with access") {
-        if model.loading && model.grants.isEmpty {
+        if model.grants.isEmpty && (model.loading || !model.loaded && model.error == nil) {
           NativePeopleSearchLoading(label: "Loading access…")
         } else if model.loaded && model.grants.isEmpty && model.error == nil {
           Text("No one else has access.").foregroundStyle(.secondary)

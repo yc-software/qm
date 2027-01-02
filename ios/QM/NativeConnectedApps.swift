@@ -298,10 +298,11 @@ struct NativeConnectedApps: View {
           .disabled(model.connecting || model.disconnecting != nil)
         }
         if model.loading {
-          NativeCatalogLoading(
+          NativeListLoading(
             label: !model.query.isEmpty
               ? "Searching apps…"
-              : model.loadingMore ? "Loading more apps…" : "Loading apps…")
+              : model.loadingMore ? "Loading more apps…" : "Loading apps…",
+            rows: [[0.43, 0.90, 0.62, 0.25], [0.58, 0.90, 0.77, 0.25]])
         } else if model.nextCursor != nil && model.query.isEmpty {
           Button("Load more apps") { Task { await model.load(more: true) } }.disabled(model.busy)
         }
