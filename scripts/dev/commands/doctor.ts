@@ -101,7 +101,6 @@ export async function runDoctor(opts: { json: boolean; fix: boolean; store: stri
       severity: "critical",
       detail: reachable ? `supervisor live on ${mine.slot}` : `lease held for ${mine.slot} but no supervisor answering`,
       remedy: reachable ? undefined : "dev down && dev up",
-      autoFixable: !reachable,
     });
     if (reachable) {
       const status = (await supervisorRequest(sock, "GET", "/status", undefined, 8000)).body as StatusReport;
@@ -184,7 +183,6 @@ export async function runDoctor(opts: { json: boolean; fix: boolean; store: stri
         severity: "warn",
         detail: `${lease.slot} lease is stale (worktree ${lease.meta.worktree ?? "?"})`,
         remedy: "any 'dev up' reaps it automatically",
-        autoFixable: true,
       });
     } else if (lease.heartbeat && !heartbeatFresh(lease) && supervisorAlive(lease)) {
       checks.push({
@@ -229,7 +227,6 @@ export async function runDoctor(opts: { json: boolean; fix: boolean; store: stri
   const fixed: string[] = [];
   if (opts.fix) {
     for (const check of checks.filter((c) => !c.ok && c.autoFixable)) {
-      if (check.id.startsWith("stale-lease:") || check.id === "supervisor") continue;
       if (check.id.startsWith("child:") && mine) {
         const sock = resolveSocketPath(mine.lockDir);
         const name = check.id.split(":")[1];

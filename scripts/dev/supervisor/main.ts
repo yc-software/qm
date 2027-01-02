@@ -332,7 +332,6 @@ async function assembleAndPrepare(spec: BootSpec, tunnel: { pid: number | null }
     callerEnv: spec.callerEnv,
     log,
   });
-  for (const w of assembled.warnings) phase("env", "warn", w);
   phase("env", "ok", `live turns (anthropic key from ${assembled.anthropicKeySource})`);
 
   phase("deps", "start");
