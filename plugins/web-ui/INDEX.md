@@ -37,7 +37,7 @@ The package root of the browser app: the Vite build and the three HTML pages it 
 - Environment: `WEB_UI_BASE` at build; `QM_WEB_UI_TEST_VITE_URL`, set by `globalSetup` and read by `testViteServer`.
 - In the test runner process: the shared Vite server and the local HTTP endpoint that test processes call for transforms (`plugins/web-ui/test/vite-server.ts#handleInvoke`).
 - In each admin test process: the esbuild bundle of `plugins/web-ui/src/admin/sections.ts`, built once (`plugins/web-ui/test/admin/fixture.ts#sectionsBundle`).
-- Browser storage the boot fixture seeds before the app starts, using the app's real keys: `localStorage` `web-ui:split-canvas:v1` (option `savedCanvas`); `sessionStorage` `qm-slack-account` (option `slackReturn`) and `qm-connection-return:test:tester` (option `connectionReturn`) (`plugins/web-ui/test/deep-link-boot-fixture.ts#qm-connection-return`). `plugins/web-ui/test/host-return-fixture.ts#qm-host-return` seeds `qm-host-return`.
+- Browser storage the boot fixture seeds before the app starts, using the app's real keys: `localStorage` `web-ui:split-canvas:v1` (option `savedCanvas`: `true` for two placeholder chats, or the two leaves to restore); `sessionStorage` `qm-slack-account` (option `slackReturn`) and `qm-connection-return:test:tester` (option `connectionReturn`) (`plugins/web-ui/test/deep-link-boot-fixture.ts#qm-connection-return`). `plugins/web-ui/test/host-return-fixture.ts#qm-host-return` seeds `qm-host-return`.
 
 ## Already here, don't rebuild
 
