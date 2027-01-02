@@ -1,4 +1,5 @@
 import type { Tenant } from "../tenants/context.ts";
+import type { PoolClient } from "../persistence/pg-pool.ts";
 import type { SubscribeOptions } from "../util/event-bus.ts";
 import type { RunSignal, RunSignalStore } from "./run-signal-store.ts";
 import type { TurnOrigin, TurnResult } from "../types.ts";
@@ -119,14 +120,38 @@ type RehomedRequest = Partial<
   Pick<OrchestratorInput, "conversation" | "sessionParticipantIds" | "scopeVersion" | "modelAccount">
 >;
 
+export interface ApprovalDecisionsInFlight {
+  decided: Map<string, number>;
+  replies: Array<{ threadRef: string; actor: string; at: number }>;
+}
+
+export const LINKED_REQUEST_FIELDS = [
+  "actor",
+  "origin",
+  "surface",
+  "conversation",
+  "sessionSenderId",
+  "delegatingRunId",
+  "botActor",
+  "approval",
+  "proactiveOpener",
+  "envelopeWrapped",
+  "displayText",
+  "typedOn",
+] as const satisfies readonly (keyof OrchestratorInput)[];
+
+export type LinkedRun = Pick<Run, "id" | "sessionId" | "createdAt"> & {
+  request: Pick<OrchestratorInput, (typeof LINKED_REQUEST_FIELDS)[number]>;
+};
+
 export interface RunStore {
   readonly maxClaims?: number;
 
   subscribeAvailable?(listener: () => void, options?: SubscribeOptions & { pollMs?: number }): () => void;
   watchSession(sessionId: string): SessionWatch;
 
-  enqueue(input: EnqueueInput): Promise<EnqueueResult>;
-  getByDedupKey(dedupKey: string): Promise<Run | null>;
+  enqueue(input: EnqueueInput, client?: PoolClient): Promise<EnqueueResult>;
+  getByDedupKey(dedupKey: string, client?: PoolClient): Promise<Run | null>;
 
   claim(workerId: string, ttlMs: number, limit?: number): Promise<Run[]>;
 
@@ -157,6 +182,8 @@ export interface RunStore {
   rehomeInFlight(tenant: Tenant, requests: ReadonlyMap<string, RehomedRequest>): Promise<void>;
 
   activeForThreads(threadRefs: readonly string[]): Promise<Map<string, Run>>;
+  approvalDecisionsInFlight(tenant: Tenant, threadRefs: readonly string[]): Promise<ApprovalDecisionsInFlight>;
+  hasRunningForThreads(tenant: Tenant, threadRefs: readonly string[]): Promise<boolean>;
   lastFinishedForThreads(threadRefs: readonly string[]): Promise<Map<string, Run>>;
   pendingReturns(limit?: number, afterId?: string, threadRefs?: readonly string[]): Promise<Run[]>;
   terminalFinished(after: TerminalCursor, beforeMs: number, limit: number): Promise<Run[]>;
@@ -166,25 +193,25 @@ export interface RunStore {
   onTerminal(listener: (run: Run) => void): void;
 
   get(runId: string): Promise<Run | null>;
+  lineage(tenant: Tenant, runId: string): Promise<LinkedRun[]>;
 
   requestSources(
     tenant: Tenant,
     runIds: readonly string[],
-  ): Promise<Map<string, { actorId: string; origin?: Pick<TurnOrigin, "kind">; surface?: string }>>;
+  ): Promise<
+    Map<string, { actorId: string; origin?: Pick<TurnOrigin, "kind">; surface?: string; delegatingRunId?: string }>
+  >;
 
   activeForThread(sessionId: string): Promise<Run | null>;
 
   inFlightForThread(sessionId: string): Promise<Run[]>;
+  inFlightForThreads(threadRefs: readonly string[]): Promise<Run[]>;
 
   inFlight(tenant: Tenant, actorIds: string[]): Promise<Run[]>;
 
   withdraw(runId: string, opts?: { unstartedOnly?: boolean }): Promise<boolean>;
-  steerQueued(
-    queuedRunId: string,
-    targetRunId: string,
-    signal: RunSignal,
-    signals: RunSignalStore,
-  ): Promise<string | undefined>;
+  withdrawPendingForThreads(tenant: Tenant, threadRefs: readonly string[]): Promise<number>;
+  steerQueued(tenant: Tenant, queuedRunId: string, targetRunId: string, signal: RunSignal): Promise<string | undefined>;
 
   editPendingText(runId: string, text: string, expectedText: string): Promise<boolean>;
 
@@ -198,8 +225,6 @@ export interface RunStore {
   }): Promise<{ requeued: number; parked: number }>;
 
   waitFor(runId: string, timeoutMs?: number): Promise<Run>;
-
-  deleteByThread(tenant: Tenant, threadRef: string): Promise<string[]>;
 
   close?(): Promise<void>;
 }
@@ -221,18 +246,52 @@ export async function hasRunningRun(
   );
 }
 
+async function pollUntilIdle(busy: () => Promise<boolean>, budgetMs: number): Promise<boolean> {
+  const deadline = Date.now() + budgetMs;
+  while (await busy()) {
+    if (Date.now() >= deadline) return false;
+    await sleep(Math.min(IDLE_POLL_MS, deadline - Date.now()), { unref: true });
+  }
+  return true;
+}
+
 export async function waitForNoRunningRun(
   runs: Pick<RunStore, "inFlightForThread">,
   threadRef: string,
   budgetMs: number,
   exceptLeaseToken?: string,
 ): Promise<boolean> {
-  const deadline = Date.now() + budgetMs;
-  while (await hasRunningRun(runs, threadRef, exceptLeaseToken)) {
-    if (Date.now() >= deadline) return false;
-    await sleep(Math.min(IDLE_POLL_MS, deadline - Date.now()), { unref: true });
-  }
-  return true;
+  return pollUntilIdle(() => hasRunningRun(runs, threadRef, exceptLeaseToken), budgetMs);
+}
+
+export const STOP_RUN_WAIT_MS = 5_000;
+
+export async function waitForNoRunningRuns(
+  tenant: Tenant,
+  runs: Pick<RunStore, "hasRunningForThreads">,
+  threadRefs: readonly string[],
+  budgetMs: number,
+): Promise<boolean> {
+  if (!threadRefs.length) return true;
+  return pollUntilIdle(() => runs.hasRunningForThreads(tenant, threadRefs), budgetMs);
+}
+
+export async function stopThreadsRuns(
+  tenant: Tenant,
+  runs: Pick<RunStore, "withdrawPendingForThreads" | "activeForThreads">,
+  signals: Pick<RunSignalStore, "send"> | undefined,
+  threadRefs: readonly string[],
+  reason?: string,
+): Promise<void> {
+  if (!threadRefs.length) return;
+  await runs.withdrawPendingForThreads(tenant, threadRefs);
+  if (!signals) return;
+  const remaining = await runs.activeForThreads(threadRefs);
+  await Promise.all(
+    [...remaining.values()]
+      .filter((run) => run.status === "running")
+      .map((run) => signals.send(run.id, { kind: "abort", ...(reason ? { reason } : {}) })),
+  );
 }
 
 export function countedClaims(run: Pick<Run, "attempts" | "handbacks">): number {

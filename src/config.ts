@@ -36,6 +36,7 @@ import { parseMemoryProviderConfig, type MemoryProviderConfig } from "./memory/p
 import { parsePrivateNetworkOrigins } from "./util/network.ts";
 import { sanitizeBranding } from "./resolution/branding.ts";
 import type { OrgBranding } from "./resolution/config-store.ts";
+import type { OpenAIFederation } from "./voice/openai-credential.ts";
 import { CORE_SECRET_SPECS, validateCoreSecretEnv } from "./deployment/secret-schema.ts";
 import { DEFAULT_CAPTURE_QUIET_MS } from "./memory/strategies/per-turn.ts";
 import {
@@ -60,6 +61,7 @@ export interface Config extends SandboxSettings, DeploySettings {
   suggestedActivitiesContext?: string;
   swarmsEnabled?: boolean;
   swarmDefaults?: SwarmSettings;
+  sessionArchiveRetentionDays?: number;
   production: boolean;
   allowUnauthenticatedCore: boolean;
   port: number;
@@ -81,7 +83,6 @@ export interface Config extends SandboxSettings, DeploySettings {
   codexAuthCredential?: string;
   claudeAuthCredential?: string;
   titleModelId?: string;
-  judgeModelId?: string;
   anthropicApiKey?: string;
   openaiApiKey?: string;
   openrouterApiKey?: string;
@@ -118,19 +119,30 @@ export interface Config extends SandboxSettings, DeploySettings {
   skillSyncPollMs: number;
   monitorHeartbeatMs: number;
   signingSecret?: string;
+  signingSecretPrevious?: string;
   capabilitySecret?: string;
+  capabilitySecretPrevious?: string;
   capabilityTokenCompression?: boolean;
   portalIdentitySecret?: string;
   requireSignedPortalIdentity?: boolean;
   connectorSecretKey?: string;
   slackEventsPort?: number;
-  genericChat?: { url: string; secret: string; issuer: string; label?: string; mark?: string };
+  genericChat?: {
+    url: string;
+    secret: string;
+    issuer: string;
+    label?: string;
+    mark?: string;
+    webContinuation?: boolean;
+  };
   apns?: { keyId: string; teamId: string; privateKey: string };
+  openaiFederation?: OpenAIFederation;
   secretsBackend: "env" | "aws";
   secretsPrefix: string;
   apiBaseUrl?: string;
   publicUrl?: string;
-  gmailPubSub?: { topic: string; audience: string; serviceAccount: string };
+  gmailPubSub?: { topic?: string; audience: string; serviceAccount: string };
+  composioWebhookSecret?: string;
   publicWebUrl?: string;
   chatWebUrl?: string;
   slack?: SlackPluginConfig;
@@ -223,6 +235,7 @@ export function orgScope(): string {
 }
 
 export const CONFIG_DEFAULTS = {
+  sessionArchiveRetentionDays: 90,
   port: 8080,
   budgetWindowMs: 86_400_000,
   execTimeoutDefaultSec: 120,
@@ -340,7 +353,9 @@ export function modelGatewayFromEnv(env: NodeJS.ProcessEnv): ModelGatewayTranspo
     if (models[source]) throw new Error(`duplicate MODEL_GATEWAY_MODELS source: ${source}`);
     models[source] = target;
   }
+  const name = env.MODEL_GATEWAY_NAME?.trim();
   return {
+    ...(name ? { name } : {}),
     url: parseProviderBaseUrl("MODEL_GATEWAY_URL", env.MODEL_GATEWAY_URL!),
     apiKey: env.MODEL_GATEWAY_API_KEY!,
     apiKeyHeader,
@@ -459,6 +474,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         "AWS_ENDPOINT_URL_S3 must be an HTTP or HTTPS URL without credentials, query parameters, or a fragment",
       );
   }
+  if ((env.CORE_SIGNING_SECRET_PREVIOUS || env.CAPABILITY_SECRET_PREVIOUS) && !env.CAPABILITY_SECRET)
+    throw new Error("rotating with *_PREVIOUS secrets needs a separate CAPABILITY_SECRET");
   const token = env.SPEND_EXPORT_TOKEN;
   if (token) {
     const reused = Object.entries(env).some(([name, value]) => name !== "SPEND_EXPORT_TOKEN" && value === token);
@@ -575,7 +592,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   );
   if (new Set([apnsKeyId, apnsTeamId, apnsPrivateKey].map(Boolean)).size > 1)
     throw new Error("APNS_KEY_ID, APNS_TEAM_ID and APNS_PRIVATE_KEY must be set together");
+  const [openaiIdentityProviderId, openaiServiceAccountId] = [
+    env.OPENAI_IDENTITY_PROVIDER_ID,
+    env.OPENAI_SERVICE_ACCOUNT_ID,
+  ].map((v) => v?.trim());
+  if (Boolean(openaiIdentityProviderId) !== Boolean(openaiServiceAccountId))
+    throw new Error("OPENAI_IDENTITY_PROVIDER_ID and OPENAI_SERVICE_ACCOUNT_ID must be set together");
+  if (openaiIdentityProviderId && env.OPENAI_API_KEY?.trim())
+    throw new Error("OPENAI_IDENTITY_PROVIDER_ID cannot be combined with OPENAI_API_KEY");
   const genericChatMark = env.GENERIC_CHAT_MARK?.trim();
+  const genericChatWebContinuation = boolEnvStrict("GENERIC_CHAT_WEB_CONTINUATION", env.GENERIC_CHAT_WEB_CONTINUATION);
   if (genericChatMark && !isSvgPathData(genericChatMark))
     throw new Error(`GENERIC_CHAT_MARK must be SVG path data of at most ${SVG_PATH_MAX} characters`);
   if (
@@ -588,9 +614,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const memoryProviderConfig = parseMemoryProviderConfig(env.MEMORY_PROVIDER_CONFIG, env);
   return {
     suggestedActivitiesEnabled: boolEnvStrict("SUGGESTED_ACTIVITIES_ENABLED", env.SUGGESTED_ACTIVITIES_ENABLED) ?? true,
-    ...(env.SUGGESTED_ACTIVITIES_CONTEXT
-      ? { suggestedActivitiesContext: env.SUGGESTED_ACTIVITIES_CONTEXT.slice(0, 8000) }
-      : {}),
+    ...(env.SUGGESTED_ACTIVITIES_CONTEXT ? { suggestedActivitiesContext: env.SUGGESTED_ACTIVITIES_CONTEXT } : {}),
     production: env.NODE_ENV === "production",
     allowUnauthenticatedCore: boolEnvStrict("ALLOW_UNAUTHENTICATED_CORE", env.ALLOW_UNAUTHENTICATED_CORE) ?? false,
     port: numEnvStrict("PORT", env.PORT) ?? CONFIG_DEFAULTS.port,
@@ -622,7 +646,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ...(codexAuthCredential ? { codexAuthCredential } : {}),
     ...(claudeAuthCredential ? { claudeAuthCredential } : {}),
     ...(env.PI_TITLE_MODEL ? { titleModelId: env.PI_TITLE_MODEL } : {}),
-    ...(env.PI_JUDGE_MODEL ? { judgeModelId: env.PI_JUDGE_MODEL } : {}),
     ...(env.ANTHROPIC_API_KEY ? { anthropicApiKey: env.ANTHROPIC_API_KEY } : {}),
     ...(env.OPENAI_API_KEY ? { openaiApiKey: env.OPENAI_API_KEY } : {}),
     ...(env.OPENROUTER_API_KEY ? { openrouterApiKey: env.OPENROUTER_API_KEY } : {}),
@@ -668,6 +691,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       (numEnvStrict("EXEC_TIMEOUT_MAX_SEC", env.EXEC_TIMEOUT_MAX_SEC) ?? CONFIG_DEFAULTS.execTimeoutMaxSec) * 1000,
     turnWallClockMs,
     swarmsEnabled: boolEnvStrict("SWARMS_ENABLED", env.SWARMS_ENABLED) ?? true,
+    ...sessionArchiveSettings(env),
     swarmDefaults,
     runMaxAgeMs,
     runWaitMs: (turnWallClockMs > 0 ? turnWallClockMs : runMaxAgeMs) + 60_000,
@@ -690,6 +714,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     monitorHeartbeatMs:
       (numEnvStrict("MONITOR_HEARTBEAT_SEC", env.MONITOR_HEARTBEAT_SEC) ?? CONFIG_DEFAULTS.monitorHeartbeatSec) * 1000,
     ...(env.CORE_SIGNING_SECRET ? { signingSecret: env.CORE_SIGNING_SECRET } : {}),
+    ...(env.CORE_SIGNING_SECRET_PREVIOUS ? { signingSecretPrevious: env.CORE_SIGNING_SECRET_PREVIOUS } : {}),
+    ...(env.CAPABILITY_SECRET_PREVIOUS ? { capabilitySecretPrevious: env.CAPABILITY_SECRET_PREVIOUS } : {}),
     ...((env.CAPABILITY_SECRET ?? env.CORE_SIGNING_SECRET)
       ? { capabilitySecret: env.CAPABILITY_SECRET ?? env.CORE_SIGNING_SECRET }
       : {}),
@@ -709,21 +735,31 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
             issuer: env.GENERIC_CHAT_ISSUER.trim(),
             ...(env.GENERIC_CHAT_LABEL?.trim() ? { label: env.GENERIC_CHAT_LABEL.trim() } : {}),
             ...(genericChatMark ? { mark: genericChatMark } : {}),
+            ...(genericChatWebContinuation ? { webContinuation: true } : {}),
           },
         }
       : {}),
     ...(apnsKeyId && apnsTeamId && apnsPrivateKey
       ? { apns: { keyId: apnsKeyId, teamId: apnsTeamId, privateKey: apnsPrivateKey } }
       : {}),
+    ...(openaiIdentityProviderId && openaiServiceAccountId
+      ? {
+          openaiFederation: { identityProviderId: openaiIdentityProviderId, serviceAccountId: openaiServiceAccountId },
+        }
+      : {}),
     secretsBackend: secretsBackendEnvStrict(env.SECRETS_BACKEND, env.SECRETS_PREFIX ?? ""),
     secretsPrefix: env.SECRETS_PREFIX ?? "",
     layerEnv: { ...env },
     ...(publicApiUrl ? { apiBaseUrl: publicApiUrl } : {}),
     ...(publicUrl ? { publicUrl } : {}),
-    ...(env.GMAIL_PUBSUB_TOPIC && env.GMAIL_PUBSUB_AUDIENCE && env.GMAIL_PUBSUB_SERVICE_ACCOUNT
+    composioWebhookSecret:
+      publicUrl && URL.canParse(publicUrl) && new URL(publicUrl).protocol === "https:"
+        ? env.COMPOSIO_WEBHOOK_SECRET?.trim() || undefined
+        : undefined,
+    ...(env.GMAIL_PUBSUB_AUDIENCE && env.GMAIL_PUBSUB_SERVICE_ACCOUNT
       ? {
           gmailPubSub: {
-            topic: env.GMAIL_PUBSUB_TOPIC,
+            topic: env.GMAIL_PUBSUB_TOPIC?.trim() || undefined,
             audience: env.GMAIL_PUBSUB_AUDIENCE,
             serviceAccount: env.GMAIL_PUBSUB_SERVICE_ACCOUNT,
           },
@@ -777,12 +813,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     processReaperIntervalMs:
       numEnvStrict("PROCESS_REAPER_INTERVAL_MS", env.PROCESS_REAPER_INTERVAL_MS) ??
       CONFIG_DEFAULTS.processReaperIntervalMs,
-    approvalSummaryTimeoutMs:
-      numEnvStrict("APPROVAL_SUMMARY_TIMEOUT_MS", env.APPROVAL_SUMMARY_TIMEOUT_MS) ??
-      CONFIG_DEFAULTS.approvalSummaryTimeoutMs,
+    approvalSummaryTimeoutMs: CONFIG_DEFAULTS.approvalSummaryTimeoutMs,
     securityScreenTimeoutMs,
     surfaceDebugFooter: boolEnvStrict("SURFACE_DEBUG_FOOTER", env.SURFACE_DEBUG_FOOTER) ?? false,
     ...sandbox,
     ...deploy,
   };
+}
+
+const MAX_ARCHIVE_RETENTION_DAYS = 36_500;
+
+function sessionArchiveSettings(env: NodeJS.ProcessEnv): Pick<Config, "sessionArchiveRetentionDays"> {
+  const days = numEnvStrict("SESSION_ARCHIVE_RETENTION_DAYS", env.SESSION_ARCHIVE_RETENTION_DAYS);
+  if (days !== undefined && !(Number.isSafeInteger(days) && days >= 0 && days <= MAX_ARCHIVE_RETENTION_DAYS))
+    throw new Error(
+      `SESSION_ARCHIVE_RETENTION_DAYS must be a whole number of days up to ${MAX_ARCHIVE_RETENTION_DAYS}, or 0 to keep archives forever`,
+    );
+  if (!boolEnvStrict("SESSION_ARCHIVES_ENABLED", env.SESSION_ARCHIVES_ENABLED)) return {};
+  return { sessionArchiveRetentionDays: days ?? CONFIG_DEFAULTS.sessionArchiveRetentionDays };
 }

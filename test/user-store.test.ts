@@ -1,3 +1,4 @@
+import { storeMembers } from "./support/directory-fixtures.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -6,7 +7,8 @@ import pg from "pg";
 import { foldPrincipalId, installPrincipalLinks } from "../src/directory/person.ts";
 import { createPrincipalLinkService, PrincipalLinkError } from "../src/identity/principal-links.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
-import { createPostgresUserStore, fold, type UserStore } from "../src/identity/user-store.ts";
+import { createPostgresUserStore, type UserStore } from "../src/identity/user-store.ts";
+import { fold } from "../src/identity/user-tenancy.ts";
 import { personLabel, UNKNOWN_PERSON } from "../src/identity/person-names.ts";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
@@ -14,7 +16,7 @@ import { scopeId } from "../src/types.ts";
 import { testAdvisoryLock, testMigratedDatabaseUrl } from "./support/test-database.ts";
 import { recordUser } from "../src/core/orchestrator/intake.ts";
 import { appUrl, ownerUrl } from "./support/test-tenant.ts";
-import { withTenant } from "../src/tenants/context.ts";
+import { ambientTenant, withTenant } from "../src/tenants/context.ts";
 
 const url = testMigratedDatabaseUrl();
 const store = (): UserStore => createPostgresUserStore(url);
@@ -67,7 +69,7 @@ test("a user is a person until QM records it as an app by its own sign-in; then 
   const [bot, synced, pat, absent] = [unique("bot"), unique("synced"), unique("pat"), unique("absent")];
   const [split, kim] = [unique("split"), unique("kim")];
   for (const id of [bot, synced, pat]) await roster.record({ id, source: "turn", at: 1 });
-  await createPostgresDirectoryStore(url).replace([
+  await storeMembers(createPostgresDirectoryStore(url), [
     { principalId: kim, displayName: "Kim", type: "internal", isBot: false },
   ]);
   for (const [alias, person] of [
@@ -131,7 +133,8 @@ test("a link refuses an app user unless its directory row says it is a person, t
   await roster.markApps([app, sam]);
   const link = { principalId: app, canonicalId: pat, evidence: "admin", linkedBy: "", createdAt: Date.now() };
   await assert.rejects(roster.link(link), PrincipalLinkError);
-  await createPostgresDirectoryStore(url).replace(
+  await storeMembers(
+    createPostgresDirectoryStore(url),
     [app, sam].map((principalId) => ({ principalId, displayName: "Sam", type: "internal", isBot: false }) as const),
   );
   await roster.link(link);
@@ -250,6 +253,23 @@ test("the same sign-in is a separate user in each tenant, and a link stays in it
     const inA = (await withTenant(a, () => roster.get(pat)))!;
     const inB = (await withTenant(b, () => roster.get(pat)))!;
     assert.deepEqual([inA.source, inB.source], ["turn", "invite"]);
+    const sessions = createPostgresSessionStore(appUrl(url));
+    for (const tenantId of [a, b]) {
+      await withTenant(tenantId, async () => {
+        const session = await sessions.getOrCreateByThread(`summary:${randomUUID()}`, "dm", scopeId("personal", pat));
+        await sessions.addParticipant(session.id, pat);
+      });
+    }
+    const summaryA = await withTenant(a, (tenant) => roster.activity(tenant, { days: false }));
+    const summaryB = await withTenant(b, (tenant) => roster.activity(tenant, { days: false }));
+    assert.deepEqual(
+      summaryA.map((row) => row.userId),
+      [inA.id],
+    );
+    assert.deepEqual(
+      summaryB.map((row) => row.userId),
+      [inB.id],
+    );
     await withTenant(a, () =>
       roster.link({ principalId: alias, canonicalId: pat, evidence: "test", linkedBy: "", createdAt: Date.now() }),
     );
@@ -258,10 +278,38 @@ test("the same sign-in is a separate user in each tenant, and a link stays in it
     assert.deepEqual(await linked(a), [pat]);
     assert.deepEqual(await linked(b), []);
   } finally {
+    await owner.q("DELETE FROM participants WHERE tenant_id = ANY($1::uuid[])", [[a, b]]);
+    await owner.q("DELETE FROM sessions WHERE tenant_id = ANY($1::uuid[])", [[a, b]]);
+    await owner.q("DELETE FROM session_spend_dirty WHERE tenant_id = ANY($1::uuid[])", [[a, b]]);
     await owner.q("DELETE FROM users WHERE tenant_id = ANY($1::uuid[])", [[a, b]]);
     await owner.q("DELETE FROM tenants WHERE id = ANY($1::uuid[])", [[a, b]]);
     await owner.close();
   }
+});
+
+test("activity counts an unlinked principal named by a user id apart from that user", async () => {
+  const sessions = createPostgresSessionStore(url);
+  const roster = store();
+  const pat = unique("pat");
+  await roster.record({ id: pat, source: "turn", at: 1 });
+  const user = (await roster.get(pat))!;
+  for (const [who, turns] of [
+    [pat, 1],
+    [user.id, 2],
+  ] as const) {
+    const session = await sessions.getOrCreateByThread(`dm:${randomUUID()}`, "dm", scopeId("personal", pat));
+    await sessions.addParticipant(session.id, who);
+    for (let i = 0; i < turns; i++)
+      await sessions.append({ sessionId: session.id }, { kind: "UserMessage", text: "hi", author: who });
+  }
+  const rows = (await roster.activity(ambientTenant())).filter((r) => [pat, user.id].includes(r.principalId));
+  assert.deepEqual(
+    rows.map((r) => [r.userId, r.sessions, r.turns]).sort(),
+    [
+      [null, 1, 2],
+      [user.id, 1, 1],
+    ].sort(),
+  );
 });
 
 test("activity is one row per user across every linked sign-in, counting only the turns each person wrote", async () => {
@@ -299,7 +347,7 @@ test("activity is one row per user across every linked sign-in, counting only th
   );
   await sessions.removeParticipant(channel.id, quiet);
 
-  const rows = await roster.activity();
+  const rows = await roster.activity(ambientTenant());
   const user = (await roster.get(pat))!;
   const mine = rows.filter((r) => r.principalId === pat);
   assert.equal(mine.length, 1, "the email and Slack sign-ins are one row");
@@ -319,6 +367,10 @@ test("activity is one row per user across every linked sign-in, counting only th
   assert.deepEqual(mine[0]!.days, [
     ...new Set([first.createdAt, last.createdAt].map((t) => Math.floor(t / 86_400_000))),
   ]);
+  assert.deepEqual(
+    (await roster.activity(ambientTenant(), { days: false })).find((r) => r.userId === user.id),
+    { ...mine[0], days: [] },
+  );
   assert.equal(
     rows.some((r) => r.principalId === quiet),
     false,
@@ -329,6 +381,53 @@ test("activity is one row per user across every linked sign-in, counting only th
     [[null, "person", 1, 0]],
     "a participant with no user row still counts, under their own sign-in, but is not credited with others' turns",
   );
+  await sessions.deleteSession(channel.id);
+  const remaining = (await roster.activity(ambientTenant())).find((r) => r.userId === user.id);
+  assert.equal(remaining?.turns, 1);
+  assert.equal(remaining?.lastSeenAt, first.createdAt);
+  assert.deepEqual(remaining?.days, [Math.floor(first.createdAt / 86_400_000)]);
+});
+
+const blockedQueries =
+  "SELECT pid FROM pg_locks JOIN pg_stat_activity USING (pid) WHERE datname = current_database() AND NOT granted";
+
+test("session cleanup doesn't hold the tenant count lock while deleting participants", async (t) => {
+  const sessions = createPostgresSessionStore(url);
+  const db = createPgPool(url).forTenant(ambientTenant());
+  const { id } = await sessions.getOrCreateByThread(`dm:${randomUUID()}`, "dm", scopeId("personal", "reader"));
+  await sessions.addParticipant(id, "reader");
+  const { deletion } = await db.transaction(async (client) => {
+    await client.query("SELECT 1 FROM participants WHERE session_id = $1 FOR UPDATE", [id]);
+    const deletion = sessions.deleteSession(id);
+    await t.waitFor(async () => assert.equal((await db.q(blockedQueries)).length, 1));
+    await client.query("SELECT 1 FROM session_counts FOR UPDATE NOWAIT");
+    return { deletion };
+  });
+  assert.equal(await deletion, true);
+});
+
+test("forks with authors in opposite order can update the same daily counts together", async (t) => {
+  const sessions = createPostgresSessionStore(url);
+  const db = createPgPool(url).forTenant(ambientTenant());
+  const channel = () => sessions.getOrCreateByThread(`ch:${randomUUID()}`, "channel", scopeId("channel", "C1"));
+  const [source, left, right] = await Promise.all([channel(), channel(), channel()]);
+  const middle = unique("middle");
+  const items = await sessions.appendMany(
+    { sessionId: source.id },
+    [unique("a"), middle, unique("z")].map((author) => ({ kind: "UserMessage", text: "hi", author })),
+  );
+  const { forks } = await db.transaction(async (client) => {
+    await client.query("SELECT 1 FROM daily_user_turns WHERE author = $1 FOR UPDATE", [middle]);
+    const forks = Promise.all([
+      sessions.appendCopies({ sessionId: left.id }, items),
+      sessions.appendCopies({ sessionId: right.id }, items.toReversed()),
+    ]);
+    await t.waitFor(async () => assert.equal((await db.q(blockedQueries)).length, 2));
+    return { forks };
+  });
+  await forks;
+  const [count] = await db.q("SELECT SUM(turns)::int AS n FROM daily_user_turns WHERE author = $1", [middle]);
+  assert.equal(count?.n, 3);
 });
 
 test("resolve and get find a user by any sign-in or by its id, with every sign-in listed primary first", async () => {

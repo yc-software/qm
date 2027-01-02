@@ -1,3 +1,4 @@
+import { seedMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { testTenant } from "./support/test-tenant.ts";
 
@@ -14,7 +15,6 @@ import { scopeId } from "../src/types.ts";
 import type { PersonaResult } from "../src/personas/persona-service.ts";
 
 const SECRET = "persona-handover-test-secret".repeat(2);
-const ORG = scopeId("org", "default-org");
 const ANN = "ann@example.com";
 const BOB = "bob@example.com";
 const CY = "cy@example.com";
@@ -37,14 +37,13 @@ async function setup() {
       apiBaseUrl: "http://core.example.test",
     }),
   );
-  await built.app.upsertDirectory([
-    { principalId: ANN, displayName: "Ann", type: "internal" },
-    { principalId: BOB, displayName: "Bob", type: "internal" },
-    { principalId: CY, displayName: "Cy", type: "internal" },
-    { principalId: DAN, displayName: "Dan", type: "internal" },
-    { principalId: ADMIN, displayName: "Alice Admin", type: "internal" },
+  await seedMembers(built.app, [
+    testMember(ANN, "Ann"),
+    testMember(BOB, "Bob"),
+    testMember(CY, "Cy"),
+    testMember(DAN, "Dan"),
+    testMember(ADMIN, "Alice Admin"),
   ]);
-  await built.featureFlags.setEnabled("personas", ORG, true, ADMIN);
   const personas = built.app.personas!;
   const ada = ok(await personas.create(ANN, { name: "Ada" }));
   ok(
@@ -124,10 +123,7 @@ test("a persona's last active owner leaving hands it to the default admin, and o
 
 test("offboarding skips a leaving default admin, and a persona with an owner who stays is not handed over", async () => {
   const { built, personas } = await setup();
-  await built.app.upsertDirectory([
-    ...(await built.directory.list()),
-    { principalId: "admin-bob", displayName: "Bob Admin", type: "internal" },
-  ]);
+  await seedMembers(built.app, [...(await built.directory.list()), testMember("admin-bob", "Bob Admin")]);
   const solo = ok(await personas.create(ADMIN, { name: "Solo" }));
   const shared = ok(await personas.create(CY, { name: "Shared" }));
   ok(
@@ -156,6 +152,27 @@ test("offboarding skips a leaving default admin, and a persona with an owner who
 
 test("a persona access change that would leave no active owner is refused", async () => {
   const { built, personas, ada } = await setup();
+  const owner = ok(await personas.create(CY, { name: "Owner" }));
+  const transfer = (id: string) =>
+    personas.setAccess(ANN, ada.id, [{ scopeId: scopeId("persona", id), role: "owner" }]);
+  assert.equal((await transfer(ada.id)).status, "invalid");
+  assert.equal((await transfer("missing")).status, "invalid");
+  ok(await transfer(owner.id));
+  assert.deepEqual(await built.app.personaHandover!.adoptOrphans(), []);
+  assert.deepEqual(
+    (await built.app.personaHandover!.handovers(async (id) => id === CY)).map((h) => h.persona.id).sort(),
+    [owner.id, ada.id].sort(),
+  );
+  ok(await personas.remove(testTenant, CY, owner.id, () => {}));
+  assert.deepEqual(
+    (await built.app.personaHandover!.adoptOrphans()).map((h) => h.persona.id),
+    [ada.id],
+  );
+  assert.deepEqual(
+    ok(await personas.detail(ADMIN, ada.id)).access.map((entry) => entry.scopeId),
+    [personal(ADMIN)],
+  );
+  ok(await personas.setAccess(ADMIN, ada.id, [{ scopeId: personal(ANN), role: "owner" }]));
   await built.identity.deactivate(DAN);
   const access = (owner: string) => [
     { scopeId: personal(owner), role: "owner" as const },

@@ -155,6 +155,24 @@ button:disabled {
   margin: 13px 0 0;
   text-align: center;
 }
+button.link {
+  display: block;
+  width: auto;
+  margin: 6px auto 0;
+  padding: 2px 4px;
+  background: none;
+  color: #5f6766;
+  font-size: 11px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+button.link:hover {
+  background: none;
+  color: var(--ink);
+}
+[hidden] {
+  display: none !important;
+}
 @media (max-width: 600px) {
   main {
     padding-top: 130px;

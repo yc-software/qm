@@ -12,7 +12,8 @@ import { createDeployStore } from "../src/deploy/deploy-store.ts";
 import { createDockerDeployProvider } from "../src/deploy/docker-deploy-provider.ts";
 import { createDeployService } from "../src/deploy/deploy-service.ts";
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
-import type { Agent, SessionRoute } from "../src/agent/agent.ts";
+import type { Agent, DetectInput, SessionRoute } from "../src/agent/agent.ts";
+import { renderDetectPrompt } from "../src/agent/utility-prompts.ts";
 import { resolveRuntimeChoice, withResolvedRuntime } from "../src/agent/runtime-choice.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
 import type { Conversation, Principal } from "../src/types.ts";
@@ -28,10 +29,10 @@ import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
 
 const actor: Principal = { id: "U1", type: "internal" };
 
-test("ambient reply detection runs on the scope's model, and its failure stays silent and is logged", async () => {
+test("a persona app's ambient check knows it is that persona, runs on the scope's model, and fails silent and logged", async () => {
   const base = createMockAgent();
   let ran = false;
-  let detectModel: string | undefined;
+  let detected: DetectInput | undefined;
   const detector: Agent = {
     ...base,
     runTurn: async () => {
@@ -39,7 +40,7 @@ test("ambient reply detection runs on the scope's model, and its failure stays s
       return { reply: "spurious" };
     },
     shouldRespond: async (detect) => {
-      detectModel = detect.runtime?.modelId;
+      detected = detect;
       throw new Error("401 invalid x-api-key");
     },
   };
@@ -64,6 +65,10 @@ test("ambient reply detection runs on the scope's model, and its failure stays s
     auditLog,
     errors,
     agent,
+    personas: {
+      forTurn: async () => ({ persona: { name: "Onboarder", description: "", instructions: "" }, scope: "persona:p" }),
+      startOnDefaultModel: async (session: unknown) => session,
+    } as never,
     memory: createPostgresMemoryService(testDatabaseUrl()),
     deploy: createDeployService({
       ...singleProcessDeps(),
@@ -81,11 +86,15 @@ test("ambient reply detection runs on the scope's model, and its failure stays s
     actor,
     conversation: { kind: "channel", threadRef: "ch:C1:200.1", channelRef: "C1", audience: [actor] } as Conversation,
     origin: { kind: "ambient" },
-    text: "anyone know why the deploy is stuck?",
+    personaId: "p-onboarder",
+    gatewayContext: { botHandle: "onboarder-app" },
+    detectContext: "U2: @onboarder-app the deploy is stuck",
+    text: "anyone know why?",
   });
 
   assert.equal(result.status, "silent");
-  assert.equal(detectModel, "claude-sonnet-5");
+  assert.equal(detected?.runtime?.modelId, "claude-sonnet-5");
+  assert.ok(renderDetectPrompt(detected!).includes("Onboarder (@onboarder-app)"));
   assert.equal(ran, false);
   const [failure] = await errors.list(testTenant, { sessionId: result.sessionId! });
   assert.deepEqual(

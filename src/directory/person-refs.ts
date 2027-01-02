@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { foldPrincipalId } from "../../plugins/chassis/src/principal-id.ts";
+import { isUuid } from "../../plugins/chassis/src/uuid.ts";
 
 export interface PrincipalLinkResolver {
   canonical(key: string): string | undefined;
@@ -19,19 +21,7 @@ export function principalLinks(): PrincipalLinkResolver | null {
   return links;
 }
 
-export function foldPrincipalId(id: string | null | undefined): string {
-  const s = (id ?? "").trim();
-  return s.includes("@") ? s.toLowerCase() : s;
-}
-
-const HEX = "0123456789abcdef";
-
-function isUuid(id: string): boolean {
-  return (
-    id.length === 36 &&
-    [...id.toLowerCase()].every((ch, i) => ([8, 13, 18, 23].includes(i) ? ch === "-" : HEX.includes(ch)))
-  );
-}
+export { foldPrincipalId };
 
 const founded = new Map<string, string>();
 

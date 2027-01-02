@@ -1,10 +1,11 @@
-import { errMessage, swallow } from "../util/errors.ts";
+import { errMessage, reportFailureAs, swallow } from "../util/errors.ts";
 import { GENERIC_FAILURE_CLAUSE } from "../../plugins/chassis/src/failure-copy.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import { NonRetryableTurnError } from "../core/turn-error.ts";
-import type { TurnRuntimePurpose } from "../resolution/config-store.ts";
-import { resolveRuntimeChoice } from "../agent/runtime-choice.ts";
-import { resolveIndividualAuthRouting } from "../core/individual-auth-routing.ts";
+import type { ModelAccount, TurnRuntimePurpose } from "../resolution/config-store.ts";
+import { usesModelPicker } from "../core/turn-options.ts";
+import { resolveRuntimeChoice, storedChoice } from "../agent/runtime-choice.ts";
+import { resolveIndividualAuthRouting, type IndividualAuthRouting } from "../core/individual-auth-routing.ts";
 import { gatewayModelCatalog } from "../model/gateway-models.ts";
 import type { AppDeps } from "./app-types.ts";
 import type { ScopeId, TurnRequest } from "../types.ts";
@@ -26,18 +27,19 @@ import {
   THINKING_LEVELS,
   modelServiceable,
   resolveModel,
+  sendsServiceTier,
   type ModelProviderAvailability,
 } from "../model/pi-models.ts";
 import { builtInModelCatalog, selectableCatalog, selectableModelCatalog } from "../model/model-catalog.ts";
 import type { RuntimeChoice } from "../agent/agent.ts";
-import { modelBilling } from "../model/model-route.ts";
+import { accountSource, modelBilling, type ModelRoutes } from "../model/model-route.ts";
 
 export type RuntimeDeps = Partial<
   Pick<
     AppDeps,
     "config" | "providerKeys" | "modelCredentials" | "modelCredentialFetch" | "refreshModels" | "userModelCredentials"
   >
-> & { baseModelDefault?: string };
+> & { baseModelDefault?: string; modelRoutes?: Pick<ModelRoutes, "companyPayers"> };
 
 export function runtimeFallback(ctx: { deps: RuntimeDeps }): RuntimeChoice {
   const gatewayIds = gatewayModelCatalog(true).map((model) => model.id);
@@ -71,8 +73,8 @@ export async function withAppEditRuntime<T extends { models: string[] }>(
   return body;
 }
 
-export async function personalRuntimeAccess(ctx: { deps: RuntimeDeps }, actorId: string) {
-  const account = await ctx.deps.config?.getModelAccountDurable(actorId);
+export async function personalRuntimeAccess(ctx: { deps: RuntimeDeps }, actorId: string, chosen?: ModelAccount) {
+  const account = chosen ?? (await ctx.deps.config?.getModelAccountDurable(actorId));
   const store = ctx.deps.userModelCredentials;
   if (!store || !account || account === "company") return undefined;
   const [anthropic, openai] = await Promise.all([
@@ -88,10 +90,60 @@ export async function personalRuntimeAccess(ctx: { deps: RuntimeDeps }, actorId:
   };
 }
 
-export async function userRuntimeConfigBody(ctx: { deps: RuntimeDeps }, scope: ScopeId, actorId: string) {
-  const access = await personalRuntimeAccess(ctx, actorId);
+export function withPersonalSources<T extends { modelCatalog: Record<string, object> }>(
+  snapshot: T,
+  route: (modelId: string) => IndividualAuthRouting,
+): T {
+  const modelCatalog = Object.fromEntries(
+    Object.entries(snapshot.modelCatalog).map(([id, meta]) => {
+      const routed = route(id);
+      return [
+        id,
+        routed ? { ...meta, source: accountSource("Personal", routed.provider, routed.kind === "oauth") } : meta,
+      ];
+    }),
+  );
+  return { ...snapshot, modelCatalog };
+}
+
+export async function pickerRuntimeConfigBody(ctx: { deps: RuntimeDeps }, scope: ScopeId, actorId: string) {
+  const [account = "company", required, connections = []] = await Promise.all([
+    ctx.deps.config?.getModelAccountDurable(actorId),
+    ctx.deps.config?.getIndividualModelAuthDurable(),
+    ctx.deps.userModelCredentials?.connections(actorId),
+  ]);
+  const others = [
+    ...(account === "company" || required ? [] : ["company" as const]),
+    ...(["anthropic", "openai"] as const).filter(
+      (name) => account !== "personal" && account !== name && connections.some(({ provider }) => provider === name),
+    ),
+  ];
+  const [body, ...otherAccounts] = await Promise.all([
+    userRuntimeConfigBody(ctx, scope, actorId, account),
+    ...others.map(async (other) => {
+      const { models, modelCatalog } = await userRuntimeConfigBody(ctx, scope, actorId, other);
+      return { account: other, models, modelCatalog };
+    }),
+  ]);
+  return { ...body, account, otherAccounts };
+}
+
+export async function userRuntimeConfigBody(
+  ctx: { deps: RuntimeDeps },
+  scope: ScopeId,
+  actorId: string,
+  account?: ModelAccount,
+) {
+  const access = await personalRuntimeAccess(ctx, actorId, account);
   if (!access) return runtimeConfigBody(ctx, scope);
-  const snapshot = await runtimeConfigBody(ctx, scope, access.authorize);
+  const personal = withPersonalSources(await runtimeConfigBody(ctx, scope, access.authorize), access.route);
+  const snapshot = {
+    ...personal,
+    fastModeModelIds: personal.fastModeModelIds.filter((id) => {
+      const routed = access.route(id);
+      return routed?.kind !== "apikey" || sendsServiceTier(routed.provider, false);
+    }),
+  };
   const route = access.route(snapshot.effective.modelId);
   if (!route?.model || !snapshot.models.includes(route.model)) return snapshot;
   const { unavailableReason: _, ...available } = snapshot;
@@ -100,7 +152,7 @@ export async function userRuntimeConfigBody(ctx: { deps: RuntimeDeps }, scope: S
     effective: effectiveChoice({
       ...snapshot.effective,
       modelId: route.model,
-      fastMode: snapshot.effective.fastMode === true && fastModeModelIds().includes(route.model),
+      fastMode: snapshot.effective.fastMode === true && snapshot.fastModeModelIds.includes(route.model),
     }),
   };
 }
@@ -108,14 +160,6 @@ export async function userRuntimeConfigBody(ctx: { deps: RuntimeDeps }, scope: S
 function effectiveChoice(choice: RuntimeChoice): RuntimeChoice {
   const effortLevel = supportedEffortLevel(choice.modelId, choice.effortLevel ?? "auto") ?? "auto";
   return { ...storedChoice(choice), ...(choice.effortLevel ? { effortLevel } : {}) };
-}
-
-function storedChoice(stored: RuntimeChoice): RuntimeChoice {
-  return {
-    modelId: stored.modelId,
-    ...(stored.effortLevel ? { effortLevel: stored.effortLevel } : {}),
-    ...(typeof stored.fastMode === "boolean" ? { fastMode: stored.fastMode } : {}),
-  };
 }
 
 export async function runtimeConfigBody(
@@ -183,8 +227,18 @@ export async function runtimeConfigBody(
   }
   const billing = (id: string) =>
     modelBilling(!!managedKeys.modelIds?.has(companyModelId(id, managedKeys)), !!authorizeChoice);
+  const sendsTier = (id: string) => {
+    const served = companyModelId(id, managedKeys);
+    return sendsServiceTier(resolveModel(served)?.provider, !!managedKeys.modelIds?.has(served));
+  };
+  const catalog = Object.entries(modelCatalogFor(new Set(models)));
+  const payers = authorizeChoice
+    ? undefined
+    : await ctx.deps.modelRoutes
+        ?.companyPayers(catalog.map(([id]) => id))
+        .catch(reportFailureAs("runtime config: model sources unavailable", undefined));
   const modelCatalog = Object.fromEntries(
-    Object.entries(modelCatalogFor(new Set(models))).map(([id, meta]) => [id, { ...meta, billing: billing(id) }]),
+    catalog.map(([id, meta]) => [id, { ...meta, ...(payers?.[id] ?? { billing: billing(id) }) }]),
   );
   return {
     scopeId: scope,
@@ -201,7 +255,7 @@ export async function runtimeConfigBody(
         }
       : {}),
     upgradeAvailable: Boolean(scopeOverride && scopeOverride.orgRevision !== orgDefault.revision),
-    fastModeModelIds: fastModeModelIds(),
+    fastModeModelIds: fastModeModelIds().filter(sendsTier),
     interactiveFastMode: await config.getInteractiveFastModeDurable(),
   };
 }
@@ -253,22 +307,15 @@ export async function requestedRuntimeError(
   purpose?: TurnRuntimePurpose,
   authorizeChoice?: (choice: RuntimeChoice) => Promise<string | null>,
 ): Promise<string | null> {
-  const { effective } = await runtimeConfigBody(ctx, scope, authorizeChoice, purpose, requested).catch(
-    (error: unknown) => {
-      if (!(error instanceof NonRetryableTurnError)) throw error;
-      return runtimeConfigBody(ctx, scope, authorizeChoice, purpose);
-    },
-  );
-  return availableRuntimeError(
-    ctx,
-    scope,
-    {
-      ...requested,
-      modelId: requested.modelId ?? effective.modelId,
-    },
-    purpose,
-    authorizeChoice,
-  );
+  const modelId =
+    requested.modelId ??
+    (
+      await runtimeConfigBody(ctx, scope, authorizeChoice, purpose, requested).catch((error: unknown) => {
+        if (!(error instanceof NonRetryableTurnError)) throw error;
+        return runtimeConfigBody(ctx, scope, authorizeChoice, purpose);
+      })
+    ).effective.modelId;
+  return availableRuntimeError(ctx, scope, { ...requested, modelId }, purpose, authorizeChoice);
 }
 
 export function validateWebTurnModelOptions(
@@ -291,7 +338,7 @@ export async function turnModelRefusal(
   deps: AppDeps,
   req: TurnRequest,
   actorId: string,
-  individualAuth: boolean,
+  personalAccount: ModelAccount | undefined,
   purpose: TurnRuntimePurpose | undefined,
 ): Promise<string | null> {
   const org = orgScope();
@@ -305,10 +352,10 @@ export async function turnModelRefusal(
     const error = await requestedRuntimeError({ deps }, scope, requested, purpose);
     if (error) return error;
   }
-  if (req.surface !== "web") return null;
-  if (individualAuth) {
+  if (!usesModelPicker(req)) return null;
+  if (personalAccount) {
     if (!req.model) return null;
-    const available = await userRuntimeConfigBody({ deps }, scope, actorId);
+    const available = await userRuntimeConfigBody({ deps }, scope, actorId, personalAccount);
     if (!available.models.includes(req.model)) return "Your connected AI account cannot serve this model.";
     return validateWebTurnModelOptions(req, available.models);
   }

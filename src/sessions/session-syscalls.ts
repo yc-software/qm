@@ -1,5 +1,6 @@
 import { isAgentReply, type Item, proseText } from "./items.ts";
-import { isSessionTurn, sessionTurnOrigin } from "../core/turn-origin.ts";
+import { answersPersonInChat, isPersonAuthored, isSessionTurn, sessionTurnOrigin } from "../core/turn-origin.ts";
+import type { FeatureFlagStore } from "../feature-flags.ts";
 import type { ScopePinResult } from "../api/app-types.ts";
 import type { SessionMailbox, SessionMessage } from "./session-mailbox.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
@@ -8,7 +9,8 @@ import { hasAllPeople, ownPrivateConversation, personKey, samePerson } from "../
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
 import { sleep } from "../util/async.ts";
-import { pgTextSafe, snippet } from "../util/text.ts";
+import { pgTextSafe } from "../util/text.ts";
+import { snippet } from "../../plugins/chassis/src/text.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
 import { randomUUID } from "node:crypto";
@@ -25,7 +27,8 @@ import type {
   StopScope,
   TurnOrigin,
 } from "../types.ts";
-import { isSystemActor } from "../types.ts";
+import type { PersonaService } from "../personas/persona-service.ts";
+import { isSystemActor, scopeId } from "../types.ts";
 import { childIsolation } from "./child-isolation.ts";
 import { sessionVisibleTo, SUBAGENT_THREAD_PREFIX } from "./session-rows.ts";
 import { filterSessionsByParticipants } from "./session-participants.ts";
@@ -43,6 +46,7 @@ import {
 } from "../runs/run-signal-store.ts";
 import type { SessionStore } from "./session-store.ts";
 import type { SwarmService } from "../swarms/swarm-service.ts";
+import { inTenant } from "../tenants/claim.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { xmlAttrEscape, xmlEscape } from "../util/message-tag.ts";
 import { isPeerMessage, wakeOwnParent, wakePeer } from "./subagent-mail.ts";
@@ -82,13 +86,24 @@ export function isPersonFire(request: Pick<OrchestratorInput, "origin" | "botAct
 export async function delegatedAuthorization(
   request: OrchestratorInput,
   deps: { runs: Pick<RunStore, "get">; sessions: Pick<SessionStore, "get" | "getByThread"> },
-): Promise<{ origin: OrchestratorInput["origin"] } | undefined> {
+): Promise<
+  | {
+      origin: OrchestratorInput["origin"];
+      startedBy: Session[];
+      readOnly: boolean;
+      chatReplyRunId?: string;
+      fromChild?: true;
+    }
+  | undefined
+> {
   const seen = new Set<string>();
+  const startedBy: Session[] = [];
+  let readOnly = false;
+  let fromChild = false;
   let current = request;
-  for (let depth = 0; depth < 32; depth++) {
+  for (;;) {
     if (
       (current.origin.kind === "automation" && !isPersonFire(current)) ||
-      current.readOnly ||
       current.privateSessionMessage ||
       current.swarm ||
       !current.delegatingRunId ||
@@ -115,12 +130,14 @@ export async function delegatedAuthorization(
       !isSubagentThreadRef(child.threadRef) &&
       source.sessionId === sender.threadRef;
     if (!delegated && !continued && !started) return;
+    if (current === request) fromChild = continued;
+    startedBy.push(continued ? child : sender);
     const parent = source.request;
+    readOnly ||= !!(current.readOnly || parent.readOnly || child.spawnMeta?.readOnly || sender.spawnMeta?.readOnly);
     const audience = new Set([parent.actor.id, ...parent.conversation.audience.map((person) => person.id)]);
     if (
       parent.actor.id !== request.actor.id ||
       parent.actor.type !== "internal" ||
-      parent.readOnly ||
       parent.privateSessionMessage ||
       parent.swarm ||
       sender.scopeId !== child.scopeId ||
@@ -141,7 +158,13 @@ export async function delegatedAuthorization(
         isPersonFire(parent) ||
         (parent.origin.kind === "ambient" && parent.origin.live === true && parent.conversation.kind !== "dm"))
     )
-      return { origin: parent.origin };
+      return {
+        origin: parent.origin,
+        startedBy,
+        readOnly,
+        ...(fromChild ? { fromChild } : {}),
+        ...(answersPersonInChat(parent, parent.conversation.kind) ? { chatReplyRunId: source.id } : {}),
+      };
     current = parent;
   }
 }
@@ -197,45 +220,60 @@ export function storedContext(session: Session): SpawnMeta | undefined {
   );
 }
 
+const CARRIED_TURN_FIELDS = [
+  "liveReplies",
+  "deliveryCandidates",
+  "scopeVersion",
+  "sessionParticipantIds",
+  "deliveryTarget",
+  "timezone",
+  "readOnly",
+  "memoryNotebookOnly",
+  "botActor",
+  "model",
+  "thinkingLevel",
+  "personaId",
+] as const;
+type CarriedTurnFields = Pick<SpawnMeta, (typeof CARRIED_TURN_FIELDS)[number] | "fastMode">;
+
+function carriedTurnFields(from: CarriedTurnFields): CarriedTurnFields {
+  const out: CarriedTurnFields = from.fastMode === undefined ? {} : { fastMode: from.fastMode };
+  for (const key of CARRIED_TURN_FIELDS) if (from[key]) Object.assign(out, { [key]: from[key] });
+  return out;
+}
+
 export function sessionContextOf(input: OrchestratorInput): SpawnMeta {
   const origin: TurnOrigin =
     input.origin.kind === "automation"
-      ? { kind: "automation", ...(input.origin.destination ? { destination: input.origin.destination } : {}) }
+      ? {
+          kind: "automation",
+          ...(input.origin.requireCronApprovals ? { requireCronApprovals: true } : {}),
+          ...(input.origin.destination ? { destination: input.origin.destination } : {}),
+        }
       : sessionTurnOrigin(input.origin, "");
   return {
     origin,
     ...(input.surfaceTools ? { surfaceTools: true } : {}),
-    ...(input.liveReplies ? { liveReplies: true } : {}),
     ...(input.gatewayContext ? { gatewayContext: input.gatewayContext } : {}),
-    ...(input.deliveryCandidates ? { deliveryCandidates: input.deliveryCandidates } : {}),
     ...(input.surfaceOrigin?.audience === "external" ? { surfaceOrigin: input.surfaceOrigin } : {}),
-    ...(input.scopeVersion ? { scopeVersion: input.scopeVersion } : {}),
-    ...(input.sessionParticipantIds ? { sessionParticipantIds: input.sessionParticipantIds } : {}),
     surface: input.surface ?? "web",
     conversation: input.conversation,
     actor: input.actor,
-    ...(input.deliveryTarget ? { deliveryTarget: input.deliveryTarget } : {}),
-    ...(input.timezone ? { timezone: input.timezone } : {}),
-    ...(input.readOnly ? { readOnly: true } : {}),
-    ...(input.memoryNotebookOnly ? { memoryNotebookOnly: true } : {}),
-    ...(input.botActor ? { botActor: true } : {}),
-    ...(input.model ? { model: input.model } : {}),
-    ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
-    ...(input.fastMode !== undefined ? { fastMode: input.fastMode } : {}),
-    ...(input.personaId ? { personaId: input.personaId } : {}),
+    ...carriedTurnFields(input),
   };
 }
 
-const SESSION_MESSAGE_DEPTH_CAP = 8;
+export const SESSION_MESSAGE_DEPTH_CAP = 8;
 const READ_DEFAULT_LIMIT = 30;
 const SESSION_LIST_LIMIT = 50;
 const HIDDEN_PARENT =
   "your parent conversation is hidden from bot work, so you can't read it; you can still write to it.";
 const READ_DEFAULT_MAX_CHARS = 4_000;
 const READ_MAX_CHARS_CEILING = 20_000;
-const LAST_SAID_SCAN = 40;
+export const LAST_SAID_SCAN = 40;
 
 export interface SessionOpenInput {
+  persona?: string;
   requestId?: string;
   task: string;
   name?: string;
@@ -294,7 +332,7 @@ interface SessionStartInput {
 type SessionStartResult =
   { ok: true; sessionId: string; title: string; refused?: string } | { ok: false; message: string };
 
-interface SessionSummary {
+interface SessionListEntry {
   sessionId: string;
   title: string;
   status: SessionStatus;
@@ -302,7 +340,7 @@ interface SessionSummary {
   pinned?: boolean;
 }
 
-type SessionListResult = { ok: true; sessions: SessionSummary[] } | { ok: false; message: string };
+type SessionListResult = { ok: true; sessions: SessionListEntry[]; omitted?: number } | { ok: false; message: string };
 
 type SessionPinActionResult =
   { ok: true; scopeId: ScopeId; sessionId: string; pinned: boolean } | { ok: false; message: string };
@@ -321,11 +359,13 @@ type SessionReadResult =
   | { ok: false; message: string };
 
 export interface SessionSyscallBinding {
+  mainChat?: boolean;
   tenant?: Tenant;
   session: Session;
   scopeId: ScopeId;
   orgScopeId?: ScopeId;
   capability: CapabilityClaims;
+  consultationScopes?: () => Promise<ScopeId[]>;
   request: Pick<
     OrchestratorInput,
     | "cancel"
@@ -356,13 +396,14 @@ export interface SessionSyscallBinding {
 }
 
 export interface SessionSyscalls {
+  backgroundSubagents?: boolean;
   receive?(timeoutMs?: number, signal?: AbortSignal): Promise<SessionMessage[]>;
   acknowledge?(ids: string[]): Promise<void>;
   open(input: SessionOpenInput): Promise<SessionOpenResult>;
   write(input: SessionWriteInput): Promise<SessionWriteResult>;
   read(input: SessionReadInput): Promise<SessionReadResult>;
   liveSubagents?(): Promise<string>;
-  search?(input: { query: string; limit?: number }): ReturnType<CoreSearch["search"]>;
+  search?(input: { query: string; limit?: number; offset?: number }): ReturnType<CoreSearch["search"]>;
   list?(input?: { scope?: ScopeId }): Promise<SessionListResult>;
   start?(input: SessionStartInput): Promise<SessionStartResult>;
   pin?(input: { target?: string; scope?: ScopeId }): Promise<SessionPinActionResult>;
@@ -376,6 +417,7 @@ export interface SessionSyscallsFactory {
 
 export interface SessionSyscallDeps {
   mailbox: SessionMailbox;
+  featureFlags?: Pick<FeatureFlagStore, "enabled">;
   enabled?: (actorId: string) => Promise<boolean>;
   sessions: Pick<
     SessionStore,
@@ -392,12 +434,13 @@ export interface SessionSyscallDeps {
     | "participantsOf"
     | "participantsOfMany"
     | "getForParticipant"
+    | "getForParticipants"
     | "descendantsOf"
   > &
     SubagentActivityDeps["sessions"];
   runs: Pick<RunStore, "enqueue" | "inFlightForThread" | "getByDedupKey" | "get" | "withdraw"> &
     SubagentActivityDeps["runs"];
-  signals: Pick<RunSignalStore, "send" | "pending">;
+  signals: Pick<RunSignalStore, "send" | "abort" | "pending">;
   steerRun(run: Run, signal: RunSignal): Promise<SteerResult>;
   resolveDedupedSteer?: (dedupeKey: string, threadRef: string) => Promise<SteerResult | { mismatch: true } | undefined>;
   maxAttempts: number;
@@ -405,6 +448,7 @@ export interface SessionSyscallDeps {
   prepareRequest?: (request: OrchestratorInput) => Promise<OrchestratorInput>;
   authorize?: (target: Session, request: SessionSyscallBinding["request"]) => Promise<boolean>;
   reaches?: (target: Session, request: SessionSyscallBinding["request"], from: Session) => Promise<boolean>;
+  personas?: Pick<PersonaService, "consultation">;
   validateRuntime?: (input: SessionOpenInput, scopeId: ScopeId) => Promise<void>;
   defaultModel?: (scopeId: ScopeId) => Promise<string>;
   roomAudience: (capability: CapabilityClaims) => Promise<{ internalRoom: boolean; members: Principal[] }>;
@@ -418,10 +462,12 @@ export interface SessionSyscallDeps {
         scopeId: ScopeId;
         forkOf?: string;
         text?: string;
+        displayText?: string;
         title?: string;
         origin?: OrchestratorInput["origin"];
         sessionSenderId?: string;
         delegatingRunId?: string;
+        personaId?: string;
       },
     ): Promise<{ session: Session; refused?: string } | { error: string }>;
     listPins?(
@@ -440,7 +486,7 @@ function autoTitle(task: string): string {
   return line.length <= 60 ? line : `${line.slice(0, 57).trimEnd()}…`;
 }
 
-function itemText(item: Item): string | undefined {
+function replyText(item: Item): string | undefined {
   const text = proseText(item);
   if (text?.trim()) return text;
   return item.tool === null ? undefined : `[${item.tool}]`;
@@ -451,12 +497,12 @@ function lastAssistantText(items: readonly Item[]): string | undefined {
     const e = items[i]!;
     if (e.kind === "Stop") {
       const before = items[i - 1];
-      const partial = before && isAgentReply(before) ? itemText(before) : "";
+      const partial = before && isAgentReply(before) ? replyText(before) : "";
       const reason = e.body.reason;
       return partial || `[system] Subagent stopped${typeof reason === "string" ? ` ${reason}` : ""}. No reply.`;
     }
     if (e.kind !== "AgentMessage" || e.variant === "files_delivered") continue;
-    const text = itemText(e);
+    const text = replyText(e);
     if (text) return text;
   }
   return undefined;
@@ -464,17 +510,17 @@ function lastAssistantText(items: readonly Item[]): string | undefined {
 
 function renderSubagentTask(input: { title: string; parentTitle: string; task: string }): string {
   return [
-    `<subagent-task session="${xmlAttrEscape(input.title)}">`,
-    `You are the subagent session "${input.title}", spawned from the conversation "${input.parentTitle}". To message your parent use subagents send_message with target="parent"; use an exact sibling title or sessionId for peers, never filesystem paths. When your turn ends, your final message is delivered to your current parent session — make it the result, stated plainly. Your parent can change while you work; detached sessions have no automatic return. Use your judgment on details within the task's real limits; if an instruction seems to work against the goal, follow the goal and say so. Do not contact people, post to conversations, or change standing configuration unless the task says to. If you are blocked, end your turn saying exactly what you need.`,
-    "",
+    "<subagent-task>",
     "<task>",
     input.task.trim(),
     "</task>",
+    "",
+    `You are the subagent session "${input.title}", spawned from the conversation "${input.parentTitle}". To message your parent use subagents send_message with target="parent"; use an exact sibling title or sessionId for peers, never filesystem paths. When your turn ends, your final message is delivered to your current parent session — make it the result, stated plainly. Your parent can change while you work; detached sessions have no automatic return. Use your judgment on details within the task's real limits; if an instruction seems to work against the goal, follow the goal and say so. Do not contact people, post to conversations, or change standing configuration unless the task says to. If you are blocked, end your turn saying exactly what you need.`,
     "</subagent-task>",
   ].join("\n");
 }
 
-function renderSubagentMessage(sender: { title: string; sessionId: string }, text: string): string {
+export function renderSubagentMessage(sender: { title: string; sessionId: string }, text: string): string {
   return [
     `<subagent-message from="${xmlAttrEscape(sender.title)}" fromSessionId="${sender.sessionId}">`,
     xmlEscape(text.trim()),
@@ -484,27 +530,15 @@ function renderSubagentMessage(sender: { title: string; sessionId: string }, tex
 
 function childRunRequest(child: Session, meta: SpawnMeta, text: string, displayText: string): OrchestratorInput {
   return {
-    ...(meta.scopeVersion ? { scopeVersion: meta.scopeVersion } : {}),
-    ...(meta.sessionParticipantIds ? { sessionParticipantIds: meta.sessionParticipantIds } : {}),
     surface: meta.surface,
-    ...(meta.liveReplies ? { liveReplies: true } : {}),
     ...(meta.surfaceOrigin ? { surfaceOrigin: meta.surfaceOrigin } : {}),
-    ...(meta.deliveryTarget ? { deliveryTarget: meta.deliveryTarget } : {}),
-    ...(meta.deliveryCandidates ? { deliveryCandidates: meta.deliveryCandidates } : {}),
     actor: meta.actor,
     conversation: { ...meta.conversation, threadRef: child.threadRef },
     origin: sessionTurnOrigin(meta.origin, text),
     text,
     displayText,
     envelopeWrapped: true,
-    ...(meta.readOnly ? { readOnly: true } : {}),
-    ...(meta.memoryNotebookOnly ? { memoryNotebookOnly: true } : {}),
-    ...(meta.botActor ? { botActor: true } : {}),
-    ...(meta.model ? { model: meta.model } : {}),
-    ...(meta.thinkingLevel ? { thinkingLevel: meta.thinkingLevel } : {}),
-    ...(meta.fastMode !== undefined ? { fastMode: meta.fastMode } : {}),
-    ...(meta.timezone ? { timezone: meta.timezone } : {}),
-    ...(meta.personaId ? { personaId: meta.personaId } : {}),
+    ...carriedTurnFields(meta),
   };
 }
 
@@ -551,14 +585,12 @@ export async function stoppableRoot(
 }
 
 export async function sessionTreeWorking(
-  sessions: Pick<SessionStore, "childrenOf">,
-  runs: Pick<RunStore, "activeForThread">,
+  sessions: Pick<SessionStore, "descendantsOf" | "getMany">,
+  runs: Pick<RunStore, "activeForThreads">,
   root: Session,
 ): Promise<boolean> {
-  for (const session of await treeSessions(sessions, root)) {
-    if (session.scopeId === root.scopeId && (await runs.activeForThread(session.threadRef))) return true;
-  }
-  return false;
+  const tree = (await treeSessions(sessions, root)).filter((session) => session.scopeId === root.scopeId);
+  return (await runs.activeForThreads(tree.map((session) => session.threadRef))).size > 0;
 }
 
 export async function workingSessionThreadRefs(
@@ -573,21 +605,13 @@ export async function workingSessionThreadRefs(
   return working;
 }
 
-export async function treeSessions(sessions: Pick<SessionStore, "childrenOf">, root: Session): Promise<Session[]> {
-  const all: Session[] = [root];
-  const queue = [root];
-  const seen = new Set([root.id]);
-  while (queue.length) {
-    const next = queue.shift()!;
-    const children = await sessions.childrenOf(next.id);
-    for (const child of children) {
-      if (seen.has(child.id)) throw new Error("session parent cycle");
-      seen.add(child.id);
-      all.push(child);
-      queue.push(child);
-    }
-  }
-  return all;
+export async function treeSessions(
+  sessions: Pick<SessionStore, "descendantsOf" | "getMany">,
+  root: Session,
+): Promise<Session[]> {
+  const ids = (await sessions.descendantsOf([root.id])).map((d) => d.id).filter((id) => id !== root.id);
+  const below = await sessions.getMany({ ids, threadRefs: [] });
+  return [root, ...below.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))];
 }
 
 export const PARENT_INTERRUPT = "by the parent agent";
@@ -630,37 +654,60 @@ export async function runStopped(
 const unstarted = (run: Run): boolean => run.status === "pending" && run.attempts === 0 && run.turnUserSeq === null;
 const interruptible = (run: Run): boolean => !unstarted(run) || Boolean(run.request.sessionSenderId);
 
+async function abortRuns(
+  deps: { runs: Pick<RunStore, "withdraw">; signals: Pick<RunSignalStore, "abort"> },
+  targets: { run: Run; stop: StopRequest }[],
+  pressedIn?: string,
+): Promise<{ id: string; withdrawn: boolean }[]> {
+  const aborts = targets.map(({ run, stop: { reason, scope, botRunsOnly } }) => ({
+    runId: run.id,
+    signal: {
+      ...(reason ? { reason } : {}),
+      ...(scope ? { scope } : {}),
+      ...(botRunsOnly ? { botRunsOnly: true as const } : {}),
+    },
+  }));
+  const [first] = targets;
+  if (!first) return [];
+  await inTenant(first.run.tenantId, (tenant) =>
+    deps.signals.abort(tenant, aborts, pressedIn ? { in: pressedIn, reason: first.stop.reason } : undefined),
+  );
+  const stopped: { id: string; withdrawn: boolean }[] = [];
+  for (const { run, stop } of targets) {
+    const unstartedOnly = sparesDescendants(stop.scope);
+    const withdrawn = run.status === "pending" && (await deps.runs.withdraw(run.id, { unstartedOnly }));
+    stopped.push({ id: run.id, withdrawn });
+  }
+  return stopped;
+}
+
 export async function stopSessionRuns(
-  deps: { runs: Pick<RunStore, "inFlightForThread" | "withdraw">; signals: Pick<RunSignalStore, "send"> },
-  session: Session,
-  stop: StopRequest,
+  deps: { runs: Pick<RunStore, "inFlightForThread" | "withdraw">; signals: Pick<RunSignalStore, "abort"> },
+  session: Pick<Session, "id" | "threadRef">,
+  stop: StopRequest & { pressedIn?: string | undefined },
   interrupt?: { by: string; mailbox: Pick<SessionMailbox, "send"> },
 ): Promise<{ id: string; withdrawn: boolean }[]> {
-  const stopped: { id: string; withdrawn: boolean }[] = [];
+  const targets: { run: Run; stop: StopRequest }[] = [];
+  const foreign = new Set<string>();
   for (const run of await deps.runs.inFlightForThread(session.threadRef)) {
     if ((interrupt && !interruptible(run)) || (stop.botRunsOnly && !run.request.botActor)) continue;
     const sender = interrupt && unstarted(run) ? run.request.sessionSenderId : undefined;
-    const foreign = interrupt && sender && sender !== interrupt.by ? { mailbox: interrupt.mailbox, sender } : undefined;
-    if (foreign)
-      await foreign.mailbox.send({
+    if (interrupt && sender && sender !== interrupt.by) {
+      foreign.add(run.id);
+      await interrupt.mailbox.send({
         id: `interrupted-${run.id}`,
         recipientId: session.id,
-        senderId: foreign.sender,
+        senderId: sender,
         actor: run.request.actor,
         ...(run.request.botActor ? { botActor: true } : {}),
         text: run.request.text,
         createdAt: run.createdAt,
       });
-    await deps.signals.send(run.id, {
-      kind: "abort",
-      ...(stop.reason ? { reason: stop.reason } : {}),
-      ...(stop.scope ? { scope: stop.scope } : {}),
-    });
-    const withdrawn =
-      run.status === "pending" && (await deps.runs.withdraw(run.id, { unstartedOnly: sparesDescendants(stop.scope) }));
-    stopped.push({ id: run.id, withdrawn: withdrawn && !foreign });
+    }
+    targets.push({ run, stop });
   }
-  return stopped;
+  const stopped = await abortRuns(deps, targets, stop.pressedIn);
+  return stopped.map(({ id, withdrawn }) => ({ id, withdrawn: withdrawn && !foreign.has(id) }));
 }
 
 async function acceptedFollowup(
@@ -711,33 +758,33 @@ async function steerRunningTurn(
 
 export async function stopSessionTree(
   deps: {
-    sessions: Pick<SessionStore, "childrenOf">;
-    runs: Pick<RunStore, "inFlightForThread" | "withdraw" | "get">;
-    signals: Pick<RunSignalStore, "send">;
+    sessions: Pick<SessionStore, "descendantsOf" | "getMany">;
+    runs: Pick<RunStore, "inFlightForThreads" | "withdraw">;
+    signals: Pick<RunSignalStore, "abort">;
   },
   root: Session,
   reason?: string,
   botRunsOnly?: boolean,
+  pressedIn?: string,
 ): Promise<boolean> {
-  let stopped = false;
-  for (const session of await treeSessions(deps.sessions, root)) {
-    const stop: StopRequest =
-      session.id === root.id ? { reason, botRunsOnly } : { reason: ANCESTOR_STOP, scope: "ancestor", botRunsOnly };
-    if (session.scopeId === root.scopeId && (await stopSessionRuns(deps, session, stop)).length) stopped = true;
-  }
-  return stopped;
+  const tree = (await treeSessions(deps.sessions, root)).filter((session) => session.scopeId === root.scopeId);
+  const live = await deps.runs.inFlightForThreads(tree.map((session) => session.threadRef));
+  const targets = live
+    .filter((run) => !botRunsOnly || run.request.botActor)
+    .map((run) => {
+      const stop: StopRequest =
+        run.sessionId === root.threadRef ? { reason } : { reason: ANCESTOR_STOP, scope: "ancestor" };
+      return { run, stop: { ...stop, ...(botRunsOnly ? { botRunsOnly } : {}) } };
+    });
+  return (await abortRuns(deps, targets, pressedIn)).length > 0;
 }
 
 export async function sessionTreeRuns(
-  sessions: Pick<SessionStore, "childrenOf">,
-  runs: Pick<RunStore, "inFlightForThread">,
+  sessions: Pick<SessionStore, "descendantsOf" | "getMany">,
+  runs: Pick<RunStore, "inFlightForThreads">,
   root: Session,
 ): Promise<Run[]> {
-  const live: Run[] = [];
-  for (const session of await treeSessions(sessions, root)) {
-    live.push(...(await runs.inFlightForThread(session.threadRef)));
-  }
-  return live;
+  return runs.inFlightForThreads((await treeSessions(sessions, root)).map((session) => session.threadRef));
 }
 
 export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscallsFactory {
@@ -918,6 +965,10 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
         );
       }
 
+      function workedWithOutsiders(session: Session): boolean {
+        return storedContext(session)?.conversation.audience.some((person) => person.type !== "internal") === true;
+      }
+
       async function unsolicitedAmbientOwnTree(current: Session, target: Session): Promise<boolean> {
         return (
           isUnsolicitedAmbient() &&
@@ -966,74 +1017,87 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
       const currentCaller = async (): Promise<OrchestratorInput> => (await resolveCaller()).request;
 
       return {
+        backgroundSubagents:
+          binding.request.surface === "web" &&
+          !!binding.request.origin &&
+          isPersonAuthored(binding.request.origin.kind) &&
+          isSidebarSession(binding.session),
         async receive(timeoutMs = 0, signal) {
           const deadline = Date.now() + Math.min(60_000, Math.max(0, timeoutMs));
           do {
             binding.request.cancel?.throwIfAborted();
-            const messages = await deps.mailbox.pending(binding.session.id);
+            const startedBy = binding.request.delegatingRunId;
+            const messages = (await deps.mailbox.pending(binding.session.id)).flatMap((message) => {
+              if (message.fromPerson === undefined || message.senderRunId === startedBy) return [message];
+              return message.wake ? [] : [{ ...message, fromPerson: undefined }];
+            });
             if (!messages.length && !timeoutMs) return [];
             const { request: caller, current } = await resolveCaller();
             const audience = await liveAudience();
             const unsolicited = isUnsolicitedAmbient();
             const visible: SessionMessage[] = [];
-            if (audience || unsolicited) {
-              const senderIds = [...new Set(messages.map((message) => message.senderId))];
-              const bySender = audience ? await deps.sessions.participantsOfMany(senderIds) : undefined;
-              const memberIds = audience?.members.map((person) => person.id) ?? [];
-              const senderAllowed = new Map<string, boolean>();
-              const fetched = new Map<string, Promise<Session | null>>();
-              const cachedSessions = {
-                get(id: string) {
-                  let pending = fetched.get(id);
-                  if (!pending) {
-                    pending = deps.sessions.get(id);
-                    fetched.set(id, pending);
-                  }
-                  return pending;
-                },
-              };
-              let callerRoot: Promise<Session> | undefined;
-              const getCallerRoot = () => (callerRoot ??= sessionTreeRoot(cachedSessions, current));
-              for (const message of messages) {
-                let ok = senderAllowed.get(message.senderId);
-                if (ok === undefined) {
-                  ok = false;
-                  const sender = await deps.sessions.getForParticipant(message.senderId, caller.actor.id);
-                  if (
-                    sender &&
-                    sender.scopeId === binding.scopeId &&
-                    (!deps.authorize || (await deps.authorize(sender, caller)))
-                  ) {
-                    if (audience?.inOwnPrivate) {
-                      ok = await canAccessCrossTree(
-                        sender,
-                        audience,
-                        hasAllPeople(bySender?.get(sender.id) ?? [], memberIds),
-                      );
-                    } else {
-                      const inSameTree = await sameTree(current, sender, cachedSessions, getCallerRoot);
-                      if (
-                        unsolicited &&
-                        inSameTree &&
-                        (!deps.reaches || (await deps.reaches(sender, binding.request, binding.session)))
-                      )
-                        ok = true;
-                      else if (audience)
-                        ok =
-                          inSameTree ||
-                          (await canAccessCrossTree(
-                            sender,
-                            audience,
-                            hasAllPeople(bySender?.get(sender.id) ?? [], memberIds),
-                          ));
-                    }
-                  }
-                  senderAllowed.set(message.senderId, ok);
+            const senderIds = [...new Set(messages.map((message) => message.senderId))];
+            const [senders, bySender] = await Promise.all([
+              deps.sessions.getForParticipants(
+                senderIds.map((sessionId) => ({ sessionId, principalId: caller.actor.id })),
+              ),
+              audience ? deps.sessions.participantsOfMany(senderIds) : undefined,
+            ]);
+            const senderById = new Map(senderIds.map((id, i) => [id, senders[i]]));
+            const memberIds = audience?.members.map((person) => person.id) ?? [];
+            const senderAllowed = new Map<string, boolean>();
+            const fetched = new Map<string, Promise<Session | null>>();
+            const cachedSessions = {
+              get(id: string) {
+                let pending = fetched.get(id);
+                if (!pending) {
+                  pending = deps.sessions.get(id);
+                  fetched.set(id, pending);
                 }
-                if (!ok) continue;
-                visible.push(message);
-                if (visible.length >= 4) break;
+                return pending;
+              },
+            };
+            let callerRoot: Promise<Session> | undefined;
+            const getCallerRoot = () => (callerRoot ??= sessionTreeRoot(cachedSessions, current));
+            for (const message of messages) {
+              let ok = senderAllowed.get(message.senderId);
+              if (ok === undefined) {
+                ok = false;
+                const sender = senderById.get(message.senderId);
+                if (
+                  sender &&
+                  sender.scopeId === binding.scopeId &&
+                  (audience || unsolicited || workedWithOutsiders(sender)) &&
+                  (!deps.authorize || (await deps.authorize(sender, caller)))
+                ) {
+                  if (audience?.inOwnPrivate) {
+                    ok = await canAccessCrossTree(
+                      sender,
+                      audience,
+                      hasAllPeople(bySender?.get(sender.id) ?? [], memberIds),
+                    );
+                  } else {
+                    const inSameTree = await sameTree(current, sender, cachedSessions, getCallerRoot);
+                    if (
+                      (unsolicited || !audience) &&
+                      inSameTree &&
+                      (!deps.reaches || (await deps.reaches(sender, binding.request, binding.session)))
+                    )
+                      ok = true;
+                    else if (audience)
+                      ok =
+                        inSameTree ||
+                        (await canAccessCrossTree(
+                          sender,
+                          audience,
+                          hasAllPeople(bySender?.get(sender.id) ?? [], memberIds),
+                        ));
+                  }
+                }
+                senderAllowed.set(message.senderId, ok);
               }
+              if (!ok) continue;
+              visible.push(message);
             }
             if (visible.length || Date.now() >= deadline || signal?.aborted) return visible;
             await sleep(Math.min(250, deadline - Date.now()));
@@ -1083,6 +1147,28 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                   },
                   async () => deps.defaultModel?.(binding.scopeId),
                 ));
+              const worn = binding.request.personaId;
+              let personaId = worn;
+              let via = binding.session.spawnMeta?.personaVia;
+              if (input.persona) {
+                if (
+                  !binding.tenant ||
+                  binding.request.surfaceOrigin?.audience === "external" ||
+                  (!worn && binding.request.botActor)
+                )
+                  throw new Error("Bots are unavailable here.");
+                const sources =
+                  via || binding.request.botActor ? [] : ((await binding.consultationScopes?.()) ?? [binding.scopeId]);
+                const match = await deps.personas?.consultation(
+                  binding.tenant,
+                  input.persona.trim(),
+                  sources,
+                  worn ? scopeId("persona", worn) : undefined,
+                );
+                if (!match) throw new Error("No unique accessible bot matches. Use its ID or check sharing.");
+                personaId = match.id;
+                via = match.direct ? [] : [...(via ?? []), worn!];
+              }
               const child = await deps.sessions.getOrCreateByThread(
                 threadRef,
                 binding.session.type,
@@ -1114,6 +1200,8 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                 }),
                 origin: caller.origin,
                 openFingerprint: fingerprint,
+                personaId,
+                personaVia: via,
                 ...(binding.request.surfaceOrigin ? { surfaceOrigin: binding.request.surfaceOrigin } : {}),
                 ...(isolation ? { isolation } : {}),
                 ...(input.persistent ? { persistent: true } : {}),
@@ -1419,7 +1507,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           const items = await deps.sessions.visibleItems(target.id, binding.request.actor.id, { limit });
           const lines: string[] = [];
           for (const item of items) {
-            const text = itemText(item);
+            const text = replyText(item);
             if (!text) continue;
             lines.push(`${item.kind}#${item.seq} ${snippet(text, 300)}`);
           }
@@ -1477,6 +1565,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             query: input.query,
             principals,
             ...(input.limit !== undefined ? { limit: input.limit } : {}),
+            ...(input.offset !== undefined ? { offset: input.offset } : {}),
             botActor: caller.botActor,
             capability: binding.capability,
           });
@@ -1523,21 +1612,26 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           ]);
           const pinnedIds = new Set(pinViews.flatMap((view) => view?.sessions.map((s) => s.id) ?? []));
           const candidates = allListed.filter(
-            (s) => s.scopeId === binding.scopeId && isSidebarSession(s) && !s.archived,
+            (s) =>
+              s.scopeId === binding.scopeId &&
+              isSidebarSession(s) &&
+              !s.archived &&
+              (!binding.mainChat || s.personaId === binding.request.personaId),
           );
           const visible = await filterByParticipants(candidates, audience.members);
           const recent = visible
             .sort((a, b) => (b.lastActivityAt ?? b.createdAt) - (a.lastActivityAt ?? a.createdAt))
             .slice(0, SESSION_LIST_LIMIT);
           const active = await deps.runs.activeForThreads(recent.map((session) => session.threadRef));
-          const sessions: SessionSummary[] = recent.map((session) => ({
+          const sessions: SessionListEntry[] = recent.map((session) => ({
             sessionId: session.id,
             title: session.title?.trim() || "Untitled",
             status: runState(active.get(session.threadRef)),
             current: session.id === binding.session.id,
             ...(pinnedIds.has(session.id) ? { pinned: true } : {}),
           }));
-          return { ok: true, sessions };
+          const omitted = visible.length - recent.length;
+          return { ok: true, sessions, ...(omitted > 0 ? { omitted } : {}) };
         },
         async pin(input) {
           return mutatePin("pin", input);
@@ -1562,6 +1656,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           if (!input.fork && !text)
             return { ok: false, message: "new requires `text`: the new session's first message." };
           if (text && text.length > 16_000) return { ok: false, message: "text exceeds 16000 characters" };
+          const coordinated = binding.mainChat === true && !input.fork;
           const out = await conversations
             .start(binding.request.actor.id, {
               scopeId: binding.scopeId,
@@ -1570,7 +1665,9 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
               ...(binding.request.runId ? { delegatingRunId: binding.request.runId } : {}),
               ...(input.fork ? { forkOf: binding.session.id } : {}),
               ...(text ? { text } : {}),
+              ...(coordinated ? { reportTo: binding.session.id } : {}),
               ...(input.title?.trim() ? { title: input.title.trim() } : {}),
+              ...(coordinated && binding.request.personaId ? { personaId: binding.request.personaId } : {}),
             })
             .catch((error: unknown) => ({ error: errMessage(error) }));
           if ("error" in out) return { ok: false, message: out.error };

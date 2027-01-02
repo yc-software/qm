@@ -17,7 +17,7 @@ export interface ActivitySeeds {
   apps: Record<string, AppActivity[]>;
 }
 
-export function validIcon(value: string): boolean {
+export function validActivityIcon(value: string): boolean {
   if ([...activityIcons, "yc"].includes(value)) return true;
   return (
     value.length <= 32 &&
@@ -56,7 +56,7 @@ export function parseSuggestedActivities(value: string | undefined): SuggestedAc
       !prompt.trim() ||
       prompt.length > 1200 ||
       typeof icon !== "string" ||
-      !validIcon(icon)
+      !validActivityIcon(icon)
     )
       throw invalid();
     ids.add(id);

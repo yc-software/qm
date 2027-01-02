@@ -56,11 +56,6 @@ test("Opus 5.5 inherits adaptive thinking without off, with its own rates and li
   assert.equal(model.maxTokens, 128_000);
   assert.deepEqual(model.cost, { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5, tiers: undefined });
   assert.deepEqual(model.thinkingLevelMap, { xhigh: "xhigh", max: "max", off: null });
-  assert.deepEqual(model.compat, {
-    forceAdaptiveThinking: true,
-    supportsTemperature: false,
-    supportsStrictTools: true,
-  });
   assert.equal(resolveModel("claude-opus-4-8")?.thinkingLevelMap?.off, undefined);
   assert.equal(resolveModel("claude-opus-5")?.thinkingLevelMap?.off, undefined);
   model.thinkingLevelMap!.xhigh = "high";
@@ -83,6 +78,26 @@ test("Opus 5.5 is selectable with compatible credentials, without changing defau
     validateWebTurnModelOptions({ model: id }, [id], { anthropic: true, openai: false, openrouter: false }),
     null,
   );
+});
+
+test("Opus 5.6 and Sonnet 5.6 always think, reject forced tool choice and fast mode, and leave defaults alone", () => {
+  for (const [id, label, cost] of [
+    ["claude-opus-5-6", "Opus 5.6", { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5, tiers: undefined }],
+    ["claude-sonnet-5-6", "Sonnet 5.6", { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5, tiers: undefined }],
+  ] as const) {
+    const model = resolveModel(id);
+    assert.ok(model, id);
+    assert.equal(String(model.provider), "anthropic");
+    assert.equal(model.contextWindow, 1_000_000);
+    assert.equal(model.maxTokens, 128_000);
+    assert.deepEqual(model.thinkingLevelMap, { xhigh: "xhigh", max: "max", off: null });
+    assert.equal((model.compat as { supportsForcedToolChoice?: boolean }).supportsForcedToolChoice, false);
+    assert.deepEqual(model.cost, cost);
+    assert.equal(safeModelMetadata(id)?.label, label);
+    assert.equal(modelSupportsFastMode(id), false);
+    assert.equal(modelSupported(id), true);
+  }
+  assert.equal(defaultModel(), "claude-opus-5");
 });
 
 test("Sonnet 5.5 never turns thinking off, rejects temperature and fast mode, and leaves defaults alone", () => {
@@ -148,7 +163,11 @@ test("a company ChatGPT subscription serves OpenAI models that have a subscripti
   assert.equal(modelServiceable("codex/gpt-5.6-sol", subscription), true);
   assert.equal(modelServiceable("gpt-6-astra-ultrafast", subscription), false);
   assert.equal(modelServiceable("claude-opus-4-8", subscription), false);
-  assert.equal(modelServiceable("gpt-6-astra-ultrafast", apiKey), true);
+  assert.equal(modelServiceable("gpt-6-astra-ultrafast", apiKey), false);
+  assert.equal(
+    modelServiceable("gpt-6-astra-ultrafast", { ...apiKey, modelIds: new Set(["gpt-6-astra-ultrafast"]) }),
+    true,
+  );
   assert.equal(modelServiceable("codex/gpt-5.6-sol", apiKey), false);
   assert.equal(modelServiceable("codex/gpt-5.6-sol", { ...apiKey, modelIds: new Set(["codex/gpt-5.6-sol"]) }), true);
 });

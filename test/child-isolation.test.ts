@@ -220,13 +220,7 @@ test("a worktree child's directory becomes a git worktree on its own branch when
   const { backend } = localDisk();
   const handle = await backend.provision("box");
   const repo = join(handle.rootDir, "repo");
-  mkdirSync(repo);
-  const git = (cwd: string, ...args: string[]) =>
-    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, encoding: "utf8" }).trim();
-  git(repo, "init", "-q", "-b", "main");
-  writeFileSync(join(repo, "README.md"), "hello\n");
-  git(repo, "add", ".");
-  git(repo, "commit", "-q", "-m", "init");
+  const git = gitRepo(repo);
   const isolation: ChildIsolation = {
     mode: "worktree",
     workdir: "subagents/fix-1",
@@ -236,7 +230,7 @@ test("a worktree child's directory becomes a git worktree on its own branch when
   await prepareChildWorkdir(backend, handle, isolation, lock);
   const dir = workdirOf(handle, isolation);
   assert.equal(git(dir, "rev-parse", "--abbrev-ref", "HEAD"), "subagent/fix-1");
-  assert.ok(existsSync(join(dir, "README.md")));
+  assert.ok(existsSync(join(dir, "f0.txt")));
   await prepareChildWorkdir(backend, handle, isolation, {
     ...lock,
     withLock: () => Promise.reject(new Error("a ready directory took the setup lock")),
@@ -421,18 +415,13 @@ test("a child never adopts a sandbox from another scope as its own", async () =>
 test("a half-made worktree is rebuilt, and a repository workspace root ignores subagent directories", async () => {
   const { backend } = localDisk();
   const handle = await backend.provision("box");
-  const git = (cwd: string, ...args: string[]) =>
-    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, encoding: "utf8" }).trim();
-  git(handle.rootDir, "init", "-q", "-b", "main");
-  writeFileSync(join(handle.rootDir, "README.md"), "hello\n");
-  git(handle.rootDir, "add", ".");
-  git(handle.rootDir, "commit", "-q", "-m", "init");
+  const git = gitRepo(handle.rootDir);
   const isolation: ChildIsolation = { mode: "worktree", workdir: "subagents/half-1", branch: "subagent/half-1" };
   const dir = workdirOf(handle, isolation);
   mkdirSync(dir, { recursive: true });
   await prepareChildWorkdir(backend, handle, isolation, lock);
   assert.equal(git(dir, "rev-parse", "--show-toplevel"), dir);
-  assert.ok(existsSync(join(dir, "README.md")));
+  assert.ok(existsSync(join(dir, "f0.txt")));
   assert.equal(git(handle.rootDir, "status", "--porcelain"), "");
 });
 

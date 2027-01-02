@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  buildContextWindow,
+  buildSlackContextWindow,
   recentWindow,
   formatSlackTs,
   MAX_RECENT_MESSAGES,
@@ -26,9 +26,9 @@ const ctxMsg = (ts: string, name: string, text: string, extra: Partial<RecentMes
   ...extra,
 });
 
-test("buildContextWindow keeps the most-recent `count` messages and maps them to wire shape", () => {
+test("buildSlackContextWindow keeps the most-recent `count` messages and maps them to wire shape", () => {
   const scanned = Array.from({ length: 8 }, (_, i) => ctxMsg(`170000000${i}.000100`, `User${i}`, `message ${i}`));
-  const w = buildContextWindow(scanned, { count: 3 });
+  const w = buildSlackContextWindow(scanned, { count: 3 });
   assert.equal(w.messages.length, 3);
   assert.deepEqual(
     w.messages.map((m) => m.text),
@@ -39,13 +39,13 @@ test("buildContextWindow keeps the most-recent `count` messages and maps them to
   assert.equal(w.hasMore, true, "older scanned messages are pageable");
   assert.equal(w.nextBefore, w.messages[0]!.ts, "cursor continues from the oldest returned message");
 
-  const all = buildContextWindow(scanned, { count: 50 });
+  const all = buildSlackContextWindow(scanned, { count: 50 });
   assert.equal(all.messages.length, 8);
   assert.equal(all.hasMore, false, "everything scanned fit");
   assert.equal(all.nextBefore, undefined);
 });
 
-test("buildContextWindow filters by case-insensitive match and pages dropped matches from the oldest kept", () => {
+test("buildSlackContextWindow filters by case-insensitive match and pages dropped matches from the oldest kept", () => {
   const scanned = [
     ctxMsg("1700000001.000100", "Alice", "we should DEPLOY tonight"),
     ctxMsg("1700000002.000100", "Bob", "unrelated chatter"),
@@ -53,7 +53,7 @@ test("buildContextWindow filters by case-insensitive match and pages dropped mat
     ctxMsg("1700000004.000100", "Dave", "ship it"),
     ctxMsg("1700000005.000100", "Erin", "deploy went out"),
   ];
-  const w = buildContextWindow(scanned, { count: 2, match: "deploy" });
+  const w = buildSlackContextWindow(scanned, { count: 2, match: "deploy" });
   assert.deepEqual(
     w.messages.map((m) => m.author),
     ["Carol", "Erin"],
@@ -66,20 +66,20 @@ test("buildContextWindow filters by case-insensitive match and pages dropped mat
   );
 });
 
-test("buildContextWindow pages the scan onward when the surface had more, even with zero matches", () => {
+test("buildSlackContextWindow pages the scan onward when the surface had more, even with zero matches", () => {
   const scanned = [
     ctxMsg("1700000001.000100", "Alice", "nothing relevant"),
     ctxMsg("1700000002.000100", "Bob", "still nothing"),
   ];
-  const w = buildContextWindow(scanned, { count: 50, match: "deploy", scanHasMore: true });
+  const w = buildSlackContextWindow(scanned, { count: 50, match: "deploy", scanHasMore: true });
   assert.deepEqual(w.messages, []);
   assert.equal(w.hasMore, true);
   assert.equal(w.nextBefore, "1700000001.000100", "cursor walks past the scanned region");
 });
 
-test("buildContextWindow labels self messages, resolves mentions, threads, files, and clips long text", () => {
+test("buildSlackContextWindow labels self messages, resolves mentions, threads, files, and clips long text", () => {
   const nameById = new Map([["U1", "Alice"]]);
-  const w = buildContextWindow(
+  const w = buildSlackContextWindow(
     [
       ctxMsg("1700000001.000100", "Alice", "root post"),
       ctxMsg("1700000002.000100", "agent", `ping <@U1> ${"x".repeat(700)}`, {
@@ -99,8 +99,8 @@ test("buildContextWindow labels self messages, resolves mentions, threads, files
   assert.ok(self.text.length <= 601 && self.text.endsWith("…"), "long text is clipped");
 });
 
-test("buildContextWindow preserves reaction counts without inventing missing reaction data", () => {
-  const w = buildContextWindow(
+test("buildSlackContextWindow preserves reaction counts without inventing missing reaction data", () => {
+  const w = buildSlackContextWindow(
     [
       ctxMsg("1700000001.000100", "agent", "completed", {
         isSelf: true,

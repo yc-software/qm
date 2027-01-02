@@ -74,6 +74,7 @@ export interface Rig {
   steerRun: SessionSyscallDeps["steerRun"];
   resolveDedupedSteer: NonNullable<SessionSyscallDeps["resolveDedupedSteer"]>;
   room: Session;
+  maxAttempts: number;
   syscallsFor(session: Session): ReturnType<ReturnType<typeof createSessionSyscalls>["forTurn"]>;
 }
 
@@ -144,6 +145,7 @@ export async function rig(opts?: {
     steerRun,
     resolveDedupedSteer,
     room,
+    maxAttempts: 3,
     syscallsFor: (session) => factory.forTurn(binding(session)),
   };
 }
@@ -178,7 +180,7 @@ export async function parentRun(r: Rig, botActor = false) {
     },
   });
   const claimed = await r.runs.claimById(run.id, "worker", 60_000);
-  const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  const api = testSessionSyscalls(r).forTurn({
     session: r.room,
     scopeId: scope,
     request: { ...run.request, runId: run.id },

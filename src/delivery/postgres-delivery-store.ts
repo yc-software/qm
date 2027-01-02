@@ -52,6 +52,12 @@ export function createPostgresDeliveryStore(connectionString: string, opts?: { m
     return rows[0] ? rowToDelivery(rows[0]) : null;
   }
 
+  async function listByKeys(idempotencyKeys: string[]): Promise<Delivery[]> {
+    if (!idempotencyKeys.length) return [];
+    const rows = await q("SELECT * FROM deliveries WHERE idempotency_key = ANY($1::text[])", [idempotencyKeys]);
+    return rows.map(rowToDelivery);
+  }
+
   async function expireOveraged(): Promise<void> {
     const rows = await q(
       `UPDATE deliveries
@@ -174,13 +180,14 @@ export function createPostgresDeliveryStore(connectionString: string, opts?: { m
             SET claim_expires_at = CASE WHEN head.claim_expires_at > ${NOW_MS_SQL}
               THEN head.claim_expires_at ELSE ${NOW_MS_SQL} + $4 END
            FROM head WHERE d.tenant_id = $1 AND d.id = head.id
-         RETURNING d.*, head.claim_expires_at > ${NOW_MS_SQL} AS held`,
+         RETURNING d.*, head.claim_expires_at > ${NOW_MS_SQL} AS held, head.claim_expires_at IS NULL AS first_claim`,
         [tenant.id, type, target, ttlMs],
       );
       const row = rows[0];
       if (!row) return null;
       const delivery = rowToDelivery(row);
-      return row.held === true ? { delivery, heldUntil: Number(row.claim_expires_at) } : { delivery };
+      if (row.held === true) return { delivery, heldUntil: Number(row.claim_expires_at) };
+      return { delivery: { ...delivery, firstClaim: row.first_claim === true } };
     },
     async defer(tenant, id, until) {
       await pg
@@ -257,12 +264,9 @@ export function createPostgresDeliveryStore(connectionString: string, opts?: { m
     },
     get,
     async existingKeys(idempotencyKeys) {
-      if (!idempotencyKeys.length) return new Set();
-      const rows = await q("SELECT idempotency_key FROM deliveries WHERE idempotency_key = ANY($1::text[])", [
-        idempotencyKeys,
-      ]);
-      return new Set(rows.map((r) => r.idempotency_key as string));
+      return new Set((await listByKeys(idempotencyKeys)).map((d) => d.idempotencyKey));
     },
+    listByKeys,
     async recordRecipientThread(id, recipientThreadRef, at) {
       await query(
         `UPDATE deliveries
@@ -275,26 +279,34 @@ export function createPostgresDeliveryStore(connectionString: string, opts?: { m
       );
     },
     async listByRecipientThread(recipientThreadRef, opts) {
-      const limit = Math.max(1, opts?.limit ?? 20);
       const rows = await q(
         `SELECT * FROM deliveries
           WHERE recipient_thread_ref = $1 AND destination->>'type' = 'principal'
+            AND COALESCE(delivered_at, created_at) > $3
           ORDER BY created_at DESC, seq DESC
           LIMIT $2`,
-        [recipientThreadRef, limit],
+        [recipientThreadRef, opts?.limit ?? null, opts?.since ?? 0],
       );
       return rows.map(rowToDelivery).reverse();
     },
     async listBySourceSession(sourceSessionId, sourceThreadRef, opts) {
-      const limit = Math.max(1, opts?.limit ?? 20);
+      const key = opts?.idempotencyKey;
+      const source = `SELECT * FROM deliveries WHERE provenance IS NOT NULL
+        AND (provenance->>'sourceSessionId' = $1 OR provenance->>'sourceThreadRef' = $2)`;
       const rows = await q(
-        `SELECT * FROM deliveries
-          WHERE provenance->>'sourceSessionId' = $1 OR provenance->>'sourceThreadRef' = $2
-          ORDER BY created_at DESC, seq DESC
-          LIMIT $3`,
-        [sourceSessionId, sourceThreadRef, limit],
+        key
+          ? `${source}
+                AND (starts_with(idempotency_key, $3) OR idempotency_key = $4)
+              ORDER BY created_at ASC, seq ASC`
+          : `${source}
+              ORDER BY created_at DESC, seq DESC
+              LIMIT $3`,
+        key
+          ? [sourceSessionId, sourceThreadRef, key.prefix, key.exact ?? ""]
+          : [sourceSessionId, sourceThreadRef, Math.max(1, opts?.limit ?? 20)],
       );
-      return rows.map(rowToDelivery).reverse();
+      const result = rows.map(rowToDelivery);
+      return key ? result : result.reverse();
     },
     onEnqueue(listener) {
       return enqueueListeners.add(listener);

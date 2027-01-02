@@ -2,16 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { harness, SESSION } from "./deep-link-boot-fixture.ts";
 import { item } from "./item-fixture.ts";
+import { until } from "./until.ts";
 
 const wire = (id: string) => ({ wire: { message: { id, api: "anthropic-messages", stopReason: "stop" } } });
-
-async function until(check: () => boolean): Promise<void> {
-  for (let i = 0; i < 300; i++) {
-    if (check()) return;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  assert.fail("condition did not settle");
-}
 
 test("a live turn whose reply was retracted shows the retry reason as its current step", async () => {
   const startedAt = Date.now() - 6_000;

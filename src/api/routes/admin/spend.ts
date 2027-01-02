@@ -1,4 +1,6 @@
+import { DATE_ONLY } from "../../../util/time.ts";
 import { samePerson } from "../../../directory/person.ts";
+import type { ModelBilling } from "../../../model/model-route.ts";
 import { parseScopeId, personalScope, type ScopeId } from "../../../types.ts";
 import type { Cron } from "../../../triggers/types.ts";
 import type { SessionOrigin, SessionStore, SpendRow } from "../../../sessions/session-store.ts";
@@ -21,9 +23,7 @@ export function cacheHitRatio(s: { cacheRead?: number; cacheWrite?: number; unca
 const DAY_MS = 86_400_000;
 const DEFAULT_WINDOW_DAYS = 30;
 const MAX_SPEND_DAYS = 93;
-const CRON_LOOKUP_CONCURRENCY = 8;
 const SPEND_EXPORT_PRINCIPAL = "spend-export";
-const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 const EPOCH_MS = /^\d+$/;
 const CSV_FORMULA_LEAD = /^[=+\-@\t\r]/;
 const CSV_NEEDS_QUOTES = /["\r\n,]/;
@@ -47,7 +47,7 @@ const CSV_TOTALS_HEADER = [
   "cache_hit_ratio",
 ];
 
-const SPEND_BREAKDOWNS = ["entity", "model", "cron"] as const;
+const SPEND_BREAKDOWNS = ["entity", "model", "cron", "provider"] as const;
 type SpendBreakdown = (typeof SPEND_BREAKDOWNS)[number];
 type SpendBucket = "day" | "week";
 
@@ -88,6 +88,11 @@ interface SpendCron extends SpendTotals {
   info: SpendCronInfo | null;
 }
 
+interface SpendProvider extends SpendTotals {
+  provider: string | null;
+  billing: ModelBilling | null;
+}
+
 interface SpendSeriesPoint {
   day: string;
   costUsd: number;
@@ -106,6 +111,7 @@ export interface SpendReport {
   scopes: SpendEntity[];
   crons: SpendCron[];
   models: ({ model: string | null } & SpendTotals)[];
+  providers: SpendProvider[];
 }
 
 export interface SpendExportRow extends Tally {
@@ -164,15 +170,6 @@ function backgroundTally(bySource: Record<SpendSource, Tally>): Tally {
   const total = emptyTally();
   for (const source of BACKGROUND_SOURCES) addTally(total, bySource[source]);
   return total;
-}
-
-function addRow(t: Tally, r: SpendRow): void {
-  t.costUsd += r.costUsd;
-  t.calls += r.calls;
-  t.input += r.input;
-  t.output += r.output;
-  t.cacheRead += r.cacheRead;
-  t.cacheWrite += r.cacheWrite;
 }
 
 function addTally(t: Tally, other: Tally): void {
@@ -273,6 +270,7 @@ function byCostThen<T extends { costUsd: number }>(id: (row: T) => string | null
 
 const byCostThenId = byCostThen<SpendEntity>((entity) => entity.scopeId);
 const byCostThenModel = byCostThen<{ model: string | null; costUsd: number }>((row) => row.model);
+const byCostThenProvider = byCostThen<SpendProvider>((row) => JSON.stringify([row.provider, row.billing]));
 const byCostThenCron = byCostThen<SpendCron>((row) => row.cronId);
 
 export function summarizeSpend(rows: readonly SpendRow[], opts: SpendSummaryOptions): SpendReport {
@@ -282,6 +280,10 @@ export function summarizeSpend(rows: readonly SpendRow[], opts: SpendSummaryOpti
     { bySource: Record<SpendSource, Tally>; models: Map<string | null, number>; people: Map<string | null, number> }
   >();
   const modelBuckets = new Map<string | null, Record<SpendSource, Tally>>();
+  const providerBuckets = new Map<
+    string,
+    Pick<SpendProvider, "provider" | "billing"> & { bySource: Record<SpendSource, Tally> }
+  >();
   const cronBuckets = new Map<string, { scopeId: ScopeId; bySource: Record<SpendSource, Tally> }>();
   const orgSources = emptySources();
   for (const row of rows) {
@@ -293,22 +295,30 @@ export function summarizeSpend(rows: readonly SpendRow[], opts: SpendSummaryOpti
     }
     if (!acc.sources.includes(row.scopeId)) acc.sources.push(row.scopeId);
     const source = spendSource(row.origin);
-    addRow(acc.bySource[source], row);
-    addRow(orgSources[source], row);
+    addTally(acc.bySource[source], row);
+    addTally(orgSources[source], row);
     if (row.cronId !== null) {
       let cron = cronBuckets.get(row.cronId);
       if (!cron) {
         cron = { scopeId: row.scopeId, bySource: emptySources() };
         cronBuckets.set(row.cronId, cron);
       }
-      addRow(cron.bySource[source], row);
+      addTally(cron.bySource[source], row);
     }
     let model = modelBuckets.get(row.model);
     if (!model) {
       model = emptySources();
       modelBuckets.set(row.model, model);
     }
-    addRow(model[source], row);
+    addTally(model[source], row);
+    const { provider, billing } = row;
+    const providerKey = JSON.stringify([provider, billing]);
+    let payer = providerBuckets.get(providerKey);
+    if (!payer) {
+      payer = { provider, billing, bySource: emptySources() };
+      providerBuckets.set(providerKey, payer);
+    }
+    addTally(payer.bySource[source], row);
 
     const bucketKey = opts.bucket === "week" ? weekStart(row.day) : row.day;
     let bucket = buckets.get(bucketKey);
@@ -316,7 +326,7 @@ export function summarizeSpend(rows: readonly SpendRow[], opts: SpendSummaryOpti
       bucket = { bySource: emptySources(), models: new Map(), people: new Map() };
       buckets.set(bucketKey, bucket);
     }
-    addRow(bucket.bySource[source], row);
+    addTally(bucket.bySource[source], row);
     bucket.models.set(row.model, (bucket.models.get(row.model) ?? 0) + row.costUsd);
     bucket.people.set(person, (bucket.people.get(person) ?? 0) + row.costUsd);
   }
@@ -339,25 +349,26 @@ export function summarizeSpend(rows: readonly SpendRow[], opts: SpendSummaryOpti
     .map(([model, bySource]) => ({ model, ...totalsOf(bySource) }))
     .sort(byCostThenModel);
 
+  const providers = [...providerBuckets.values()]
+    .map(({ provider, billing, bySource }) => ({ provider, billing, ...totalsOf(bySource) }))
+    .sort(byCostThenProvider);
+
   const series = [...buckets.entries()]
     .sort(([a], [b]) => a - b)
     .map(([day, { bySource, models, people }]) => {
-      const background = backgroundTally(bySource);
-      const total = emptyTally();
-      addTally(total, bySource.live);
-      addTally(total, background);
+      const { costUsd, calls, live, background } = totalsOf(bySource);
       return {
         day: isoDay(day),
-        costUsd: total.costUsd,
-        calls: total.calls,
+        costUsd,
+        calls,
         models: [...models].map(([model, costUsd]) => ({ model, costUsd })).sort(byCostThenModel),
         people: [...people]
           .sort(([a], [b]) => byCodePoint(a, b))
           .map(([principalId, costUsd]) => ({ principalId, costUsd })),
-        live: { costUsd: bySource.live.costUsd },
+        live: { costUsd: live.costUsd },
         background: {
           costUsd: background.costUsd,
-          sources: backgroundSources((source) => ({ costUsd: bySource[source].costUsd })),
+          sources: backgroundSources((source) => ({ costUsd: background.sources[source].costUsd })),
         },
       };
     });
@@ -374,6 +385,7 @@ export function summarizeSpend(rows: readonly SpendRow[], opts: SpendSummaryOpti
     scopes,
     crons,
     models,
+    providers,
   };
 }
 
@@ -406,7 +418,7 @@ export function spendExportRows(
       };
       merged.set(key, out);
     }
-    addRow(out, row);
+    addTally(out, row);
   }
   return [...merged.values()]
     .map((out) => ({ ...out, displayName: displayNameOf(sources.get(out.scopeId) ?? [], label) }))
@@ -435,6 +447,14 @@ function csvBreakdown(
     return {
       header: ["model"],
       rows: report.models.map((row) => ({ labels: [row.model ?? "Unknown model"], totals: row })),
+    };
+  if (breakdown === "provider")
+    return {
+      header: ["provider", "billing"],
+      rows: report.providers.map((row) => ({
+        labels: [row.provider ?? "Unknown", row.billing ?? "Unknown"],
+        totals: row,
+      })),
     };
   if (breakdown === "cron")
     return {
@@ -533,12 +553,7 @@ async function cronInfoLookup(
   rows: readonly { cronId: string | null }[],
 ): Promise<Map<string, SpendCronInfo>> {
   const ids = [...new Set(rows.flatMap((row) => (row.cronId === null ? [] : [row.cronId])))];
-  const crons = new Map<string, SpendCronInfo>();
-  for (let start = 0; start < ids.length; start += CRON_LOOKUP_CONCURRENCY) {
-    const batch = await Promise.all(ids.slice(start, start + CRON_LOOKUP_CONCURRENCY).map((id) => app.getCron(id)));
-    for (const cron of batch) if (cron) crons.set(cron.id, cronInfo(cron));
-  }
-  return crons;
+  return new Map((await app.listCrons(ids)).map((cron) => [cron.id, cronInfo(cron)]));
 }
 
 async function peopleOf(deps: BaseCtx["deps"], rows: readonly { scopeId: ScopeId }[]): Promise<PersonOf> {
@@ -605,7 +620,7 @@ export async function spend(ctx: ApiCtx): Promise<void> {
   if (format !== "json" && format !== "csv") return bad('format must be "json" or "csv"');
 
   const breakdown = SPEND_BREAKDOWNS.find((value) => value === (url.searchParams.get("breakdown") ?? "entity"));
-  if (!breakdown) return bad('breakdown must be "entity", "model" or "cron"');
+  if (!breakdown) return bad('breakdown must be "entity", "model", "cron" or "provider"');
 
   const fallback = defaultSpendWindow();
   const toRaw = url.searchParams.get("to");

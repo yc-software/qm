@@ -33,6 +33,7 @@ export interface RegistryBrain {
   label: string;
   updatedAt: number;
   updatedBy: string;
+  updatedByAgent?: true;
 }
 
 interface RegistryBinding {
@@ -92,9 +93,13 @@ function bindingOptions(
     if (
       scope !== "org" &&
       scope !== orgScope() &&
-      !((kind === "channel" || kind === "group" || kind === "team") && ref.trim() && !ref.includes("*"))
+      !(
+        (kind === "channel" || kind === "group" || kind === "team" || kind === "persona") &&
+        ref.trim() &&
+        !ref.includes("*")
+      )
     )
-      throw invalid("a scope brain serves the org or one concrete channel, group or team scope");
+      throw invalid("a scope brain serves the org or one concrete channel, group, team or persona scope");
     if (capture !== "off") throw invalid('a scope brain requires capture "off"');
     if (typeof sourceId !== "string" || sourceId.length > 32 || !isDnsLabel(sourceId))
       throw invalid("sourceId must be 1–32 lowercase letters or digits with optional interior hyphens");
@@ -295,6 +300,7 @@ export interface RegistryChange extends RegistryContext {
   actor: string;
   now: number;
   clientSecretRef?: string;
+  viaAgent?: boolean;
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -320,7 +326,7 @@ function publicUrl(url: string): void {
   const { protocol, hostname } = new URL(url);
   if (protocol !== "https:" || isPrivateHost(hostname))
     throw invalid(
-      `url (${protocol}//${hostname}) must use HTTPS at a public address: QM never calls a registry brain on a private network (docs/memory-providers.md#memory-registry)`,
+      `url (${protocol}//${hostname}) must use HTTPS at a public address: QM never calls a registry brain on a private network`,
     );
 }
 
@@ -363,6 +369,7 @@ export function putBrain(
     label: text(body.label ?? existing?.label, "label"),
     updatedAt: change.now,
     updatedBy: change.actor,
+    ...(change.viaAgent ? { updatedByAgent: true as const } : {}),
   };
   checkClient(brain, registeredClients(record, change.overlayClients));
   try {

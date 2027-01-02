@@ -10,7 +10,7 @@ import {
   SECRET_DROP_AUD,
   type CapabilityClaims,
 } from "../../auth/capability-token.ts";
-import { envCredentialId, KeychainError, type GrantMode } from "../../credentials/keychain.ts";
+import { envCredentialId, isPersonalCredentialEnvKey, type GrantMode } from "../../credentials/keychain.ts";
 import { SECRET_DROP_TTL_MS, type SecretDropField, type SecretDropRecord } from "../../credentials/secret-drop.ts";
 import {
   brainRefusal,
@@ -22,7 +22,7 @@ import {
 } from "../../memory/registry.ts";
 import { isSharedScope, parseScopeId } from "../../types.ts";
 import { canonicalPerson, samePerson } from "../../directory/person.ts";
-import { escapeHtml } from "../../../plugins/chassis/src/http.ts";
+import { escapeHtml } from "../../../plugins/chassis/src/html-escape.ts";
 import { sendJson } from "../http.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 import {
@@ -50,8 +50,15 @@ function dropGone(reason: "not_found" | "expired"): string {
 interface BrainDestination {
   label: string;
   endpoint: string;
+  changed: string;
   scopes: string[];
 }
+
+const brainLabel = (label: string): string =>
+  label
+    .replace(/\p{Cf}/gu, "")
+    .replace(/[\p{Cc}\p{Z}\s\u2800\u3164\uFFA0\u115F\u1160]+/gu, " ")
+    .trim();
 
 function dropPage(title: string, content: string): string {
   return `<!doctype html>
@@ -111,7 +118,6 @@ function sendDropPage(res: ServerResponse, status: number, html: string): void {
 }
 
 const MAX_DROP_FIELDS = 8;
-const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 function parseDropFields(raw: unknown): SecretDropField[] | undefined | "invalid" {
   if (raw === undefined) return undefined;
@@ -120,7 +126,7 @@ function parseDropFields(raw: unknown): SecretDropField[] | undefined | "invalid
   const seen = new Set<string>();
   for (const f of raw) {
     const key = (f as { key?: unknown })?.key;
-    if (typeof key !== "string" || !ENV_KEY_RE.test(key) || seen.has(key)) return "invalid";
+    if (typeof key !== "string" || !isPersonalCredentialEnvKey(key) || seen.has(key)) return "invalid";
     seen.add(key);
     const labelRaw = (f as { label?: unknown })?.label;
     const label = typeof labelRaw === "string" && labelRaw.trim() ? labelRaw.trim().slice(0, 80) : undefined;
@@ -188,7 +194,7 @@ async function dropLinkClaims(
   rec: SecretDropRecord,
 ): Promise<CapabilityClaims | true | null> {
   if (!rec.requiresToken) return true;
-  const capSecret = ctx.deps.capabilitySecret ?? ctx.secret;
+  const capSecret = ctx.capabilityKeys;
   const token = ctx.url.searchParams.get("t");
   if (!capSecret || !token) return null;
   const claims = await verifyCapabilityToken(token, capSecret);
@@ -268,7 +274,7 @@ function dropFormHtml(
 ${dropDisclosureHtml(rec.service, disclosure)}
 ${
   brain
-    ? `<div class="request"><p>Where conversation text goes:</p><strong>${escapeHtml(brain.label)} at ${escapeHtml(brain.endpoint)}</strong><span class="requested">QM sends recall queries to this brain and saves facts only where capture is enabled. Bound scopes: ${escapeHtml(brain.scopes.length ? brain.scopes.join(", ") : "none yet")}.</span></div>`
+    ? `<div class="request"><p>Where conversation text goes:</p><strong><code>${escapeHtml(brain.endpoint)}</code></strong><span class="requested">Named “<bdi>${escapeHtml(brain.label)}</bdi>”. ${escapeHtml(brain.changed)}</span><span class="requested">QM sends recall queries to this brain and saves facts only where capture is enabled. Bound scopes: ${escapeHtml(brain.scopes.length ? brain.scopes.join(", ") : "none yet")}.</span></div>`
     : ""
 }
 <form id=f data-drop="${escapeHtml(dropId)}">
@@ -331,8 +337,9 @@ async function brainDestination(
   if (brain.url !== target.url) return { status: 409, refused: `brain ${target.id} changed after this link was made` };
   const url = new URL(target.url);
   return {
-    label: brain.label,
+    label: brainLabel(brain.label),
     endpoint: `${url.origin}${url.pathname}`,
+    changed: `Last changed by ${brain.updatedBy}${brain.updatedByAgent ? " through the agent" : ""}, ${utcStamp(brain.updatedAt)}.`,
     scopes: record.bindings
       .filter((binding) => binding.brain === target.id)
       .map(({ scope }) => {
@@ -388,7 +395,7 @@ async function saveBrainSecret(
 }
 
 async function mintDrop(ctx: ApiCtx): Promise<void> {
-  const { res, deps, body, secret } = ctx;
+  const { res, deps, body } = ctx;
   const capability = personalCapability(ctx);
   if (!deps.keychain) return sendJson(res, 404, { error: "not_found" });
   if (!capability)
@@ -396,7 +403,7 @@ async function mintDrop(ctx: ApiCtx): Promise<void> {
       error: "unauthorized",
       message: "secret-drop mint requires an agent capability token",
     });
-  const capSecret = deps.capabilitySecret ?? secret;
+  const capSecret = ctx.capabilityKeys?.[0];
   if (!capSecret)
     return sendJson(res, 500, { error: "misconfigured", message: "no capability secret to bind the drop link with" });
   if (await botWorkInPersonsName(ctx.deps.admin.users, capability))
@@ -427,7 +434,14 @@ async function mintDrop(ctx: ApiCtx): Promise<void> {
   if (fields === "invalid") {
     return sendJson(res, 400, {
       error: "bad_request",
-      message: `fields must be 1–${MAX_DROP_FIELDS} items of { key: ENV_VAR_NAME, label?, secret? } with unique keys`,
+      message: `fields must be 1–${MAX_DROP_FIELDS} items of { key: ENV_VAR_NAME outside AGENT_*, label?, secret? } with unique keys`,
+    });
+  }
+  const envKey = typeof b.envKey === "string" ? b.envKey.trim() : "";
+  if (envKey && !isPersonalCredentialEnvKey(envKey)) {
+    return sendJson(res, 400, {
+      error: "bad_request",
+      message: `envKey ${envKey} must be a valid environment-variable name outside AGENT_*`,
     });
   }
   let ownerId = capability.actorId;
@@ -443,7 +457,7 @@ async function mintDrop(ctx: ApiCtx): Promise<void> {
     ownerId,
     orgId: configOrgId(),
     service: service.trim(),
-    ...(typeof b.envKey === "string" && b.envKey.trim() ? { envKey: b.envKey.trim() } : {}),
+    ...(envKey ? { envKey } : {}),
     ...(typeof b.host === "string" && b.host.trim() ? { host: b.host.trim() } : {}),
     ...(fields ? { fields } : {}),
     purpose: b.purpose.trim(),
@@ -456,6 +470,7 @@ async function mintDrop(ctx: ApiCtx): Promise<void> {
           ...(wantsGrant && capability.scopeVersion ? { scopeVersion: capability.scopeVersion } : {}),
           ...(dest.ok && dest.destination ? { destination: dest.destination } : {}),
           ...(capability.threadRef ? { threadRef: capability.threadRef } : {}),
+          ...(capability.runId ? { continuesRunId: capability.runId } : {}),
         }),
     requiresToken: true,
   });
@@ -584,60 +599,58 @@ async function redeemDrop(ctx: ApiCtx): Promise<void> {
   };
   if (peeked.rec.memoryBrain) return saveBrainSecret(ctx, peeked.rec, secret as string, take);
   const keychain = deps.keychain;
-  try {
-    const meta = await keychain.save({
-      ownerId: peeked.rec.ownerId,
-      service: peeked.rec.service,
-      ...(saveFields ? { fields: saveFields } : { secret: secret as string }),
-      ...(!saveFields && peeked.rec.envKey ? { envKey: peeked.rec.envKey } : {}),
-      ...(peeked.rec.host ? { host: peeked.rec.host } : {}),
-      origin: "secret-drop",
+  const meta = await keychain.save({
+    ownerId: peeked.rec.ownerId,
+    service: peeked.rec.service,
+    ...(saveFields ? { fields: saveFields } : { secret: secret as string }),
+    ...(!saveFields && peeked.rec.envKey ? { envKey: peeked.rec.envKey } : {}),
+    ...(peeked.rec.host ? { host: peeked.rec.host } : {}),
+    origin: "secret-drop",
+  });
+  const drop = await take();
+  if (!drop) return;
+  const mayShare = await dropScopeAuthorized(ctx, drop, attestation);
+  let grantId: string | undefined;
+  if (mayShare && drop.grantMode && drop.audienceScopeId) {
+    const grant = await keychain.createGrant({
+      credentialId: meta.id,
+      ownerId: drop.ownerId,
+      audienceScopeId: drop.audienceScopeId,
+      mode: drop.grantMode,
+      purpose: drop.purpose,
+      ...(attestation?.botActor ? { botActor: true } : {}),
     });
-    const drop = await take();
-    if (!drop) return;
-    const mayShare = await dropScopeAuthorized(ctx, drop, attestation);
-    let grantId: string | undefined;
-    if (mayShare && drop.grantMode && drop.audienceScopeId) {
-      const grant = await keychain.createGrant({
-        credentialId: meta.id,
+    grantId = grant.id;
+  }
+  audit(ctx, {
+    principalId: drop.ownerId,
+    action: "keychain.drop.redeem",
+    resource: `${meta.service}:${meta.id}`,
+    scopeLabel: drop.audienceScopeId ?? drop.ownerId,
+  });
+  if (mayShare && drop.audienceScopeId) {
+    void (async () => {
+      const pending = (
+        await deps.secretDrops.siblings(drop).catch(reportFailureAs("secret-drop: pending siblings", []))
+      ).map((s) => s.service);
+      await deps.fireDropResolution?.({
+        id: params.id!,
         ownerId: drop.ownerId,
-        audienceScopeId: drop.audienceScopeId,
-        mode: drop.grantMode,
+        service: meta.service,
         purpose: drop.purpose,
+        audienceScopeId: drop.audienceScopeId!,
+        ...(drop.destination ? { destination: drop.destination } : {}),
+        ...(drop.threadRef ? { threadRef: drop.threadRef } : {}),
+        ...(drop.continuesRunId ? { continuesRunId: drop.continuesRunId } : {}),
+        ...(grantId ? { grantId } : {}),
+        ...(meta.credentialHandle ? { credentialHandle: meta.credentialHandle } : {}),
+        granted: !!grantId,
+        ...(pending.length ? { pendingSiblings: pending } : {}),
         ...(attestation?.botActor ? { botActor: true } : {}),
       });
-      grantId = grant.id;
-    }
-    audit(ctx, {
-      principalId: drop.ownerId,
-      action: "keychain.drop.redeem",
-      resource: `${meta.service}:${meta.id}`,
-      scopeLabel: drop.audienceScopeId ?? drop.ownerId,
-    });
-    if (mayShare && drop.audienceScopeId) {
-      void (async () => {
-        const pending = (await deps.secretDrops.siblings(drop).catch(() => [])).map((s) => s.service);
-        await deps.fireDropResolution?.({
-          id: params.id!,
-          ownerId: drop.ownerId,
-          service: meta.service,
-          purpose: drop.purpose,
-          audienceScopeId: drop.audienceScopeId!,
-          ...(drop.destination ? { destination: drop.destination } : {}),
-          ...(drop.threadRef ? { threadRef: drop.threadRef } : {}),
-          ...(grantId ? { grantId } : {}),
-          ...(meta.credentialHandle ? { credentialHandle: meta.credentialHandle } : {}),
-          granted: !!grantId,
-          ...(pending.length ? { pendingSiblings: pending } : {}),
-          ...(attestation?.botActor ? { botActor: true } : {}),
-        });
-      })().catch((e) => swallow("secret-drop: resolution fire failed", e));
-    }
-    return sendJson(res, 200, { ok: true, credential: meta });
-  } catch (e) {
-    if (e instanceof KeychainError) return sendJson(res, e.status, { error: "keychain", message: e.message });
-    throw e;
+    })().catch((e) => swallow("secret-drop: resolution fire failed", e));
   }
+  return sendJson(res, 200, { ok: true, credential: meta });
 }
 
 export const secretDropRoutes: ReadonlyArray<Route<ApiCtx>> = [

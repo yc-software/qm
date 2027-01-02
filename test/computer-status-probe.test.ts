@@ -8,8 +8,13 @@ import type { Sandbox, SandboxHandle } from "../src/sandbox/sandbox.ts";
 const handle: SandboxHandle = { id: "h", rootDir: "/workspace" };
 const healthy = { machine: "healthy", listed: "warm", provisioned: true, guestResponsive: true };
 
-function ctxFor(sandbox: Partial<Sandbox>, provision: ToolContextDeps["provision"]) {
-  const scope = scopeId("channel", "C1");
+const scope = scopeId("channel", "C1");
+
+function ctxFor(
+  sandbox: Partial<Sandbox>,
+  provision: ToolContextDeps["provision"],
+  extra: Partial<ToolContextDeps> = {},
+) {
   return createToolContext({
     tenant: testTenant,
     sandbox: { profile: { backend: "sprites" }, ...sandbox } as unknown as Sandbox,
@@ -22,6 +27,7 @@ function ctxFor(sandbox: Partial<Sandbox>, provision: ToolContextDeps["provision
     deploy: {} as never,
     acl: {} as never,
     createdBy: "U1",
+    ...extra,
   });
 }
 
@@ -90,26 +96,11 @@ test("a probe that hangs on the real exec path reports NOT answering within the 
 });
 
 test("status for an explicit sandbox probes its exec path instead of trusting the provider", async () => {
-  const scope = scopeId("channel", "C1");
   const access = { resource: { id: "sb1", ownerScopeId: scope }, crossScope: false } as never;
-  const ctx = createToolContext({
-    tenant: testTenant,
-    sandbox: {
-      profile: { backend: "sprites" },
-      run: () => new Promise(() => {}),
-    } as unknown as Sandbox,
-    provision: async () => handle,
+  const ctx = ctxFor({ run: () => new Promise(() => {}) }, async () => handle, {
     provisionResource: async () => handle,
     accessSandboxResource: async () => access,
     sandboxResources: { status: async () => healthy } as never,
-    writableScopeId: scope,
-    readOnlyScopeIds: [],
-    commandPolicy: () => ({ mode: "denylist", rules: [] }),
-    authorizeCommand: () => false,
-    grantedHandles: [],
-    deploy: {} as never,
-    acl: {} as never,
-    createdBy: "U1",
   });
   const status = await ctx.computerStatus("sb1");
   assert.equal(status.guestResponsive, false);

@@ -6,38 +6,46 @@
   --app-serif: ui-serif, Georgia, "Times New Roman", Times, serif;
   --brand-font: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
   --sidebar-w: 280px;
+  --banner-h: calc(38px + env(safe-area-inset-top));
+  --content-primary-width: 960px;
   --text-scale: 1;
   --session-title-size: 13.5px;
-  --work-fold-space: 18px;
-  --chat-edge-space: 24px;
-  --font-12-5: 12.5px;
-  --font-13: 13px;
-  --font-13-5: 13.5px;
-  --font-14: 14px;
-  --font-15: 15px;
-  --font-16: 16px;
-  --font-17: 17px;
-  --font-18: 18px;
-  --font-19: 19px;
-  --font-20: 20px;
-  --font-21: 21px;
-  --font-22: 22px;
-  --font-24: 24px;
-  --font-26: 26px;
+  --work-fold-space: calc(18px * var(--text-scale));
+  --chat-edge-space: calc(24px * var(--text-scale));
+  --font-12-5: max(12px, 12.5px * var(--text-scale));
+  --font-13: max(12px, 13px * var(--text-scale));
+  --font-13-5: max(12px, 13.5px * var(--text-scale));
+  --font-14: max(12px, 14px * var(--text-scale));
+  --font-15: max(12px, 15px * var(--text-scale));
+  --font-16: max(12px, 16px * var(--text-scale));
+  --font-17: max(12px, 17px * var(--text-scale));
+  --font-18: max(12px, 18px * var(--text-scale));
+  --font-19: max(12px, 19px * var(--text-scale));
+  --font-20: max(12px, 20px * var(--text-scale));
+  --font-21: max(12px, 21px * var(--text-scale));
+  --font-22: max(12px, 22px * var(--text-scale));
+  --font-24: max(12px, 24px * var(--text-scale));
+  --font-26: max(12px, 26px * var(--text-scale));
+  --text-sm: calc(0.875rem * var(--text-scale));
+  --text-base: calc(1rem * var(--text-scale));
+  --text-lg: calc(1.125rem * var(--text-scale));
+  --text-xl: calc(1.25rem * var(--text-scale));
+  --text-2xl: calc(1.5rem * var(--text-scale));
+  --text-3xl: calc(1.875rem * var(--text-scale));
+  --text-4xl: calc(2.25rem * var(--text-scale));
+  --text-5xl: calc(3rem * var(--text-scale));
   --content-w: 820px;
   --radius-sm: 8px;
   --radius-md: 10px;
   --radius-lg: 16px;
-  --chat-pad: 16px;
+  --chat-pad: calc(16px * var(--text-scale));
   --composer-inset: 13px;
   --mention: #1264a3;
   --mention-bg: rgb(29 155 209 / 0.1);
   --mention-bg-hover: rgb(29 155 209 / 0.2);
   --mention-active: #1164a3;
   --chat-surface-shadow: 0 2px 5px rgb(0 0 0 / 0.08), 0 8px 24px rgb(0 0 0 / 0.1);
-  /* Height reserved at the bottom of every chat message for its own hover footer; it doubles
-     as the rhythm between message blocks. */
-  --meta-lane: 24px;
+  --meta-lane: calc(24px * var(--text-scale));
   --meta-gap: 2px;
   --ultrafast-accent: #7540bd;
   --brand-accent: #4f46e5;
@@ -63,33 +71,6 @@
     --text-scale: 0.9;
     --session-title-size: 12.5px;
     --content-w: 740px;
-    --chat-pad: 14.4px;
-    --meta-lane: 21.6px;
-    --work-fold-space: 16.2px;
-    --chat-edge-space: 21.6px;
-    --font-12-5: 12px;
-    --font-13: 12px;
-    --font-13-5: 12.15px;
-    --font-14: 12.6px;
-    --font-15: 13.5px;
-    --font-16: 14.4px;
-    --font-17: 15.3px;
-    --font-18: 16.2px;
-    --font-19: 17.1px;
-    --font-20: 18px;
-    --font-21: 18.9px;
-    --font-22: 19.8px;
-    --font-24: 21.6px;
-    --font-26: 23.4px;
-    --text-xs: 0.75rem;
-    --text-sm: 0.7875rem;
-    --text-base: 0.9rem;
-    --text-lg: 1.0125rem;
-    --text-xl: 1.125rem;
-    --text-2xl: 1.35rem;
-    --text-3xl: 1.6875rem;
-    --text-4xl: 2.025rem;
-    --text-5xl: 2.7rem;
   }
 }
 
@@ -152,7 +133,7 @@ body {
 
 .sidebar {
   anchor-name: --qm-sidebar;
-  width: var(--sidebar-w);
+  width: clamp(200px, var(--sidebar-w), 520px);
   flex-shrink: 0;
   box-sizing: border-box;
   border-right: 1px solid var(--border);
@@ -164,9 +145,6 @@ body {
   background: var(--list-bg);
   transition: width 0.18s ease;
 }
-/* Collapsed, the sidebar narrows to a rail that keeps its own toggle in flow — nothing
-   floats over the main pane, so content can never render under the reopen control.
-   Rail width = the sidebar's 8px inline padding pair + the 34px toggle. */
 .layout.sidebar-closed .sidebar {
   width: var(--rail-w);
   padding-right: 8px;
@@ -179,23 +157,16 @@ body.resizing-sidebar .sidebar {
     transition: none;
   }
 }
-/* The hidden innards keep their open-state layout (min-width) so the collapse clips them
-   instead of reflowing them; visibility drops them from focus and the accessibility tree. */
 .sidebar > :not(.brand) {
   min-width: calc(var(--sidebar-w) - 16px);
 }
 .layout.sidebar-closed .sidebar > :not(.brand):not(#sidebar-top):not(#sidebar-footer),
 .layout.sidebar-closed .brand-lockup {
-  /* Untransitioned on purpose: the hide must be instant so nothing in the closed rail
-     stays focusable or exposed to assistive tech while the width animates shut. */
   opacity: 0;
   visibility: hidden;
 }
-/* Collapsed, the nav stays in the rail as icon-only buttons (tooltips carry the
-   labels), so the rail keeps navigation instead of becoming a dead strip. */
 .layout.sidebar-closed #sidebar-top {
   min-width: 0;
-  /* Short viewports: the rail's icons scroll rather than clip out of reach. */
   min-height: 0;
   overflow-y: auto;
 }
@@ -229,12 +200,9 @@ body.resizing-sidebar .sidebar {
 }
 
 .sidebar-resize-handle {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: var(--sidebar-w);
-  width: 10px;
-  transform: translateX(-50%);
+  position: relative;
+  flex: 0 0 10px;
+  margin-inline: -5px;
   z-index: 11;
   cursor: col-resize;
   touch-action: none;
@@ -258,7 +226,7 @@ body.resizing-sidebar {
   cursor: col-resize;
   user-select: none;
 }
-.layout.sidebar-closed .sidebar-resize-handle {
+.layout.sidebar-closed:not(.bot-rail-shown) .sidebar-resize-handle {
   display: none;
 }
 
@@ -414,12 +382,21 @@ html:not([data-qm-desktop="darwin"]) .layout.sidebar-closed .history-nav {
 }
 .new-chat-nav .new-chat-menu-head {
   padding: 3px 8px 2px;
-  font-size: var(--font-12);
   color: var(--muted-foreground);
 }
-.layout.sidebar-closed .new-chat-nav .new-chat-menu-btn,
-.layout.sidebar-closed .new-chat-nav .menu-popover {
+.layout.sidebar-closed .new-chat-nav .new-chat-menu-btn {
   display: none;
+}
+.layout.sidebar-closed .new-chat-nav {
+  anchor-name: --qm-new-chat;
+}
+.layout.sidebar-closed #sidebar-top .new-chat-nav .menu-popover {
+  position: fixed;
+  position-anchor: --qm-new-chat;
+  position-area: right span-bottom;
+  position-try-fallbacks: flip-block;
+  inset: auto;
+  width: max-content;
 }
 .ephemeral-topbar .ephemeral-title {
   display: flex;
@@ -597,32 +574,6 @@ a.navrow {
   flex-shrink: 0;
   opacity: 0.65;
 }
-.session-menu-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--muted-foreground);
-  cursor: pointer;
-  opacity: 0;
-  transition:
-    opacity 0.12s ease,
-    background 0.12s ease,
-    color 0.12s ease;
-}
-.session-menu-btn:focus-visible {
-  opacity: 1;
-}
-.session-menu-btn:hover,
-.session-menu-btn:focus-visible {
-  background: var(--secondary);
-  color: var(--foreground);
-}
 .session-menu-popover {
   position: absolute;
   top: calc(100% + 4px);
@@ -794,14 +745,6 @@ a.navrow {
   padding-left: 6px;
 }
 
-.skeleton-label {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
 .skeleton :is(.dense-row, tr) {
   pointer-events: none;
 }
@@ -884,16 +827,6 @@ a.navrow {
   line-height: 1.45;
   text-wrap: pretty;
 }
-.settings-page-title {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
 @media (max-width: 720px) {
   .settings-layout.with-nav {
     grid-template-columns: minmax(0, 1fr);
@@ -936,12 +869,35 @@ a.navrow {
 .settings-row:last-child {
   border-bottom: 0;
 }
+.settings-connections {
+  display: grid;
+  gap: 12px;
+}
+.settings-connections:has(.settings-slack-account .connection-connected):has(
+    qm-onboarding-welcome .connection-connected
+  ) {
+  gap: 0;
+}
+.settings-connections .welcome-slack,
+.settings-connections .welcome-content {
+  max-width: none;
+}
+.settings-connections .welcome-content {
+  padding: 0;
+}
 .settings-slack-account qm-slack-account {
   width: 100%;
 }
-.settings-slack-account .slack-connected,
+.settings-slack-account .connection-connected,
 .settings-slack-account .welcome-slack {
   margin-bottom: 0;
+}
+.settings-connections:has(qm-onboarding-welcome .connection-connected) .settings-slack-account .connection-connected {
+  border-bottom: 0;
+  border-radius: 10px 10px 0 0;
+}
+.settings-connections:has(.settings-slack-account .connection-connected) qm-onboarding-welcome .connection-connected {
+  border-radius: 0 0 10px 10px;
 }
 .settings-row-copy {
   flex: 1 1 260px;
@@ -949,11 +905,16 @@ a.navrow {
 }
 .settings-row-title {
   font-size: var(--font-14);
+  overflow-wrap: anywhere;
 }
 .settings-row-note {
   margin-top: 2px;
   font-size: var(--font-12-5);
   color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+.settings-row-note a {
+  color: var(--foreground);
 }
 .settings-row-action {
   display: inline-flex;
@@ -991,6 +952,12 @@ a.navrow {
 .settings-choice-option.selected {
   background: var(--background);
   color: var(--foreground);
+}
+.settings-choice-option:disabled {
+  cursor: default;
+}
+.settings-choice-option:disabled:not(.selected) {
+  color: var(--muted-foreground);
 }
 .settings-theme-controls {
   display: flex;
@@ -1044,9 +1011,6 @@ a.navrow {
   flex: 1;
   min-height: 0;
   display: flex;
-  /* Chat layout (gutters, content width) is driven by this surface's own width via
-     container queries below, so a pane in the split canvas lays out by its pane size,
-     not by whatever the window happens to be. */
   container: chat / inline-size;
 }
 :is(.custom-chat-shell, .meeting-note) {
@@ -1352,11 +1316,6 @@ a.navrow {
   padding: 0;
   font: inherit;
   cursor: pointer;
-  color: var(--muted-foreground);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  flex: 0 3 auto;
 }
 .session-crumb.as-link:hover {
   color: var(--foreground);
@@ -1583,15 +1542,12 @@ a.navrow {
 
 .message-stack {
   width: min(var(--content-w), 100%);
-  /* Breathing room between the chat header and the first message. */
   padding: 16px var(--composer-inset) 0;
   min-height: 100%;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
 
-  /* The space between blocks lives in each row's reserved meta lane (see .message-row), so the
-     stack adds none of its own — a hover footer can never overhang the block below. */
   gap: 0;
 }
 .empty-stack {
@@ -1649,10 +1605,6 @@ a.navrow {
   display: flex;
   min-width: 0;
   position: relative;
-  /* A lane at the bottom of every row that belongs to that row's own hover footer. It doubles
-     as the rhythm between blocks, so reserving it costs almost no height — and because the
-     footer paints inside its own row, it can never overlay the block below (most visibly a
-     collapsed 'Worked for Ns' header). Revealing the footer still changes no layout. */
   padding-bottom: calc(var(--meta-lane) + var(--meta-gap));
 }
 .message-row[tabindex="-1"]:focus {
@@ -1703,6 +1655,9 @@ a.navrow {
 .message-stack .user-row.latest-prompt > .user-bubble {
   pointer-events: auto;
   transition: box-shadow 120ms ease;
+}
+.message-stack .user-row.latest-prompt > .send-failure {
+  pointer-events: auto;
 }
 
 .message-stack .user-row.stuck > .user-bubble {
@@ -1793,7 +1748,52 @@ a.navrow {
   left: 0;
   right: auto;
 }
+.group-chat {
+  --face-gutter: 34px;
+}
+.group-chat .others-row > :not(.inbox-avatar) {
+  margin-left: var(--face-gutter);
+}
+.group-chat .others-row > .inbox-avatar {
+  position: absolute;
+  left: 0;
+  bottom: calc(var(--meta-lane) + var(--meta-gap));
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  font-size: 10px;
+  pointer-events: auto;
+}
+.group-chat .others-row:is(.stuck, :has(+ .continued-row)) > .inbox-avatar {
+  display: none;
+}
+.group-chat .others-row.stuck > :not(.inbox-avatar) {
+  margin-left: 0;
+}
+.group-chat :is(.user-row, .assistant-row) > .speaker-label {
+  min-height: 0;
+  margin-bottom: 2px;
+  font-size: 11px;
+  color: var(--muted-foreground);
+  line-height: 1.3;
+}
+.group-chat .others-row > .speaker-label {
+  margin-left: calc(var(--face-gutter) + 12px);
+}
+.group-chat .others-row.stuck > .speaker-label {
+  margin-left: 0;
+  padding-left: 12px;
+}
+.group-chat .assistant-row > .speaker-label {
+  margin-top: 6px;
+}
 @media (min-width: 861px) and (hover: hover) {
+  .group-chat .others-row > .user-bubble {
+    max-width: calc(min(72%, 620px) - var(--face-gutter));
+  }
+  .group-chat .others-row:has(+ .continued-row) > .message-meta {
+    margin-left: 0;
+  }
   .user-row:has(+ .continued-row) {
     align-self: flex-end;
     width: fit-content;
@@ -1839,27 +1839,50 @@ a.navrow {
   flex: 0 0 20px;
   font-size: 9px;
 }
+.group-chat :is(.user-row, .assistant-row) > .speaker-label > :is(.inbox-avatar, .brand-mark) {
+  width: 14px;
+  height: 14px;
+  flex-basis: 14px;
+  border-radius: 4px;
+  font-size: 7px;
+}
 .named-user-row > .speaker-label > span[title] {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.named-user-row > .user-bubble {
+.named-user-row > .user-bubble,
+.group-chat .user-row > .user-bubble {
   padding: 8px 12px;
 }
-.named-user-row > .user-bubble > .pin-toggle {
+.named-user-row > .user-bubble > .pin-toggle,
+.group-chat .user-row > .user-bubble > .pin-toggle {
   right: 12px;
   bottom: 8px;
 }
 .named-assistant-row + .named-user-row:not(.latest-prompt) {
   margin-top: 0;
 }
-.message-stack .named-user-row.latest-prompt {
+.message-stack .named-user-row.latest-prompt,
+.group-chat .user-row.latest-prompt {
   margin-bottom: 0;
 }
 .message-stack .named-user-row.stuck > .speaker-label {
   background: var(--background);
+}
+.group-chat .named-user-row.stuck > .speaker-label {
+  padding-right: 6px;
+  border-radius: 6px;
+  box-shadow:
+    0 0 0 3px var(--background),
+    var(--chat-surface-shadow);
+}
+.assistant-row:has(> :where(.assistant-body) > :where(.message-meta.has-versions)) {
+  margin-bottom: 10px;
+}
+.assistant-row:has(> :where(.assistant-body) > :where(.message-meta.has-versions)) + .user-row:not(.latest-prompt) {
+  margin-top: 0;
 }
 
 .revision-badge {
@@ -1885,6 +1908,23 @@ a.navrow {
   text-align: center;
   padding: 2px 10px;
 }
+.system-note-row:has(> .members-note) {
+  padding-bottom: 10px;
+}
+.members-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  text-align: start;
+}
+.members-note > .group-avatar-stack > .inbox-avatar {
+  width: 16px;
+  height: 16px;
+  border-color: var(--background);
+  font-size: 7px;
+}
 .approval-record-row {
   display: block;
 }
@@ -1900,6 +1940,10 @@ a.navrow {
 }
 .approval-record-detail .ac-text {
   font-size: 1em;
+}
+.approval-record-detail .ac-tool {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .system-note-text {
   font-style: italic;
@@ -1966,11 +2010,6 @@ button.subagent-chip:hover {
   color: var(--muted-foreground);
 }
 
-/* The hover footer (timestamp + copy/fork) sits in its row's reserved bottom lane: out of flow,
-   so revealing it never reflows, but inside the row's own box, so it never paints over the next
-   block and needs no opaque backing. The lane is part of the row, so no hover bridge is needed
-   to reach it either. pointer-events (not visibility) gates interaction, so the buttons stay
-   keyboard-focusable while hidden — that is what lets :focus-within reveal the footer. */
 .message-meta {
   position: absolute;
   bottom: 0;
@@ -2001,8 +2040,6 @@ button.subagent-chip:hover {
   pointer-events: auto;
 }
 
-/* Hoverless (touch) devices can't reveal the footer, and a tap can't focus a control that
-   ignores pointer events — so there it simply stays visible in its lane. */
 @media (hover: none) {
   .message-meta {
     opacity: 1;
@@ -2013,23 +2050,6 @@ button.subagent-chip:hover {
   white-space: nowrap;
   letter-spacing: 0.01em;
   font-variant-numeric: tabular-nums;
-}
-.msg-copy {
-  width: var(--meta-lane);
-  height: var(--meta-lane);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--muted-foreground);
-  cursor: pointer;
-}
-.msg-copy:hover {
-  background: var(--secondary);
-  color: var(--foreground);
 }
 .msg-copy.copied {
   color: var(--foreground);
@@ -2470,9 +2490,6 @@ qm-markdown .tok-in {
 .file-image .file-image-size {
   display: none;
 }
-/* In a short pane, or while the message is the pinned prompt riding over the answer, an
-   image folds from the 80px thumbnail to a one-line chip: a 22px thumbnail, the name and
-   the size, the same footprint as a document chip. Hover or focus peeks at the picture. */
 @container split-pane (max-height: 480px) {
   .user-row > .message-files .file-image {
     --attachment-compact: 1;
@@ -2598,29 +2615,53 @@ qm-markdown .tok-in {
   resize: vertical;
   background: var(--background);
   color: var(--foreground);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: var(--font-12-5);
   line-height: 1.45;
 }
 .paste-dialog-text:focus {
   border-color: color-mix(in srgb, var(--foreground) 32%, var(--border));
 }
+.session-menu-btn,
+.msg-copy,
 .chip-x {
-  width: 18px;
-  height: 18px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   padding: 0;
   border: 0;
-  border-radius: 5px;
+  border-radius: 6px;
   background: transparent;
   color: var(--muted-foreground);
   cursor: pointer;
 }
+.session-menu-btn:is(:hover, :focus-visible),
+.msg-copy:hover,
 .chip-x:hover {
   background: var(--secondary);
   color: var(--foreground);
+}
+.session-menu-btn {
+  display: flex;
+  width: 26px;
+  height: 26px;
+  opacity: 0;
+  transition:
+    opacity 0.12s ease,
+    background 0.12s ease,
+    color 0.12s ease;
+}
+.session-menu-btn:focus-visible {
+  opacity: 1;
+}
+.msg-copy {
+  width: var(--meta-lane);
+  height: var(--meta-lane);
+}
+.chip-x {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
 }
 .thinking {
   border-left: 2px solid var(--border);
@@ -2835,23 +2876,6 @@ qm-markdown .tok-in {
 .reply-versions-toggle[aria-expanded="true"] > .activity-chevron {
   transform: rotate(90deg);
 }
-.work-fold > summary > .activity-chevron,
-.stopped-work > summary > .activity-chevron,
-.tool-expandable > summary > .activity-chevron {
-  transition: transform 220ms cubic-bezier(0.2, 0, 0, 1);
-}
-.work-fold[data-closing] > summary > .activity-chevron,
-.stopped-work[data-closing] > summary > .activity-chevron,
-.tool-expandable[data-closing] > summary > .activity-chevron {
-  transform: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  .work-fold > summary > .activity-chevron,
-  .stopped-work > summary > .activity-chevron,
-  .tool-expandable > summary > .activity-chevron {
-    transition: none;
-  }
-}
 .work-divider {
   height: 1px;
   background: var(--border);
@@ -2933,15 +2957,18 @@ qm-markdown .tok-in {
 .file-html-card[open] > .file-html-bar > .activity-chevron {
   transform: rotate(90deg);
 }
+:is(.work-fold, .stopped-work, .tool-expandable) > summary > .activity-chevron,
 .thinking-row > .thinking-summary > .activity-chevron,
 .file-html-card > .file-html-bar > .activity-chevron {
   transition: transform 220ms cubic-bezier(0.2, 0, 0, 1);
 }
+:is(.work-fold, .stopped-work, .tool-expandable)[data-closing] > summary > .activity-chevron,
 .thinking-row[data-closing] > .thinking-summary > .activity-chevron,
 .file-html-card[data-closing] > .file-html-bar > .activity-chevron {
   transform: none;
 }
 @media (prefers-reduced-motion: reduce) {
+  :is(.work-fold, .stopped-work, .tool-expandable) > summary > .activity-chevron,
   .thinking-row > .thinking-summary > .activity-chevron,
   .file-html-card > .file-html-bar > .activity-chevron {
     transition: none;
@@ -3087,7 +3114,7 @@ qm-markdown .tok-in {
   border-radius: 8px;
   background: var(--secondary);
   overflow: hidden;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
 }
 .code-card-foot {
   padding: 0 12px 12px;
@@ -3117,7 +3144,7 @@ qm-markdown .tok-in {
   min-width: 0;
   anchor-scope: --qm-composer;
 }
-.chat-bottom-dock :is(.composer-wrap, .slack-reply-pill) {
+.chat-bottom-dock .composer-wrap {
   anchor-name: --qm-composer;
 }
 .scroll-bottom-btn {
@@ -3478,22 +3505,28 @@ qm-markdown .tok-in {
   width: min(var(--content-w), calc(100% - 32px));
   margin: 8px auto;
 }
-.bg-activity-strip {
+.bg-activity-strip,
+.subagent-row-head,
+.subagent-row-action,
+.bg-row-head,
+.live-work-line {
   appearance: none;
   -webkit-appearance: none;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.bg-activity-strip {
   display: flex;
   align-items: center;
   gap: 6px;
   width: 100%;
   margin: 0;
   padding: 2px 0;
-  border: none;
-  background: none;
-  color: inherit;
-  font: inherit;
   font-size: var(--composer-font-size, inherit);
-  text-align: left;
-  cursor: pointer;
 }
 .bg-activity-strip:hover {
   color: var(--foreground);
@@ -3533,20 +3566,13 @@ qm-markdown .tok-in {
   border-radius: 8px;
 }
 .subagent-row-head {
-  appearance: none;
   display: flex;
   flex: 1 1 0;
   min-width: 0;
   align-items: center;
   gap: 6px;
   padding: 3px 6px;
-  border: none;
-  background: none;
-  color: inherit;
-  font: inherit;
   font-size: 12px;
-  text-align: left;
-  cursor: pointer;
   border-radius: 6px;
 }
 .subagent-row-head:hover,
@@ -3586,16 +3612,10 @@ qm-markdown .tok-in {
   color: var(--destructive);
 }
 .subagent-row-action {
-  appearance: none;
   flex: 0 0 auto;
   padding: 2px 6px;
-  border: none;
   border-radius: 6px;
-  background: none;
-  color: inherit;
-  font: inherit;
   font-size: 12px;
-  cursor: pointer;
 }
 
 .bg-panel {
@@ -3620,22 +3640,14 @@ qm-markdown .tok-in {
 }
 .bg-row-head {
   text-decoration: none;
-  appearance: none;
-  -webkit-appearance: none;
   display: flex;
   align-items: center;
   gap: 7px;
   width: 100%;
   margin: 0;
   padding: 5px 8px;
-  border: none;
   border-radius: 7px;
-  background: none;
-  color: inherit;
-  font: inherit;
   font-size: 12px;
-  text-align: left;
-  cursor: pointer;
 }
 .bg-row-head:hover {
   background: color-mix(in srgb, var(--muted-foreground) 10%, transparent);
@@ -3653,7 +3665,7 @@ qm-markdown .tok-in {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 11.5px;
 }
 .bg-row.watch .bg-row-cmd,
@@ -3669,7 +3681,7 @@ qm-markdown .tok-in {
   opacity: 0.85;
 }
 .bg-row-meta code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 10.5px;
 }
 .bg-row-toggle {
@@ -3685,7 +3697,7 @@ qm-markdown .tok-in {
   padding: 8px 10px;
   border-radius: 7px;
   background: color-mix(in srgb, var(--muted-foreground) 8%, transparent);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 11px;
   line-height: 1.45;
   white-space: pre-wrap;
@@ -3699,15 +3711,8 @@ qm-markdown .tok-in {
   color: var(--muted-foreground);
 }
 .live-work-line {
-  appearance: none;
-  -webkit-appearance: none;
   margin: 0;
   padding: 2px 0;
-  border: none;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: left;
   width: 100%;
   min-height: 24px;
   display: flex;
@@ -3716,7 +3721,6 @@ qm-markdown .tok-in {
   min-width: 0;
   font-size: max(min(12px, var(--chat-font-size)), calc(var(--chat-font-size) * var(--text-scale)));
   line-height: 1.4;
-  cursor: pointer;
   border-radius: 6px;
 }
 .live-work-line:not(.static):hover {
@@ -3782,7 +3786,7 @@ qm-markdown .tok-in {
 .assistant-body :is(markdown-block, qm-markdown).markdown-content :not(pre) > code,
 .user-bubble :is(markdown-block, qm-markdown).markdown-content :not(pre) > code,
 .pinned-strip :is(markdown-block, qm-markdown).markdown-content :not(pre) > code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 0.92em;
   padding: 1px 5px;
   border-radius: 5px;
@@ -3798,7 +3802,7 @@ qm-markdown .tok-in {
 }
 .assistant-body :is(markdown-block, qm-markdown) pre code,
 .user-bubble :is(markdown-block, qm-markdown) pre code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: max(min(12px, var(--chat-font-size)), calc(var(--chat-font-size) * var(--text-scale)));
   line-height: 1.55;
   background: none;
@@ -3842,8 +3846,7 @@ qm-draft .draft-card-body {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.assistant-body code-block[language="text"] pre,
-.user-bubble code-block[language="text"] pre {
+:is(.assistant-body, .user-bubble) code-block[language="text"] pre {
   margin: 0;
   padding: 4px 8px 8px;
   white-space: pre-wrap;
@@ -3851,22 +3854,18 @@ qm-draft .draft-card-body {
   font-size: 10px;
   line-height: 1.4;
 }
-.assistant-body code-block[language="text"] pre code,
-.user-bubble code-block[language="text"] pre code {
+:is(.assistant-body, .user-bubble) code-block[language="text"] pre code {
   font-size: 10px;
   line-height: 1.4;
 }
-.assistant-body code-block[language="text"] > div,
-.user-bubble code-block[language="text"] > div {
+:is(.assistant-body, .user-bubble) code-block[language="text"] > div {
   display: flex;
   flex-direction: column;
 }
-.assistant-body code-block[language="text"] .text-code-body,
-.user-bubble code-block[language="text"] .text-code-body {
+:is(.assistant-body, .user-bubble) code-block[language="text"] .text-code-body {
   order: 1;
 }
-.assistant-body code-block[language="text"] .text-code-footer,
-.user-bubble code-block[language="text"] .text-code-footer {
+:is(.assistant-body, .user-bubble) code-block[language="text"] .text-code-footer {
   order: 2;
   height: var(--meta-lane);
   justify-content: flex-end;
@@ -3877,25 +3876,20 @@ qm-draft .draft-card-body {
   pointer-events: none;
   transition: opacity 0.12s ease;
 }
-.assistant-body code-block[language="text"] .text-code-footer > span,
-.user-bubble code-block[language="text"] .text-code-footer > span {
+:is(.assistant-body, .user-bubble) code-block[language="text"] .text-code-footer > span {
   display: none;
 }
-.assistant-body code-block[language="text"]:hover .text-code-footer,
-.user-bubble code-block[language="text"]:hover .text-code-footer,
-.assistant-body code-block[language="text"] .text-code-footer:focus-within,
-.user-bubble code-block[language="text"] .text-code-footer:focus-within {
+:is(.assistant-body, .user-bubble) code-block[language="text"]:hover .text-code-footer,
+:is(.assistant-body, .user-bubble) code-block[language="text"] .text-code-footer:focus-within {
   opacity: 1;
   pointer-events: auto;
 }
-.assistant-body code-block[language="text"] copy-button button,
-.user-bubble code-block[language="text"] copy-button button {
+:is(.assistant-body, .user-bubble) code-block[language="text"] copy-button button {
   min-width: var(--meta-lane);
   height: var(--meta-lane);
   padding: 0;
 }
-.assistant-body code-block.text-code-collapsible[data-expanded="false"] .text-code-body,
-.user-bubble code-block.text-code-collapsible[data-expanded="false"] .text-code-body {
+:is(.assistant-body, .user-bubble) code-block.text-code-collapsible[data-expanded="false"] .text-code-body {
   max-height: 76px;
   overflow: hidden;
 }
@@ -3916,8 +3910,7 @@ qm-draft .draft-card-body {
   color: var(--foreground);
 }
 @media (hover: none) {
-  .assistant-body code-block[language="text"] .text-code-footer,
-  .user-bubble code-block[language="text"] .text-code-footer {
+  :is(.assistant-body, .user-bubble) code-block[language="text"] .text-code-footer {
     opacity: 1;
     pointer-events: auto;
   }
@@ -3944,9 +3937,6 @@ qm-draft .draft-card-body {
   width: 100%;
   min-height: 48px;
   max-height: 180px;
-  /* No scrollbar below the height cap (resizeComposer flips this to auto only once the
-     cap binds) — an autosized input that fits its content must never paint one, even
-     during the height snap after a send empties it. */
   overflow-x: hidden;
   overflow-y: hidden;
   resize: none;
@@ -4022,7 +4012,7 @@ qm-draft .draft-card-body {
 .composer-right {
   flex: none;
 }
-.composer-attach {
+:is(.composer-attach, .composer-voice-btn) {
   flex: none;
   transform: scale(0.81);
 }
@@ -4213,23 +4203,27 @@ qm-draft .draft-card-body {
   color: var(--muted-foreground);
   font-size: var(--font-13);
 }
-.send-btn {
+.send-btn,
+.stop-btn {
   width: 34px;
   height: 34px;
-  border: 0;
   border-radius: var(--radius-md);
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  cursor: pointer;
+}
+.send-btn {
+  border: 0;
   background: var(--cta);
   color: var(--cta-foreground);
-  cursor: pointer;
   transition: background 0.12s ease;
 }
 .send-btn:hover:not(:disabled) {
   background: var(--cta-hover);
 }
-.send-btn:focus-visible {
+.send-btn:focus-visible,
+.stop-btn:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--foreground) 35%, transparent);
   outline-offset: 3px;
 }
@@ -4240,26 +4234,15 @@ qm-draft .draft-card-body {
 }
 
 .stop-btn {
-  width: 34px;
-  height: 34px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   background: var(--background);
   color: var(--foreground);
-  cursor: pointer;
   transition:
     background 0.12s ease,
     opacity 0.12s ease;
 }
 .stop-btn:hover:not(:disabled) {
   background: var(--secondary);
-}
-.stop-btn:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--foreground) 35%, transparent);
-  outline-offset: 3px;
 }
 .composer-note,
 .composer-error {
@@ -4270,7 +4253,7 @@ qm-draft .draft-card-body {
 .composer-error {
   color: var(--destructive);
 }
-.composer-error.inline {
+:is(.composer-note, .composer-error).inline {
   margin: 4px 0 0;
 }
 .stopped-head {
@@ -4305,40 +4288,13 @@ summary.stopped-head:focus-visible {
 .readonly-chat .chat-scroll {
   flex: 1;
 }
-
-.impersonation-banner {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  z-index: 200;
-  height: calc(38px + env(safe-area-inset-top));
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 14px;
-  padding: env(safe-area-inset-top) max(14px, env(safe-area-inset-right)) 0 max(14px, env(safe-area-inset-left));
-  box-sizing: border-box;
-  background: var(--brand-accent);
-  color: #fff;
-  font-size: var(--font-13);
-  font-weight: 500;
-}
-.impersonation-banner b {
-  font-weight: 700;
-}
-.impersonation-banner-exit {
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-  color: #fff;
-  background: rgba(0, 0, 0, 0.18);
-  border: 1px solid rgba(255, 255, 255, 0.5);
-  border-radius: 6px;
-  padding: 4px 12px;
-}
-.impersonation-banner-exit:hover {
-  background: rgba(0, 0, 0, 0.3);
+.readonly-chat .custom-chat-shell > .composer-approval-panel {
+  flex: 0 1 auto;
+  min-height: 0;
+  box-sizing: content-box;
+  width: min(var(--content-w), calc(100% - 32px));
+  padding-inline: 6px;
+  margin: 10px auto 0;
 }
 
 .readonly-banner {
@@ -4429,6 +4385,7 @@ summary.stopped-head:focus-visible {
 }
 .slack-thread-chat .message-stack > :is(.user-row, .assistant-row) {
   position: relative;
+  top: auto;
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -4437,7 +4394,6 @@ summary.stopped-head:focus-visible {
   width: auto;
   max-width: none;
   padding: 0 0 0 48px;
-  transition: opacity 0.2s ease;
 }
 @media (hover: none) {
   .slack-thread-chat .message-stack > :is(.user-row, .assistant-row) {
@@ -4489,7 +4445,12 @@ summary.stopped-head:focus-visible {
   }
 }
 .slack-thread-chat .message-stack > .sending-row {
-  opacity: 0.5;
+  animation: ac-in 180ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .slack-thread-chat .message-stack > .sending-row {
+    animation: none;
+  }
 }
 .slack-thread-chat .message-stack > :is(.user-row, .assistant-row) > .speaker-label {
   align-items: baseline;
@@ -4525,6 +4486,9 @@ summary.stopped-head:focus-visible {
 }
 .slack-thread-chat .message-stack > .user-row > :is(.attachment-gallery, .slack-reactions, .send-failure) {
   order: 1;
+}
+.slack-thread-chat .message-stack > .user-row > .send-failure {
+  justify-content: flex-start;
 }
 .slack-thread-chat .message-stack > .user-row > .attachment-gallery {
   align-items: flex-start;
@@ -4699,7 +4663,7 @@ summary.stopped-head:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  max-width: 960px;
+  max-width: var(--content-primary-width);
   margin: 0 auto 6px;
 }
 .pane-title {
@@ -4714,13 +4678,13 @@ summary.stopped-head:focus-visible {
   gap: 8px;
 }
 .pane .status {
-  max-width: 960px;
+  max-width: var(--content-primary-width);
   margin: 0 auto 16px;
   font-size: var(--font-13);
   color: var(--muted-foreground);
 }
 .grid {
-  max-width: 960px;
+  max-width: var(--content-primary-width);
   margin: 12px auto 0;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
@@ -4852,8 +4816,6 @@ a.connector-widget:focus-visible {
 }
 .card .actions a.btn {
   text-decoration: none;
-  display: inline-flex;
-  align-items: center;
 }
 .badge.ok {
   color: var(--foreground);
@@ -4874,7 +4836,7 @@ a.connector-widget:focus-visible {
 }
 
 .memory-editor {
-  max-width: 960px;
+  max-width: var(--content-primary-width);
   margin: 12px auto 0;
   display: flex;
   flex-direction: column;
@@ -4901,10 +4863,6 @@ a.connector-widget:focus-visible {
 .memory-fact.editing {
   flex-direction: column;
   align-items: stretch;
-}
-.memory-text:focus {
-  outline: 2px solid var(--border);
-  outline-offset: 1px;
 }
 .memory-text:disabled {
   opacity: 0.6;
@@ -4967,8 +4925,6 @@ a.connector-widget:focus-visible {
   gap: 12px;
 }
 .resource-heading .btn {
-  display: inline-flex;
-  align-items: center;
   gap: 7px;
 }
 .resource-heading > .actions {
@@ -4985,7 +4941,7 @@ a.connector-widget:focus-visible {
 }
 .copyrow .mono {
   flex: 1;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
   padding: 8px 11px;
   border: 1px solid var(--border);
@@ -5025,6 +4981,7 @@ a.connector-widget:focus-visible {
 }
 .resource-form input:focus,
 .resource-form textarea:focus,
+.memory-text:focus,
 .signin input:focus {
   outline: 2px solid var(--border);
   outline-offset: 1px;
@@ -5055,6 +5012,12 @@ a.connector-widget:focus-visible {
   font-weight: 400;
   color: var(--muted-foreground);
   margin-bottom: 4px;
+}
+.field-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
 }
 .field .value {
   font-size: var(--font-13);
@@ -5241,19 +5204,12 @@ a.connector-widget:focus-visible {
   }
 }
 
-.context-detail-actions,
 .project-dialog-actions {
   display: flex;
   align-items: center;
   gap: 8px;
-}
-.project-create-button,
-.context-add-member,
-.project-dialog-actions .btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
+  justify-content: flex-end;
+  margin-top: 14px;
 }
 
 .cron-edit-dialog {
@@ -5719,7 +5675,7 @@ a.connector-widget:focus-visible {
   font-size: var(--font-12-5);
 }
 .cron-id {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 11.5px;
 }
 @media (max-width: 560px) {
@@ -5755,7 +5711,7 @@ a.connector-widget:focus-visible {
   flex: none;
 }
 .project-list {
-  width: min(960px, 100%);
+  width: min(var(--content-primary-width), 100%);
   margin: 0 auto;
 }
 .project-group {
@@ -5822,7 +5778,7 @@ a.connector-widget:focus-visible {
   text-overflow: ellipsis;
 }
 .project-empty {
-  max-width: 960px;
+  max-width: var(--content-primary-width);
   margin: 12px auto 0;
   border: 1px dashed var(--border);
   box-sizing: border-box;
@@ -5834,7 +5790,7 @@ a.connector-widget:focus-visible {
   font-size: var(--font-13);
 }
 .list-toolbar {
-  width: min(960px, 100%);
+  width: min(var(--content-primary-width), 100%);
   margin: 14px auto;
   display: flex;
   align-items: end;
@@ -5870,7 +5826,7 @@ a.connector-widget:focus-visible {
   min-width: 124px;
 }
 .resource-tabs {
-  width: min(960px, 100%);
+  width: min(var(--content-primary-width), 100%);
   margin: 16px auto 0;
   display: flex;
   gap: 4px;
@@ -5914,7 +5870,7 @@ a.connector-widget:focus-visible {
   color: var(--foreground);
 }
 .list-groups {
-  width: min(960px, 100%);
+  width: min(var(--content-primary-width), 100%);
   margin-inline: auto;
 }
 .list-group {
@@ -5929,11 +5885,6 @@ a.connector-widget:focus-visible {
   color: var(--muted-foreground);
   font-size: 12px;
   font-weight: 600;
-}
-.app-row {
-  position: relative;
-  align-items: center;
-  gap: 12px;
 }
 .file-grid {
   display: grid;
@@ -5963,13 +5914,9 @@ a.file-card:hover {
   font-size: 11px;
 }
 .list-footer {
-  width: min(960px, 100%);
+  width: min(var(--content-primary-width), 100%);
   margin: 14px auto;
   text-align: center;
-}
-.app-row-actions {
-  display: inline-flex;
-  gap: 3px;
 }
 .app-detail {
   width: min(540px, calc(100vw - 32px));
@@ -6056,6 +6003,9 @@ a.file-card:hover {
   flex-shrink: 0;
 }
 .context-detail-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   flex-shrink: 0;
   flex-wrap: wrap;
   justify-content: flex-end;
@@ -6227,11 +6177,6 @@ a.file-card:hover {
   cursor: default;
   opacity: 0.45;
 }
-.project-member-picker {
-  width: min(440px, 100%);
-  margin-top: 12px;
-}
-.project-member-picker > label,
 .project-name-field > span {
   display: block;
   margin-bottom: 6px;
@@ -6317,8 +6262,6 @@ a.file-card:hover {
   background: color-mix(in srgb, var(--scrim) 28%, transparent);
 }
 .project-dialog {
-  /* Tailwind's preflight zeroes every margin, which strips the UA centering from
-     modal dialogs — restore it so showModal() opens centered, not top-left. */
   margin: auto;
   width: min(440px, 100%);
   max-height: calc(100vh - var(--dialog-pad-top) - var(--dialog-pad-bottom));
@@ -6364,10 +6307,6 @@ a.file-card:hover {
 .project-name-field input:focus {
   border-color: color-mix(in srgb, var(--foreground) 32%, var(--border));
 }
-.project-dialog-actions {
-  justify-content: flex-end;
-  margin-top: 14px;
-}
 @media (max-width: 620px) {
   .context-detail-head {
     flex-wrap: wrap;
@@ -6387,14 +6326,6 @@ a.file-card:hover {
   }
 }
 @media (max-width: 430px) {
-  .project-create-button span {
-    display: none;
-  }
-  .project-create-button {
-    width: 44px;
-    height: 44px;
-    padding: 0;
-  }
   .context-detail-actions {
     padding-left: 0;
   }
@@ -6415,9 +6346,6 @@ a.file-card:hover {
   background: var(--background);
   transition: background 0.12s ease;
 }
-.context-session-item:hover {
-  background: var(--secondary);
-}
 .context-session-item > .context-session-row {
   flex: 1 1 auto;
   min-width: 0;
@@ -6434,7 +6362,8 @@ a.file-card:hover {
     transition: none;
   }
 }
-.context-session-row {
+.context-session-row,
+.context-resource-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -6443,11 +6372,17 @@ a.file-card:hover {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--background);
-  font: inherit;
   text-align: left;
+}
+.context-session-row {
+  font: inherit;
   cursor: pointer;
   transition: background 0.12s ease;
 }
+.context-resource-row {
+  cursor: default;
+}
+.context-session-item:hover,
 .context-session-row:hover {
   background: var(--secondary);
 }
@@ -6467,10 +6402,6 @@ a.file-card:hover {
   font-size: 12px;
   color: var(--muted-foreground);
 }
-
-.context-resource-row {
-  cursor: default;
-}
 .context-resource-row .context-session-title {
   flex: 1 1 auto;
 }
@@ -6479,9 +6410,6 @@ a.file-card:hover {
   flex-wrap: wrap;
   justify-content: flex-end;
   row-gap: 4px;
-}
-.context-resource-row:hover {
-  background: var(--background);
 }
 .context-resource-link {
   color: var(--foreground);
@@ -6510,9 +6438,6 @@ a.file-card:hover {
   font-size: var(--font-13);
   cursor: pointer;
 }
-.context-resource-action:hover:not(:disabled) {
-  background: var(--background);
-}
 .context-resource-action.danger:hover:not(:disabled) {
   border-color: var(--destructive);
   color: var(--destructive);
@@ -6528,7 +6453,7 @@ a.file-card:hover {
   grid-template-rows: minmax(36px, auto);
   align-items: center;
   gap: 12px;
-  max-width: 960px;
+  max-width: var(--content-primary-width);
   margin: 0 auto 4px;
 }
 .list-page-head > .list-search {
@@ -6572,7 +6497,7 @@ a.file-card:hover {
   display: flex;
   align-items: center;
   gap: 8px;
-  max-width: 960px;
+  max-width: var(--content-primary-width);
   margin: 12px auto 4px;
   padding: 0 12px;
   height: 42px;
@@ -6601,7 +6526,7 @@ a.file-card:hover {
 }
 
 .list-rows {
-  max-width: 960px;
+  max-width: var(--content-primary-width);
   margin: 6px auto 0;
   display: flex;
   flex-direction: column;
@@ -6688,6 +6613,7 @@ a.file-card:hover {
   opacity: 0.72;
 }
 .app-row {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
@@ -6830,7 +6756,7 @@ a.file-card:hover {
   white-space: nowrap;
   margin-top: 5px;
   color: var(--muted-foreground);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: var(--font-12-5);
 }
 .app-detail-section {
@@ -6987,7 +6913,7 @@ a.file-card:hover {
   border-radius: var(--radius-sm);
   background: var(--background);
   color: var(--muted-foreground);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
 }
 .app-slug-input:focus-within {
@@ -7041,7 +6967,6 @@ a.file-card:hover {
   font-size: var(--font-13-5);
   line-height: 1.5;
 }
-.app-toast,
 .action-toast {
   position: fixed;
   right: 20px;
@@ -7058,12 +6983,10 @@ a.file-card:hover {
   color: var(--background);
   font-size: var(--font-13);
 }
-.app-toast > span,
 .action-toast > span {
   min-width: 0;
   flex: 1;
 }
-.app-toast > button:not(.icon-btn),
 .action-toast > button:not(.icon-btn) {
   border: 0;
   background: transparent;
@@ -7072,7 +6995,6 @@ a.file-card:hover {
   font-weight: 700;
   cursor: pointer;
 }
-.app-toast .icon-btn,
 .action-toast .icon-btn {
   color: inherit;
 }
@@ -7341,24 +7263,6 @@ a.file-card:hover {
   flex-wrap: wrap;
   gap: 10px;
 }
-.project-slack-form {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.project-slack-actions {
-  display: flex;
-  gap: 8px;
-}
-.project-slack .project-slack-link {
-  align-self: flex-start;
-}
-.context-hint {
-  margin: 8px 0 0;
-  color: var(--muted-foreground);
-  font-size: 12px;
-  line-height: 1.45;
-}
 .context-model .loadout-control {
   align-self: flex-start;
   max-width: 100%;
@@ -7474,20 +7378,18 @@ h3.ambient-field-label {
   color: var(--foreground);
   font: inherit;
   font-size: var(--font-12-5);
+  min-width: 0;
+  flex: 1;
+  padding: 7px 9px;
 }
 .ambient-bot-id {
   color: var(--muted-foreground);
-  font-size: var(--font-12);
+  font-size: inherit;
 }
 .ambient-bot-add {
   display: flex;
   gap: 8px;
   align-items: center;
-}
-.ambient-bot-add input {
-  min-width: 0;
-  flex: 1;
-  padding: 7px 9px;
 }
 .ambient-policy .empty.compact {
   margin: 0;
@@ -7577,9 +7479,6 @@ h3.ambient-field-label {
   --dv-drag-over-background-color: color-mix(in srgb, var(--primary) 20%, transparent);
   --dv-drag-over-border-color: color-mix(in srgb, var(--primary) 55%, var(--border));
   --dv-group-view-background-color: var(--sidebar-bg);
-  /* dockview paints tab bg/fg through these (an undefined one computes to transparent and
-     beats plain overrides) — chromeless defaults here, the segmented-chip look scoped to
-     multi-tab groups below. */
   --dv-activegroup-visiblepanel-tab-background-color: transparent;
   --dv-inactivegroup-visiblepanel-tab-background-color: transparent;
   --dv-activegroup-hiddenpanel-tab-background-color: transparent;
@@ -7614,7 +7513,6 @@ h3.ambient-field-label {
   font-family: var(--app-font);
 }
 
-/* Empty auxiliary action containers must not occupy a flex-gap slot. */
 .dockview-theme-qm .dv-pre-actions-container:empty,
 .dockview-theme-qm .dv-left-actions-container:empty {
   display: none;
@@ -7650,10 +7548,6 @@ h3.ambient-field-label {
   display: none;
 }
 
-/* A lone tab is today's header: title 10px from the strip edge, no chip chrome, and the
-   per-tab close yields to the group's own close button. dockview pins every tab at
-   `flex-shrink: 0`, which in a pane too narrow for its title hard-clips the text mid-word
-   against the action buttons — let tabs give way instead so the title ellipsizes. */
 .dockview-theme-qm .dv-tab {
   padding: 0;
   background: transparent;
@@ -7826,8 +7720,6 @@ h3.ambient-field-label {
   }
 }
 
-/* Single-header multiview: the pane title is a scope / title breadcrumb, and the
-   chat's project tools live behind the header's own overflow menu. */
 .split-pane-crumb {
   flex: 0 1 auto;
   overflow: hidden;
@@ -7859,7 +7751,6 @@ h3.ambient-field-label {
   z-index: 60;
 }
 
-/* In the strip the shared hover wash needs to differ from the strip's own background. */
 .dockview-theme-qm .dv-tabs-and-actions-container .icon-btn:hover {
   background: color-mix(in srgb, var(--foreground) 7%, var(--secondary));
 }
@@ -8241,15 +8132,10 @@ h3.ambient-field-label {
   display: none;
 }
 
-/* The chat's column width and gutters follow the surface's own width (window or pane),
-   never the window's size — resizing the window must not flip a pane's alignment. */
 @container chat (max-width: 860px) {
   .custom-chat-shell {
     --content-w: 100%;
   }
-  /* Mid-width surfaces: the floating composer/dock hug the full-width column with 16px
-     side margins, but must still clear the device safe areas — the 10px variant below
-     only kicks in at <=470px, so the insets need a floor here too. */
   .composer-wrap {
     width: auto;
     margin-right: max(16px, calc(10px + env(safe-area-inset-right)));
@@ -8266,8 +8152,6 @@ h3.ambient-field-label {
   .custom-chat-shell {
     --chat-pad: 10px;
   }
-  /* The floating composer/dock margins pair with the full-bleed 14px chat pad and must
-     follow the surface's width too, or a window resize misaligns them with the column. */
   .composer-wrap {
     margin-right: calc(10px + env(safe-area-inset-right));
     margin-bottom: calc(10px + env(safe-area-inset-bottom));
@@ -8425,7 +8309,6 @@ h3.ambient-field-label {
   display: none;
 }
 .content-wide-page {
-  --content-primary-width: 960px;
   --content-aside-width: 330px;
   --content-gap: 18px;
   --content-wide-width: calc(var(--content-primary-width) + var(--content-gap) + var(--content-aside-width));
@@ -8518,9 +8401,6 @@ h3.ambient-field-label {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  height: 100%;
-}
-.inbox-pane-host .inbox-surface {
   height: 100%;
 }
 .inbox-toolbar {
@@ -8944,8 +8824,7 @@ h3.ambient-field-label {
 .src-gmail .inbox-item-glyph {
   color: var(--cta);
 }
-:root.dark .src-gmail .inbox-item-glyph,
-.dark .src-gmail .inbox-item-glyph {
+:root.dark .src-gmail .inbox-item-glyph {
   color: oklch(0.8 0.07 250);
 }
 .inbox-item-main {
@@ -8967,13 +8846,7 @@ h3.ambient-field-label {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.inbox-item-sub {
-  color: var(--muted-foreground);
-  font-size: var(--font-12-5);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
+.inbox-item-sub,
 .inbox-item-snippet {
   color: var(--muted-foreground);
   font-size: var(--font-12-5);
@@ -9029,13 +8902,11 @@ h3.ambient-field-label {
   background: var(--secondary);
   color: var(--muted-foreground);
 }
-:root.dark .inbox-avatar,
-.dark .inbox-avatar {
+:root.dark .inbox-avatar {
   background: oklch(0.37 0.06 var(--avatar-hue, 250));
   color: oklch(0.91 0.045 var(--avatar-hue, 250));
 }
-:root.dark .inbox-avatar.more,
-.dark .inbox-avatar.more {
+:root.dark .inbox-avatar.more {
   background: var(--secondary);
   color: var(--muted-foreground);
 }
@@ -9540,8 +9411,7 @@ h3.ambient-field-label {
   background: color-mix(in srgb, oklch(0.85 0.16 90) 45%, transparent);
   font-weight: 500;
 }
-:root.dark .slack-mention.self,
-.dark .slack-mention.self {
+:root.dark .slack-mention.self {
   color: var(--foreground);
   background: color-mix(in srgb, oklch(0.85 0.16 90) 28%, transparent);
 }
@@ -9576,6 +9446,7 @@ h3.ambient-field-label {
 .inbox-chat-composer {
   flex: 0 0 auto;
   min-width: 0;
+  container: inbox-composer / inline-size;
 }
 .inbox-chat-composer .composer-wrap {
   width: 100%;
@@ -10345,7 +10216,6 @@ h3.ambient-field-label {
     margin: 0;
     padding: 18px 10px calc(10px + env(safe-area-inset-bottom));
     border-radius: 20px 20px 0 0;
-    border-bottom: 0;
     transform: none !important;
     border: 1px solid var(--border);
     border-bottom: 0;
@@ -10390,9 +10260,6 @@ h3.ambient-field-label {
     letter-spacing: 0.04em;
     color: var(--muted-foreground);
   }
-}
-
-@media (max-width: 860px) {
   :where(html:not(.desktop-embed)) .custom-chat-shell.empty-chat {
     grid-template-rows: minmax(0, 1fr) auto;
   }
@@ -10411,9 +10278,6 @@ h3.ambient-field-label {
   :where(html:not(.desktop-embed)) .user-pill {
     min-height: 44px;
   }
-}
-
-@media (max-width: 860px) {
   :where(html:not(.desktop-embed)) .file-chip {
     min-height: 44px;
     font-size: 15px;
@@ -10422,18 +10286,12 @@ h3.ambient-field-label {
     min-width: 44px;
     min-height: 44px;
   }
-}
-
-@media (max-width: 860px) {
   :where(html:not(.desktop-embed)) .field-select > select,
   :where(html:not(.desktop-embed)) .field-select.compact > select {
     min-height: 42px;
     font-size: 15px;
     border-radius: 10px;
   }
-}
-
-@media (max-width: 860px) {
   :where(html:not(.desktop-embed)) .chip-x {
     width: 32px;
     height: 32px;
@@ -10453,8 +10311,6 @@ h3.ambient-field-label {
     height: 34px;
     border-radius: 8px;
   }
-}
-@media (max-width: 860px) {
   :where(html:not(.desktop-embed)) .slash-option {
     min-height: 44px;
     font-size: 15px;
@@ -10470,26 +10326,6 @@ h3.ambient-field-label {
     -webkit-user-select: none;
     user-select: none;
   }
-}
-
-@media (max-width: 860px) and (max-height: 520px) {
-  :where(html:not(.desktop-embed)) .sidebar {
-    overflow-y: auto;
-    -webkit-overflow-scrolling: touch;
-  }
-  :where(html:not(.desktop-embed)) .sidebar > .brand,
-  :where(html:not(.desktop-embed)) .sidebar > #sidebar-top,
-  :where(html:not(.desktop-embed)) .sidebar > #sidebar-footer {
-    flex: none;
-  }
-  :where(html:not(.desktop-embed)) .sidebar .list {
-    flex: none;
-    min-height: 120px;
-    overflow: visible;
-  }
-}
-
-@media (max-width: 860px) {
   :where(html:not(.desktop-embed)) .pane .session-topbar {
     margin: calc(-50px - var(--surface-safe-top)) calc(-1 * max(14px, env(safe-area-inset-right))) 12px
       calc(-1 * max(14px, env(safe-area-inset-left)));
@@ -10497,7 +10333,9 @@ h3.ambient-field-label {
   }
 
   :where(html:not(.desktop-embed)) .pane > .context-back:first-child,
-  :where(html:not(.desktop-embed)) .pane > :first-child > .context-back:first-child {
+  :where(html:not(.desktop-embed)) .pane > :first-child > .context-back:first-child,
+  :where(html:not(.desktop-embed)) .resource-pane > :first-child > .context-back:first-child,
+  :where(html:not(.desktop-embed)) .pane .context-detail > .context-back:first-child {
     margin-left: 48px;
     margin-top: -44px;
   }
@@ -10516,16 +10354,9 @@ h3.ambient-field-label {
     min-height: 40px;
     padding: 0 8px;
   }
-}
-
-@media (max-width: 860px) {
   :where(html:not(.desktop-embed)) .resource-pane {
     padding: calc(50px + var(--surface-safe-top)) max(14px, env(safe-area-inset-right))
       calc(32px + env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
-  }
-  :where(html:not(.desktop-embed)) .resource-pane > :first-child > .context-back:first-child {
-    margin-left: 48px;
-    margin-top: -44px;
   }
   :where(html:not(.desktop-embed)) .resource-pane button.btn,
   :where(html:not(.desktop-embed)) .resource-pane a.btn,
@@ -10542,10 +10373,20 @@ h3.ambient-field-label {
   }
 }
 
-@media (max-width: 860px) {
-  :where(html:not(.desktop-embed)) .pane .context-detail > .context-back:first-child {
-    margin-left: 48px;
-    margin-top: -44px;
+@media (max-width: 860px) and (max-height: 520px) {
+  :where(html:not(.desktop-embed)) .sidebar {
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  :where(html:not(.desktop-embed)) .sidebar > .brand,
+  :where(html:not(.desktop-embed)) .sidebar > #sidebar-top,
+  :where(html:not(.desktop-embed)) .sidebar > #sidebar-footer {
+    flex: none;
+  }
+  :where(html:not(.desktop-embed)) .sidebar .list {
+    flex: none;
+    min-height: 120px;
+    overflow: visible;
   }
 }
 
@@ -10698,7 +10539,7 @@ h3.ambient-field-label {
   left: 0;
   right: 0;
   z-index: 200;
-  height: calc(38px + env(safe-area-inset-top));
+  height: var(--banner-h);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -10744,9 +10585,9 @@ h3.ambient-field-label {
 }
 .layout.bannered {
   --surface-safe-top: 0px;
-  height: calc(100vh - 38px - env(safe-area-inset-top));
-  height: calc(100dvh - 38px - env(safe-area-inset-top));
-  margin-top: calc(38px + env(safe-area-inset-top));
+  height: calc(100vh - var(--banner-h));
+  height: calc(100dvh - var(--banner-h));
+  margin-top: var(--banner-h);
 }
 
 @media (max-width: 860px), (hover: none) and (pointer: coarse) {
@@ -10757,10 +10598,9 @@ h3.ambient-field-label {
     transform: translateY(var(--vv-top, 0px));
   }
   :where(html:not(.desktop-embed)) .layout.bannered {
-    height: calc(var(--vvh, 100dvh) - 38px - env(safe-area-inset-top));
+    height: calc(var(--vvh, 100dvh) - var(--banner-h));
   }
-  :where(html:not(.desktop-embed)) .top-banner,
-  :where(html:not(.desktop-embed)) .impersonation-banner {
+  :where(html:not(.desktop-embed)) .top-banner {
     transform: translateY(var(--vv-top, 0px));
   }
   :where(html:not(.desktop-embed)) .composer-input,
@@ -11166,6 +11006,20 @@ body.app-edit-embed .main {
   gap: 10px;
   min-width: 0;
 }
+.permission-bot-links {
+  display: inline-flex;
+  gap: 2px;
+  opacity: 0;
+}
+.permission-row:hover .permission-bot-links,
+.permission-row:focus-within .permission-bot-links {
+  opacity: 1;
+}
+@media (hover: none) {
+  .permission-bot-links {
+    opacity: 1;
+  }
+}
 .permission-row {
   min-height: 48px;
 }
@@ -11425,10 +11279,10 @@ body.app-edit-embed .main {
 .split-canvas:not(.single-pane) .composer-wrap .composer-toolbar :is(.icon-btn, .send-btn, .stop-btn) {
   width: var(--composer-control-size);
 }
-.split-canvas:not(.single-pane) .composer-wrap .composer-attach {
+.split-canvas:not(.single-pane) .composer-wrap :is(.composer-attach, .composer-voice-btn) {
   transform: none;
 }
-.split-canvas:not(.single-pane) .composer-wrap .composer-attach svg {
+.split-canvas:not(.single-pane) .composer-wrap :is(.composer-attach, .composer-voice-btn) svg {
   width: 12px;
   height: 12px;
 }
@@ -11514,7 +11368,7 @@ body.app-edit-embed .main {
 }
 .inbox-subject-key {
   flex: none;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 11px;
 }
 .inbox-subject-text {
@@ -11832,9 +11686,6 @@ body.app-edit-embed .main {
   color: var(--foreground);
 }
 
-/* The wrapper draws no box of its own, so a steer that is the latest prompt sticks against the
-   scroller like any other prompt (a sticky row is confined to its parent's box) and releases
-   where the assistant turn it steered ends. */
 .inline-steer {
   display: contents;
 }
@@ -12004,7 +11855,6 @@ body.app-edit-embed .main {
   font-size: var(--font-12-5);
 }
 
-/* Project icons: one emoji or a workspace custom emoji in place of the folder. */
 .project-icon {
   display: inline-flex;
   align-items: center;
@@ -12020,19 +11870,6 @@ body.app-edit-embed .main {
   width: 100%;
   height: 100%;
   object-fit: contain;
-}
-.context-glyph:has(.project-icon) {
-  background: transparent;
-}
-.project-icon-trigger {
-  border: 0;
-  padding: 0;
-  cursor: pointer;
-  transition: background 0.12s ease;
-}
-.project-icon-trigger:hover,
-.project-icon-trigger:focus-visible {
-  background: var(--secondary);
 }
 .project-icon-picker {
   position: fixed;
@@ -12140,7 +11977,7 @@ body.app-edit-embed .main {
 }
 .project-icon-section {
   padding: 10px 6px 4px;
-  font-size: var(--font-12, 12px);
+  font-size: 12px;
   font-weight: 500;
   color: var(--muted-foreground);
 }
@@ -12223,8 +12060,8 @@ body.app-edit-embed .main {
   background: var(--muted);
   color: var(--muted-foreground);
 }
-.persona-row-actions .persona-action,
-.persona-detail-actions .persona-action {
+.persona-detail-actions .persona-action,
+.persona-section-actions .persona-action {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -12399,11 +12236,6 @@ body.app-edit-embed .main {
   flex-wrap: wrap;
   gap: 6px;
 }
-.persona-section-actions .persona-action {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
 .persona-empty {
   padding: 10px 12px;
   border: 1px dashed var(--border);
@@ -12521,12 +12353,10 @@ html.app-share-embed body {
   background: transparent;
 }
 
-/* Titled settings sections (settings-layout.ts): a heading with an optional note and action, over a
-   rounded card of rows. General and Credentials use them. */
 .settings-sections {
   display: grid;
   gap: 28px;
-  max-width: 960px;
+  max-width: var(--content-primary-width);
   margin: 0 auto;
 }
 .settings-stack {
@@ -12550,8 +12380,12 @@ html.app-share-embed body {
   color: var(--muted-foreground);
   font-size: var(--font-12-5);
 }
-.settings-section-head > a {
+.settings-section-head > :is(a, .btn) {
   margin-left: auto;
+}
+.settings-section-head:has(> :is(a, .btn)) > span {
+  order: 1;
+  flex-basis: 100%;
 }
 .settings-card {
   border: 1px solid color-mix(in srgb, var(--foreground) 9%, var(--background));
@@ -12569,7 +12403,17 @@ html.dark .settings-card {
   border-bottom: 0;
 }
 
-/* The one switch (switch.ts): white knob on a quiet track, the accent colour when on. */
+.settings-switch {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+.settings-switch:disabled {
+  cursor: default;
+}
+
 .qm-switch {
   position: relative;
   display: inline-block;
@@ -12618,33 +12462,20 @@ button:disabled .qm-switch {
   }
 }
 
-/* Settings page title, and General's sections. Desktop only: narrow screens keep General as a flat
-   list of rows, in the same order. */
 @media (min-width: 721px) {
   .settings-general {
     display: grid;
     gap: 28px;
-    max-width: 960px;
+    max-width: var(--content-primary-width);
     margin: 0 auto;
   }
   .settings-page-head {
-    max-width: 960px;
+    max-width: var(--content-primary-width);
     margin: 0 auto 28px;
     font-size: var(--font-24);
     font-weight: 600;
     letter-spacing: -0.01em;
     line-height: 1.2;
-  }
-  .settings-connections {
-    display: grid;
-    gap: 12px;
-  }
-  .settings-connections .welcome-slack,
-  .settings-connections .welcome-content {
-    max-width: none;
-  }
-  .settings-connections .welcome-content {
-    padding: 0;
   }
   .settings-connections .welcome-slack,
   .settings-connections .welcome-load,
@@ -12672,12 +12503,8 @@ button:disabled .qm-switch {
   .settings-general .settings-card > .settings-row:last-child {
     border-bottom: 0;
   }
-  .settings-general .settings-section:not(:last-child) .settings-row:last-child,
-  .settings-connections > .settings-slack-account {
+  .settings-general .settings-section:not(:last-child) .settings-row:last-child {
     border-bottom: 1px solid var(--border);
-  }
-  .settings-connections > * {
-    padding: 16px 2px;
   }
 }
 
@@ -12826,6 +12653,24 @@ button:disabled .qm-switch {
   font-weight: 600;
   color: var(--foreground);
 }
+.ac-head:has(.ac-asker) {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.ac-eyebrow:has(.ac-asker),
+.ac-eyebrow:has(.ac-asker) ~ .ac-tool {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.ac-eyebrow:has(.ac-asker) ~ .ac-dismiss {
+  flex: none;
+  white-space: nowrap;
+}
+.ac-asker {
+  color: var(--foreground);
+}
 .ac-tool {
   min-width: 0;
   overflow: hidden;
@@ -12922,6 +12767,7 @@ button:disabled .qm-switch {
   margin-top: 8px;
   font-size: 0.93em;
   color: var(--muted-foreground);
+  overflow-wrap: anywhere;
 }
 .ac-note > code {
   font-family: var(--font-mono);
@@ -12959,13 +12805,45 @@ button:disabled .qm-switch {
   max-height: 200px;
   overflow-y: auto;
 }
-.ac-scopes {
+.ac-grant {
   display: flex;
-  gap: 6px;
-  margin: 10px 0 0 -6px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-top: 14px;
+}
+.ac-grant:has(.settings-choice-option:disabled) {
+  opacity: 0.58;
+}
+.ac-grant .settings-choice {
+  flex: none;
+}
+.ac-grant .settings-choice-option {
+  padding: 4px 10px;
   font-size: 0.93em;
 }
-.ac-scopes button,
+.ac-grant .settings-choice-option.selected {
+  box-shadow: 0 0 0 1px var(--ac-rule);
+}
+.ac-grant-note {
+  flex: 1 1 16em;
+  min-width: 0;
+  font-size: 0.93em;
+  color: var(--muted-foreground);
+  text-wrap: pretty;
+}
+.ac-grant-note > b {
+  font-weight: 500;
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+}
+.ac-caution {
+  display: inline-flex;
+  color: var(--warning);
+}
+.ac-grant-note > .ac-caution {
+  display: inline;
+}
 .ac-dismiss {
   padding: 4px 6px;
   border: 0;
@@ -12973,13 +12851,10 @@ button:disabled .qm-switch {
   background: none;
   color: var(--muted-foreground);
   font: inherit;
+  font-size: 0.93em;
+  margin: -4px -6px 0 auto;
   cursor: pointer;
 }
-.ac-scopes button {
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-.ac-scopes button:hover:not(:disabled),
 .ac-dismiss:hover:not(:disabled) {
   color: var(--foreground);
 }
@@ -13017,10 +12892,6 @@ button:disabled .qm-switch {
   margin: 6px 0 0;
   padding: 0;
   list-style: none;
-}
-.ac-dismiss {
-  margin: -4px -6px 0 auto;
-  font-size: 0.93em;
 }
 .ac-item {
   display: grid;
@@ -13072,8 +12943,31 @@ button:disabled .qm-switch {
 }
 .ac-summary-top .ac-tool {
   flex: none;
+  max-width: 50%;
   margin-left: auto;
   font-size: 0.81em;
+}
+.ac-summary-top .ac-asker {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow-wrap: anywhere;
+  font-size: 0.81em;
+  color: var(--muted-foreground);
+}
+.ac-summary-top .ac-asker ~ .ac-tool {
+  flex: 0 1 auto;
+  overflow-wrap: anywhere;
+}
+.ac-item details[open] .ac-summary-top:has(.ac-asker) {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+.ac-item details[open] .ac-summary-top .ac-tool {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .ac-item-title {
   flex: 0 1 auto;
@@ -13099,7 +12993,9 @@ button:disabled .qm-switch {
 .ac-item details[open] > summary > svg {
   transform: rotate(90deg);
 }
-.ac-item details[open] .ac-item-title {
+.ac-item details[open] .ac-item-title,
+.ac-item details[open] .ac-asker,
+.ac-item details[open] .ac-asker ~ .ac-tool {
   white-space: normal;
 }
 .ac-item-body .ac-text {
@@ -13145,6 +13041,35 @@ button:disabled .qm-switch {
   font-size: 0.92em;
   line-height: 1;
   opacity: 0.7;
+}
+.ac-confirm-short {
+  display: none;
+}
+@container chat (max-width: 600px) {
+  .ac-confirm-full {
+    display: none;
+  }
+  .ac-confirm-short {
+    display: inline;
+  }
+}
+@container inbox-composer (max-width: 600px) {
+  .ac-confirm-full {
+    display: none;
+  }
+  .ac-confirm-short {
+    display: inline;
+  }
+}
+@container chat (max-width: 470px) {
+  .send-btn.ac-confirm kbd {
+    display: none;
+  }
+}
+@container inbox-composer (max-width: 470px) {
+  .send-btn.ac-confirm kbd {
+    display: none;
+  }
 }
 .ac-receipt {
   display: flex;

@@ -507,13 +507,21 @@ test("background credentials stay staged until the job exits, then refreshes are
 test("background start output masks the command's credential values", async (t) => {
   const f = await fixture(t);
   const bg = background(f);
-  const started = await bg.ctx().backgroundStart('echo "early $API_TOKEN"; sleep 0.3', {
+  const started = await bg.ctx().backgroundStart('echo "early $API_TOKEN"; echo $API_TOKEN | base64; sleep 0.3', {
     purpose: "Print a token",
     credentials: ["token"],
   });
   assert.match(started.output, /early <redacted:credential>/);
   assert.ok(!started.output.includes(SECRET_TOKEN));
+  assert.ok(!started.output.includes(btoa(SECRET_TOKEN)));
   assert.ok(!JSON.stringify(await bg.registry.get(started.processId)).includes(SECRET_TOKEN));
+  bg.sandbox.startProcess = async (_h, _c, o) => {
+    throw new Error(`cannot start 'export API_TOKEN=${o?.env?.API_TOKEN}': argument list too long`);
+  };
+  await assert.rejects(
+    bg.ctx().backgroundStart("true", { purpose: "Run a job", credentials: ["token"] }),
+    /API_TOKEN=<redacted:credential>': argument list too long/,
+  );
 });
 
 test("a failed background writeback keeps the refresh for a later retry", async (t) => {

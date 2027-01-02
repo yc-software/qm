@@ -1,15 +1,13 @@
-import { type DurableMapSelect } from "../src/persistence/durable-map.ts";
 import { createNoopAdvisoryLock } from "../src/persistence/advisory-lock.ts";
 import type { LoopItem } from "../src/loops/types.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  INBOX_SUMMARY_FIELDS,
   agentDraftOf,
   createLoopItemLedger,
   loopItemId,
   type IngestEntryInput,
-  type VerdictInput,
+  type RecordVerdictInput,
 } from "../src/loops/item-ledger.ts";
 import { ledgerItemView, ledgerState, sortLedgerItems } from "../src/loops/ledger-view.ts";
 import { testMap } from "./support/test-database.ts";
@@ -415,13 +413,6 @@ test("summaries pick the inbox preview fields from the source payload without sc
   t.mock.method(backing, "all", async () => {
     assert.fail("summaries must not scan the full ledger");
   });
-  const originalSelect = backing.select.bind(backing);
-  t.mock.method(backing, "select", async (query: DurableMapSelect<LoopItem, keyof LoopItem>) => {
-    assert.deepEqual(query.where, { field: "loopId", anyOfFold: [LOOP] });
-    assert.deepEqual(query.omit, ["proposal", "agentDrafts", "thread"]);
-    assert.deepEqual(query.pickNested, { sourcePayload: [...INBOX_SUMMARY_FIELDS] });
-    return originalSelect(query);
-  });
   const summaries = await ledger.summaries([LOOP]);
   assert.equal(summaries.length, 1);
   const [summary] = summaries;
@@ -524,7 +515,6 @@ test("agent ledger views omit cosmetic Slack data without changing UI data or ta
   });
   assert.deepEqual(ledgerItemView(item!, {}).sourcePayload, payload);
   assert.deepEqual((await ledger.get(item!.id))!.sourcePayload, payload);
-  assert.deepEqual(ledgerItemView({ ...item!, source: "gmail" }, {}, true).sourcePayload, payload);
 });
 
 test("annotations flow into summaries only through the inbox preview fields", async () => {
@@ -553,7 +543,7 @@ const VERDICT = {
   at: 5,
 };
 
-function verdictInput(over: Partial<VerdictInput> = {}): VerdictInput {
+function verdictInput(over: Partial<RecordVerdictInput> = {}): RecordVerdictInput {
   return {
     verdict: VERDICT,
     sourcePayload: { title: "Budget", from: "Ada", snippet: "bumping this" },

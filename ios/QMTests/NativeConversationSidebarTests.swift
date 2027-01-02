@@ -4,23 +4,20 @@ import XCTest
 
 @MainActor
 final class NativeConversationSidebarTests: XCTestCase {
-  func testPinnedRowsAppearOnceAndProjectNamesComeFromContexts() {
-    let project = WorkspaceProject(
-      id: "project", name: "Billing migration", ownerId: "sample", memberIds: [],
-      scopeId: "group:project", members: [], slackChannel: nil)
+  func testPinnedRowsAppearOnceAndSectionNamesComeFromContexts() {
     let context = WorkspaceContext(
-      scopeId: project.scopeId, kind: "group", name: "Old name", isPrivate: nil,
-      sessionCount: 3, project: project)
+      scopeId: "group:billing", kind: "group", name: "Billing migration", isPrivate: nil,
+      sessionCount: 3)
     let conversations = [
-      Conversation(id: "pinned", scopeId: project.scopeId, threadRef: "web:pinned", pinned: true),
-      Conversation(id: "first", scopeId: project.scopeId, threadRef: "web:first"),
+      Conversation(id: "pinned", scopeId: context.scopeId, threadRef: "web:pinned", pinned: true),
+      Conversation(id: "first", scopeId: context.scopeId, threadRef: "web:first"),
       Conversation(id: "personal", scopeId: "personal:sample", threadRef: "web:personal"),
-      Conversation(id: "second", scopeId: project.scopeId, threadRef: "web:second"),
+      Conversation(id: "second", scopeId: context.scopeId, threadRef: "web:second"),
     ]
     let sections = NativeConversationSection.grouped(
       conversations, contexts: [context.scopeId: context])
     XCTAssertEqual(sections.map(\.title), ["Pinned", "Billing migration", "Personal"])
-    XCTAssertEqual(sections.map(\.icon), ["pin", "folder", "person"])
+    XCTAssertEqual(sections.map(\.icon), ["pin", "person.2", "person"])
     XCTAssertEqual(
       sections.map { $0.conversations.map(\.id) }, [["pinned"], ["first", "second"], ["personal"]])
   }
@@ -31,25 +28,25 @@ final class NativeConversationSidebarTests: XCTestCase {
         id: "channel", scopeId: "channel:launch", threadRef: "web:channel",
         channelName: "launch-team"),
       Conversation(id: "group", scopeId: "group:team", threadRef: "web:group"),
-      Conversation(id: "project", scopeId: "project:work", threadRef: "web:project"),
+      Conversation(id: "team", scopeId: "team:work", threadRef: "web:team"),
     ]
     let sections = NativeConversationSection.grouped(conversations, contexts: [:])
     XCTAssertEqual(
-      sections.map(\.title), ["launch-team", "Group conversation", "Project conversation"])
+      sections.map(\.title), ["launch-team", "Group conversation", "Shared conversation"])
     XCTAssertEqual(sections.map(\.icon), ["number", "person.2", "folder"])
     XCTAssertEqual(sections.flatMap(\.conversations).map(\.id), conversations.map(\.id))
     XCTAssertTrue(NativeConversationSection.grouped([], contexts: [:]).isEmpty)
   }
 
   func testConversationsWaitingOnYouLeadTheListOnce() {
-    var waiting = Conversation(id: "w", scopeId: "project:work", threadRef: "web:w")
+    var waiting = Conversation(id: "w", scopeId: "team:work", threadRef: "web:w")
     waiting.awaitingInput = true
     waiting.pinned = true
-    var pinned = Conversation(id: "p", scopeId: "project:work", threadRef: "web:p")
+    var pinned = Conversation(id: "p", scopeId: "team:work", threadRef: "web:p")
     pinned.pinned = true
-    let other = Conversation(id: "o", scopeId: "project:work", threadRef: "web:o")
+    let other = Conversation(id: "o", scopeId: "team:work", threadRef: "web:o")
     let sections = NativeConversationSection.grouped([other, pinned, waiting], contexts: [:])
-    XCTAssertEqual(sections.map(\.title), ["Waiting on you", "Pinned", "Project conversation"])
+    XCTAssertEqual(sections.map(\.title), ["Waiting on you", "Pinned", "Shared conversation"])
     XCTAssertEqual(sections.map { $0.conversations.map(\.id) }, [["w"], ["p"], ["o"]])
   }
 
@@ -115,10 +112,10 @@ extension NativeConversationSidebarTests {
 extension NativeConversationSidebarTests {
   func testFolderPreviewKeepsSelectedConversationAndSearchResultsVisible() {
     let conversations = (1...8).map {
-      Conversation(id: "chat-\($0)", scopeId: "group:project", threadRef: "web:\($0)")
+      Conversation(id: "chat-\($0)", scopeId: "group:team", threadRef: "web:\($0)")
     }
     let section = NativeConversationSection(
-      id: "scope:group:project", title: "Project", icon: "folder", conversations: conversations)
+      id: "scope:group:team", title: "Team", icon: "person.2", conversations: conversations)
     XCTAssertTrue(section.hasPreview)
     XCTAssertEqual(
       section.preview(showAll: false, selectedID: nil).map(\.id),

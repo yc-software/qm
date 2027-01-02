@@ -23,10 +23,9 @@ import {
   type SandboxResources,
 } from "../sandbox/sandbox-resources.ts";
 import type { SwarmService } from "../swarms/swarm-service.ts";
-import { buildEventWakeEnvelope, capForEscaping } from "../wake/wake-envelope.ts";
+import { buildEventWakeEnvelope, capWakeEvent } from "../wake/wake-envelope.ts";
 
 const TICK_LEASE_KEY = "monitor:poller:tick";
-const MAX_EVENT_CHARS = 16_000;
 const MAX_TAIL_CHARS = 4_096;
 const MAX_READ_BYTES = 64 * 1024;
 const DEFAULT_HEARTBEAT_MS = 180_000;
@@ -49,6 +48,8 @@ export interface MonitorPollerDeps {
   run: (req: TurnRequest) => Promise<TurnResult>;
   directory?: TriggerDeps["directory"];
   currentScopeMembers?: CurrentScopeMembers;
+  managedGroups?: TriggerDeps["managedGroups"];
+  personas?: TriggerDeps["personas"];
   sessions?: TriggerDeps["sessions"];
   resolveRecipient?: TriggerDeps["resolveRecipient"];
   now?: () => number;
@@ -113,8 +114,7 @@ function replyGuidance(ev: MonitorEvent): string {
 
 function renderEvent(m: Monitor, output: string, ev: MonitorEvent): { input: string; securityScreenData: string } {
   const what = describeEvent(ev);
-  const kept = capForEscaping(output, MAX_EVENT_CHARS, "tail");
-  const capped = kept.length < output.length ? `…[truncated]\n${kept}` : kept;
+  const capped = capWakeEvent(output, "tail");
   return {
     input: buildEventWakeEnvelope({
       reason: "monitor",
@@ -152,6 +152,8 @@ export function createMonitorPoller(deps: MonitorPollerDeps): MonitorPoller {
     run: deps.run,
     ...(deps.directory ? { directory: deps.directory } : {}),
     ...(deps.currentScopeMembers ? { currentScopeMembers: deps.currentScopeMembers } : {}),
+    ...(deps.managedGroups ? { managedGroups: deps.managedGroups } : {}),
+    ...(deps.personas ? { personas: deps.personas } : {}),
     ...(deps.sessions ? { sessions: deps.sessions } : {}),
     ...(deps.resolveRecipient ? { resolveRecipient: deps.resolveRecipient } : {}),
   };
@@ -161,7 +163,8 @@ export function createMonitorPoller(deps: MonitorPollerDeps): MonitorPoller {
     fireKey: string,
     event: { input: string; securityScreenData: string },
     withErrorNotice = false,
-  ): Promise<TriggerOutcome> {
+  ): Promise<TriggerOutcome | null> {
+    if (!(await stillLive(m))) return null;
     return runTrigger(triggerDeps, {
       ...cronTriggerAuthority(m),
       input: event.input,
@@ -169,6 +172,7 @@ export function createMonitorPoller(deps: MonitorPollerDeps): MonitorPoller {
       fireKey,
       surface: "monitor",
       threadRef: m.threadRef,
+      ...(m.continuesRunId ? { continuesRunId: m.continuesRunId } : {}),
       redrivesHandOff: true,
       ...(m.destination ? { destination: m.destination } : {}),
       ...(withErrorNotice
@@ -182,7 +186,7 @@ export function createMonitorPoller(deps: MonitorPollerDeps): MonitorPoller {
 
   async function reportLost(m: Monitor): Promise<boolean> {
     const outcome = await fire(m, `monitor:${m.id}:lost`, renderEvent(m, m.tail ?? "", { kind: "lost" }));
-    if (outcome.inFlight) return false;
+    if (!outcome || outcome.inFlight) return false;
     if (!outcome.authzFailed && outcome.note) await deps.monitors.recordError(m.id, outcome.note);
     await deps.monitors.setEnabled(m.id, false);
     return true;
@@ -234,7 +238,7 @@ export function createMonitorPoller(deps: MonitorPollerDeps): MonitorPoller {
           `monitor:${m.id}:quiet:${quietSince}`,
           renderEvent(m, raw.slice(-MAX_TAIL_CHARS), { kind: "quiet", quietMins }),
         );
-        if (outcome.inFlight) return false;
+        if (!outcome || outcome.inFlight) return false;
         if (outcome.authzFailed) {
           await deps.monitors.setEnabled(m.id, false);
           return true;
@@ -262,7 +266,7 @@ export function createMonitorPoller(deps: MonitorPollerDeps): MonitorPoller {
       fireKey = `monitor:${m.id}:expired`;
     }
     const outcome = await fire(m, fireKey, renderEvent(m, events, ev), true);
-    if (outcome.inFlight) return false;
+    if (!outcome || outcome.inFlight) return false;
     if (outcome.authzFailed) {
       await deps.monitors.setEnabled(m.id, false);
       return true;

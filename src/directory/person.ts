@@ -1,6 +1,7 @@
 import { swallowAs } from "../util/errors.ts";
-import { uuidSchema } from "../util/ids.ts";
+import { isUuid } from "../../plugins/chassis/src/uuid.ts";
 import { isSystemActor, parseScopeId, type ScopeId } from "../types.ts";
+import type { ConnectorSource } from "../surfaces/contract.ts";
 
 import { foldPrincipalId, principalLinks } from "./person-refs.ts";
 
@@ -30,7 +31,7 @@ export class OutsideAudience extends Error {
 }
 
 export const UNATTESTABLE_ACTOR_FIX =
-  "Link this member to a principal id of 1 to 256 visible ASCII characters with POST /v1/admin/principal-links (docs/principal-links.md).";
+  "Link this member to a principal id of 1 to 256 visible ASCII characters with POST /v1/admin/principal-links.";
 
 export function attestableActor(id: unknown): string | undefined {
   return typeof id === "string" && /^[\x21-\x7e]{1,256}$/.test(id) ? id : undefined;
@@ -60,12 +61,13 @@ export async function deliveryWithinScope(
   return kind === "personal" && (await isCurrentSharedScopeMember?.(ref, scope)) === true;
 }
 
-export type AttestAudience = "personal" | "any";
+export type AttestAudience = "personal" | "any" | "guests";
 
 export interface AttestingTurn {
   actAsActor?: boolean;
   botActor?: boolean;
   messageId?: string;
+  source?: ConnectorSource;
 }
 
 export function attestsInAudience(
@@ -76,7 +78,9 @@ export function attestsInAudience(
 ): boolean {
   if (turn.botActor === true) return false;
   if (attestableAudience(actorId, scope)) return true;
-  return audience === "any" && turn.actAsActor === true && !!actorId && !isSystemActor(actorId);
+  return (
+    (audience === "any" || audience === "guests") && turn.actAsActor === true && !!actorId && !isSystemActor(actorId)
+  );
 }
 
 export function attestedPerson(id: string | undefined, callee: string): string {
@@ -106,8 +110,7 @@ export function ownsWebThread(threadRef: string, id: string): boolean {
 
 export function freshWebThread(threadRef: string, id: string): boolean {
   return personIds(id).some(
-    (owner) =>
-      threadRef.startsWith(`web:${owner}:`) && uuidSchema.safeParse(threadRef.slice(`web:${owner}:`.length)).success,
+    (owner) => threadRef.startsWith(`web:${owner}:`) && isUuid(threadRef.slice(`web:${owner}:`.length)),
   );
 }
 

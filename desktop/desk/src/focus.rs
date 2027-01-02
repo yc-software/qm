@@ -13,7 +13,6 @@ use objc2_app_kit::{NSApplicationActivationOptions, NSEvent, NSEventModifierFlag
 use objc2_foundation::NSPoint;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::ffi::c_void;
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -80,18 +79,13 @@ struct Updates {
 impl Updates {
     fn freeze() -> Result<Self, Failure> {
         let lookup = |name: &std::ffi::CStr| {
-            let pointer = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
-            if pointer.is_null() {
-                Err(Failure::new(ErrorCode::ActionFailed, "WindowServer activation support is unavailable"))
-            } else {
-                Ok(pointer)
-            }
+            unsafe { crate::skylight::symbol::<Update>(name) }
+                .ok_or_else(|| Failure::new(ErrorCode::ActionFailed, "WindowServer activation support is unavailable"))
         };
-        let main = unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(lookup(c"CGSMainConnectionID")?) };
-        let disable = unsafe { std::mem::transmute::<*mut c_void, Update>(lookup(c"CGSDisableUpdate")?) };
-        let enable = unsafe { std::mem::transmute::<*mut c_void, Update>(lookup(c"CGSReenableUpdate")?) };
-        let connection = unsafe { main() };
-        if connection == 0 || unsafe { disable(connection) } != 0 {
+        let disable = lookup(c"CGSDisableUpdate")?;
+        let enable = lookup(c"CGSReenableUpdate")?;
+        let connection = crate::skylight::connection().map_err(|why| Failure::new(ErrorCode::ActionFailed, why))?;
+        if unsafe { disable(connection) } != 0 {
             return Err(Failure::new(ErrorCode::ActionFailed, "Cannot suspend display updates for activation"));
         }
         Ok(Self { connection, enable, frozen: true })
@@ -403,14 +397,6 @@ impl Focus {
         Ok(guard)
     }
 
-    pub fn finish(&mut self) -> Result<(), Failure> {
-        INPUT_ACTIVE.store(false, Ordering::Release);
-        ACTIVATION.with(|current| *current.borrow_mut() = Weak::new());
-        self.activation.activated.borrow_mut().clear();
-        self.intervention.take();
-        Ok(())
-    }
-
     pub fn check(&self) -> Result<(), Failure> {
         check_current()?;
         self.activation.retained.check(self.activation.selected.get().0)?;
@@ -440,9 +426,10 @@ pub fn check_current() -> Result<(), Failure> {
 
 impl Drop for Focus {
     fn drop(&mut self) {
-        if let Err(error) = self.finish() {
-            eprintln!("Background focus cleanup failed: {}", error.message);
-        }
+        INPUT_ACTIVE.store(false, Ordering::Release);
+        ACTIVATION.with(|current| *current.borrow_mut() = Weak::new());
+        self.activation.activated.borrow_mut().clear();
+        self.intervention.take();
     }
 }
 

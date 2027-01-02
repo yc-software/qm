@@ -78,4 +78,24 @@ describe("environments (the computer a conversation points at)", () => {
     const attached = (await s.attachmentsFor(env)).map((a) => a.scopeId).sort();
     assert.deepEqual(attached, [scopeId("channel", "C-a"), scopeId("channel", "C-b")].sort());
   });
+
+  it("attachmentsOf reads several environments at once and list narrows to one name", async () => {
+    const s = store();
+    const prod = scopeId("personal", "U-prod");
+    const staging = scopeId("personal", "U-staging");
+    await s.create({ id: prod, name: "prod", ownerActorId: "U-prod" });
+    await s.create({ id: staging, name: "staging", ownerActorId: "U-staging" });
+    await s.attach(scopeId("channel", "C-a"), prod, "U-prod");
+    await s.attach(scopeId("channel", "C-b"), staging, "U-staging");
+    const attached = (await s.attachmentsOf([prod, staging])).map((a) => `${a.environmentId}>${a.scopeId}`).sort();
+    assert.deepEqual(
+      attached,
+      [`${prod}>${scopeId("channel", "C-a")}`, `${staging}>${scopeId("channel", "C-b")}`].sort(),
+    );
+    assert.deepEqual(
+      (await s.list("staging")).map((e) => e.id),
+      [staging],
+    );
+    assert.deepEqual(await s.list("missing"), []);
+  });
 });

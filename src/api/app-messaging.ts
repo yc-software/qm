@@ -1,19 +1,22 @@
+import { escapeSlackText } from "../slack/mrkdwn.ts";
 import { loopAdministration } from "./loop-administration.ts";
 import { cronAdministration } from "./cron-administration.ts";
 import type { ScopeId } from "../types.ts";
 import { orgId as orgIdOf } from "../config.ts";
-import { parseScopeId, scopeId, slackAppOf, wornOn } from "../types.ts";
+import { parseScopeId, scopeId, scopeOwnerFilter, slackAppOf, wornOn } from "../types.ts";
 import { personIds, personKey, personKeys, samePersonInDirectory, samePersonMatcher } from "../directory/person.ts";
 import type { DirectoryMember } from "../directory/directory-store.ts";
 import type { Destination } from "../types.ts";
-import type { SurfaceContextRequest, SurfaceContextResult } from "../reach/reach.ts";
+import type { SurfaceContextRequest } from "../reach/reach.ts";
 import { reportFailureAs } from "../util/errors.ts";
 import { declineUnreachableApproval } from "../core/approval-requester.ts";
 import { tenantListeners } from "../tenants/cache.ts";
-import { adminCronHistoryUrl } from "../util/admin-links.ts";
+import { cronDetailUrl } from "../util/admin-links.ts";
 import { randomUUID } from "node:crypto";
 import { surfaceFiredSession } from "../sessions/session-syscalls.ts";
+import { isSharedChatScope } from "../sessions/shared-chat.ts";
 import {
+  principalDestination,
   reachEnqueue,
   throughItsPoster,
   withSlackUnfurlOption,
@@ -23,10 +26,12 @@ import {
   withThread,
   type ReachResolution,
 } from "../reach/reach.ts";
-import { signInMembers } from "../directory/sign-in-members.ts";
+import { mergedDirectoryMembers, signInMembers } from "../directory/sign-in-members.ts";
 import { hasRevisionEvents, recordMessageRevisions } from "../slack/message-revisions.ts";
-import { answerWebContextRequest } from "./web-context.ts";
 import { availableRuntimeError, validateRuntimeChoice } from "./runtime-config.ts";
+import { assertWatch, verifiedWatchSession } from "../cron/watch.ts";
+import { delegatedChatRun, liveBrokerRun } from "../auto-pilot/broker-chat-run.ts";
+import { checkPullWatches } from "../auto-pilot/pull-watch.ts";
 import { assertCronRuntime } from "../cron/runtime.ts";
 import type { Cron } from "../triggers/types.ts";
 import { linkedChanges, notifyLinkedCronPause, withSharing } from "./app-cron-share.ts";
@@ -40,20 +45,27 @@ import type { AppHelpers } from "./app-helpers.ts";
 import type { AmbientHelpers } from "./app-ambient.ts";
 
 export async function cronVisibility(deps: AppDeps, h: AppHelpers, principalId: string) {
-  const viewerKeys = personKeys(await deps.directory.get(principalId).catch(() => null), principalId);
+  const viewerKeys = personKeys(
+    await deps.directory.get(principalId).catch(reportFailureAs("cron visibility: viewer lookup", null)),
+    principalId,
+  );
   const viewersOwn = (id: string): boolean => viewerKeys.has(personKey(id));
   const scopeNames = new Map<ScopeId, string | null>([[scopeId("org", orgIdOf()), null]]);
   if (deps.identity.isInternal(deps.identity.classify(principalId))) {
-    for (const c of await deps.directory.listChannelsFor(principalId)) {
-      scopeNames.set(scopeId("channel", c.channelId), c.name);
-    }
+    const [channels, scopes] = await Promise.all([
+      deps.directory.listChannelsFor(principalId),
+      h.scopesForViewer(principalId),
+    ]);
+    for (const c of channels) scopeNames.set(scopeId("channel", c.channelId), c.name);
+    for (const s of scopes) if (isSharedChatScope(s.scopeId)) scopeNames.set(s.scopeId, null);
   }
-  for (const project of await h.projectsForViewer(principalId)) scopeNames.set(project.scopeId, project.name);
   const personas = await deps.personas?.list(principalId);
   if (personas?.status === "ok") for (const p of personas.value) scopeNames.set(scopeId("persona", p.id), p.name);
   const allowed = (ownerScopeId: ScopeId): boolean => {
     const { kind, ref } = parseScopeId(ownerScopeId);
-    return kind !== "group" || deps.projects?.recognizes(ref) !== true || scopeNames.has(ownerScopeId);
+    if (kind === "group" && deps.managedGroups.recognizes(ref)) return scopeNames.has(ownerScopeId);
+    if (kind === "persona" && deps.personas) return scopeNames.has(ownerScopeId);
+    return true;
   };
   return {
     viewersOwn,
@@ -75,7 +87,9 @@ export function createMessagingMethods(
   App,
   | "createCron"
   | "getCron"
+  | "delegatedWatchOrigin"
   | "listCrons"
+  | "scopedCrons"
   | "listCronsForViewer"
   | "updateCron"
   | "deleteCron"
@@ -148,19 +162,6 @@ export function createMessagingMethods(
   const contextRequests = deps.contextRequests;
   const contextRequestListeners = tenantListeners<[SurfaceContextRequest]>("context request");
   const contextRequestTokens = new Map<string, string>();
-  const identityMembers = () =>
-    signInMembers({
-      identity: deps.identity,
-      sessions: deps.sessions,
-      ...(deps.users ? { users: deps.users } : {}),
-      ...(deps.emailAuthMembers ? { emailAuthMembers: deps.emailAuthMembers } : {}),
-    });
-  const mergedDirectoryMembers = async () => {
-    const [stored, viaEmail] = await Promise.all([deps.directory.list(), identityMembers()]);
-    const seen = new Set(stored.map((member) => personKey(member.principalId)));
-    return [...stored, ...viaEmail.filter((member) => !seen.has(personKey(member.principalId)))];
-  };
-
   const directoryMembersFor = async (principalIds: readonly string[]): Promise<Map<string, DirectoryMember>> => {
     const found = new Map<string, DirectoryMember>();
     for (const [id, member] of await deps.directory.getMany(principalIds)) found.set(id, member);
@@ -184,7 +185,7 @@ export function createMessagingMethods(
     }
     const unresolved = unknown.filter((id) => !found.has(id));
     if (!unresolved.length) return found;
-    const roster = new Map((await identityMembers()).map((member) => [personKey(member.principalId), member]));
+    const roster = new Map((await signInMembers(deps)).map((member) => [personKey(member.principalId), member]));
     for (const id of unresolved) {
       const member = roster.get(personKey(id));
       if (member) found.set(id, member);
@@ -214,13 +215,28 @@ export function createMessagingMethods(
     });
 
   return {
-    async createCron(input, trial) {
+    async createCron(input, trial, watchCheck) {
       await validateRuntime(input);
       validateUserSchedule(input.schedule);
+      if (watchCheck) await checkPullWatches(deps.crons, input, watchCheck);
+      if (input.script) assertWatch(input);
       await trialBeforeSave(input.script, input.schedule, trial);
       const cron = await deps.crons.create(input);
       auditCron("cron_create", cron, { actorId: cron.createdBy, botActor: cron.botActor });
       return cron;
+    },
+    async delegatedWatchOrigin(claims) {
+      const live = await liveBrokerRun(deps.runs, claims);
+      if (!live) return null;
+      if (!live.request.delegatingRunId && !live.request.sessionSenderId) return claims.threadRef;
+      const parent = await delegatedChatRun(deps, live, claims.chatReplyRunId);
+      if (parent === null) return claims.threadRef;
+      if (!parent) return null;
+      const session = await verifiedWatchSession(
+        { sessionRef: parent.sessionId, ownerScopeId: claims.scopeId, owner: claims.actorId },
+        deps.sessions,
+      );
+      return session ? parent.sessionId : null;
     },
     getCron(id) {
       return deps.crons.get(id);
@@ -236,6 +252,12 @@ export function createMessagingMethods(
     },
     listCrons(ids) {
       return deps.crons.list(ids);
+    },
+    async scopedCrons(scope, id) {
+      const { owner, includes } = scopeOwnerFilter(scope);
+      if (id === undefined) return owner === undefined ? deps.crons.list() : deps.crons.ownedBy(owner);
+      const cron = await deps.crons.get(id);
+      return cron && includes(cron.ownerScopeId) ? [cron] : [];
     },
     async listCronsForViewer(principalId) {
       const all = await deps.crons.list();
@@ -262,11 +284,16 @@ export function createMessagingMethods(
           message: patch.message === undefined ? before.message : (patch.message ?? undefined),
         });
       if (patch.schedule) validateUserSchedule(patch.schedule);
+      if (patch.script) assertWatch({ ...before, script: patch.script });
       await trialBeforeSave(patch.script, patch.schedule, trial);
       const linked = linkedChanges(before, patch);
       const edited = Object.keys(linked).length > 0;
       const forks = edited && before.sharedFrom !== undefined && before.forkedAt === undefined;
-      const own = forks ? { ...patch, forkedAt: Date.now() } : patch;
+      const own = {
+        ...patch,
+        ...(forks ? { forkedAt: Date.now() } : {}),
+        ...(patch.title !== undefined ? { titleEditor: by.actorId } : {}),
+      };
       let updated: Cron | null;
       if (edited) {
         const [source, ...copies] = await deps.crons.updateLinked(id, own, linked);
@@ -289,7 +316,7 @@ export function createMessagingMethods(
     async setCronFireNote(id, note, by) {
       const before = await deps.crons.get(id);
       if (!before) return "missing";
-      const outcome = await deps.crons.setFireNote(id, note);
+      const outcome = await deps.crons.setFireNote(id, note, { editor: by.actorId });
       if (outcome === "applied") auditCron("cron_note", before, by);
       return outcome;
     },
@@ -316,10 +343,13 @@ export function createMessagingMethods(
     },
     async listWebhookEvents(id, viewer) {
       const events = await deps.webhooks.listEvents(id);
+      const threadRef = (deliveryId: string) => `webhook:${id}:${deliveryId}`;
+      const threadRefs = events.map((event) => threadRef(event.deliveryId));
+      const byThread = new Map((await deps.sessions.getMany({ ids: [], threadRefs })).map((s) => [s.threadRef, s]));
       const memberships = new Map<string, Promise<boolean | undefined>>();
       return Promise.all(
         events.map(async (event) => {
-          const session = await deps.sessions.getByThread(`webhook:${id}:${event.deliveryId}`);
+          const session = byThread.get(threadRef(event.deliveryId));
           const visible = session && (await h.sessionForViewer(session.id, viewer, false, memberships));
           return { ...event, ...(visible ? { sessionId: session.id } : {}) };
         }),
@@ -328,8 +358,23 @@ export function createMessagingMethods(
     listWebhooks() {
       return deps.webhooks.list();
     },
-    setWebhookEnabled(id, enabled) {
-      return deps.webhooks.setEnabled(id, enabled);
+    async setWebhookEnabled(id, enabled, sharedPause) {
+      await deps.webhooks.setEnabled(id, enabled);
+      if (!sharedPause) return;
+      const { webhook, editorId } = sharedPause;
+      h.recordAudit({
+        at: Date.now(),
+        principalId: editorId,
+        action: "webhook_disable",
+        resource: id,
+        scopeLabel: webhook.ownerScopeId,
+        detail: JSON.stringify({ owner: webhook.owner }),
+      });
+      await deps.deliveries.enqueue({
+        destination: principalDestination(webhook.owner, editorId),
+        text: `${escapeSlackText(editorId)} paused your shared webhook ${id}.`,
+        idempotencyKey: `webhook-disable:${id}:${randomUUID()}`,
+      });
     },
     updateWebhook(id, patch) {
       return deps.webhooks.update(id, patch);
@@ -347,13 +392,15 @@ export function createMessagingMethods(
       return deps.surfaces.get(kind)?.capabilities.mirrored === true;
     },
     chatSurfaces() {
-      return deps.surfaces.list().map(({ kind, label, mark }) => ({ kind, label, ...(mark ? { mark } : {}) }));
+      return deps.surfaces
+        .list()
+        .map(({ kind, label, mark, url }) => ({ kind, label, ...(mark ? { mark } : {}), ...(url ? { url } : {}) }));
     },
-    async ingestSurfaceEvents(events, surface = "slack", self) {
+    async ingestSurfaceEvents(events, surface = "slack", self, beforeCommit) {
       if (!deps.surfaceCache || !events.length) return { upserted: 0 };
       if (self && (self.name || self.mentionId))
         ambientSelf.set(`${orgIdOf()}:${surface}:${events[0]?.source?.account ?? ""}`, self);
-      const out = await deps.surfaceCache.ingest(events);
+      const out = await deps.surfaceCache.ingest(events, { beforeCommit });
       if (surface === "slack" && hasRevisionEvents(events)) {
         void recordMessageRevisions(deps.sessions, deps.runs, events).catch(
           reportFailureAs("revisions: surface revision record", undefined),
@@ -405,19 +452,6 @@ export function createMessagingMethods(
       };
       await contextRequests.put(request.id, request);
       if (viewerToken) contextRequestTokens.set(request.id, viewerToken);
-      if (source === "web") {
-        const outcome: { result?: SurfaceContextResult; error?: string } = await answerWebContextRequest(
-          deps.sessions,
-          query,
-        ).catch(() => ({ error: "the web conversation couldn't be read" }));
-        await contextRequests.merge(
-          request.id,
-          outcome.error !== undefined
-            ? { status: "failed", error: outcome.error }
-            : { status: "done", result: outcome.result ?? { messages: [] } },
-        );
-        return request;
-      }
       contextRequestListeners.emit(viewerToken ? { ...request, query } : request);
       return request;
     },
@@ -458,8 +492,12 @@ export function createMessagingMethods(
     },
     async failDelivery(id, reason) {
       const approvalId = (await deps.deliveries.get(id))?.destination.commandApprovalId;
-      if (approvalId && deps.approvals)
-        await declineUnreachableApproval({ approvals: deps.approvals, sessions: deps.sessions }, approvalId, reason);
+      if (approvalId && deps.approvals) {
+        const record = await deps.approvals.get(approvalId);
+        for (const member of record?.cardBatch?.members ?? [approvalId]) {
+          await declineUnreachableApproval({ approvals: deps.approvals, sessions: deps.sessions }, member, reason);
+        }
+      }
       return deps.deliveries.fail(id, reason, Date.now());
     },
     async ackDeliveryByKey(idempotencyKey) {
@@ -471,9 +509,9 @@ export function createMessagingMethods(
       return found;
     },
 
-    async upsertDirectory(members, syncedAt) {
+    async upsertDirectory(tenant, members, syncedAt) {
       const previous = await deps.directory.list();
-      if (!(await deps.directory.replace(members, syncedAt))) return false;
+      if (!(await deps.directory.replace(tenant, members, syncedAt))) return false;
       const internal = members.filter((m) => m.type === "internal");
       const split = deps.admin
         ? await deps.admin.users.applyDirectoryBots(members).catch(reportFailureAs("users: directory bots", 0))
@@ -504,8 +542,9 @@ export function createMessagingMethods(
       }
       return true;
     },
-    async upsertChannels(channels, channelMembers, syncedAt, channelRosterIds, revocations, partial) {
+    async upsertChannels(tenant, channels, channelMembers, syncedAt, channelRosterIds, revocations, partial) {
       const applied = await deps.directory.replaceChannels(
+        tenant,
         channels,
         channelMembers,
         syncedAt,
@@ -513,17 +552,16 @@ export function createMessagingMethods(
         revocations,
         partial,
       );
-      if (applied) await h.syncLinkedProjectRosters(partial ? new Set(channels.map((c) => c.channelId)) : undefined);
       return applied;
     },
-    async upsertGroups(groupMembers, syncedAt, groupIds, groupRosterIds, groupObservedIds) {
-      return deps.directory.replaceGroups(groupMembers, syncedAt, groupIds, groupRosterIds, groupObservedIds);
+    async upsertGroups(tenant, groupMembers, syncedAt, groupIds, groupRosterIds, groupObservedIds) {
+      return deps.directory.replaceGroups(tenant, groupMembers, syncedAt, groupIds, groupRosterIds, groupObservedIds);
     },
-    registerGroupRoster(groupId, principalIds, observedAt) {
-      return deps.directory.upsertGroup(groupId, principalIds, SLACK, observedAt);
+    registerGroupRoster(tenant, groupId, principalIds, observedAt) {
+      return deps.directory.upsertGroup(tenant, groupId, principalIds, SLACK, observedAt);
     },
-    async setDirectoryWorkspace(meta) {
-      await deps.directory.setWorkspace(meta);
+    async setDirectoryWorkspace(tenant, meta) {
+      await deps.directory.setWorkspace(tenant, meta);
     },
     directoryMeta() {
       return deps.directory.meta();
@@ -546,7 +584,7 @@ export function createMessagingMethods(
       return deps.directory.resolveChannel(query);
     },
     directoryMembers() {
-      return mergedDirectoryMembers();
+      return mergedDirectoryMembers(deps);
     },
     directoryChannels() {
       return deps.directory.listChannels();
@@ -565,7 +603,7 @@ export function createMessagingMethods(
       return samePersonMatcher(deps.directory, actorId);
     },
     cronAdminUrl(cron) {
-      return adminBase ? adminCronHistoryUrl(adminBase, cron.ownerScopeId, cron.id) : undefined;
+      return adminBase ? cronDetailUrl(adminBase, cron.id) : undefined;
     },
     async channelName(channelId) {
       const chan = (await deps.directory.listChannels()).find((c) => c.channelId === channelId);
@@ -616,7 +654,8 @@ export function createMessagingMethods(
             ...(input.participants !== undefined ? { participants: input.participants } : {}),
           },
           input.senderId,
-          { mayOpenGroup: !input.react && !input.delete && !input.edit },
+          input.tenant,
+          !input.react && !input.delete && !input.edit,
         );
         if (!r.ok) return r;
         baseDestination = r.destination;
@@ -654,9 +693,8 @@ export function createMessagingMethods(
       if (input.sessionId && extra.recipient)
         await surfaceFiredSession(deps.sessions, input.sessionId, extra.recipient.principalId);
       const sender = await deps.directory.get(input.senderId).catch(() => null);
-      const { persona, project } = input.currentDestination ?? {};
+      const { persona } = input.currentDestination ?? {};
       if (persona) baseDestination = wornOn(baseDestination, persona, slackAppOf(input.currentDestination!));
-      if (project && !input.react && !input.delete) baseDestination = { ...baseDestination, project };
       const delivery = await reachEnqueue({
         deliveries: deps.deliveries,
         destination: await throughItsPoster(
@@ -682,8 +720,6 @@ export function createMessagingMethods(
       return { ok: true, delivery, ...extra };
     },
 
-    resolveReachTarget(target, authorityId, opts) {
-      return resolveReachTargetFor(target, authorityId, opts);
-    },
+    resolveReachTarget: resolveReachTargetFor,
   };
 }

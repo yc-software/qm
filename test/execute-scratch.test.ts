@@ -69,6 +69,7 @@ test("execute scratch:true without a wired scratch path fails loudly, never sile
 function sinkToolContext() {
   const seen: Array<{ command: string; opts: unknown }> = [];
   const tc = {
+    scratchAvailable: true,
     async execute(command: string, opts?: unknown) {
       seen.push({ command, opts });
       return { stdout: `ran ${command}`, stderr: "", code: 0, timedOut: false };
@@ -291,7 +292,12 @@ test("execute masks credential output before model delivery, screening, and tran
   const { ctx } = routingCtx({
     sandbox: {
       async run() {
-        return { stdout: `safe prefix ${secret} safe suffix`, stderr: "useful diagnostics", code: 0, timedOut: false };
+        return {
+          stdout: `safe prefix ${secret} safe suffix`,
+          stderr: `useful diagnostics ${btoa(secret)}`,
+          code: 0,
+          timedOut: false,
+        };
       },
     } as unknown as Sandbox,
     commandCredentials: [{ handle: "kc_test123456", env: [{ key: "TOKEN", value: secret }] }],
@@ -315,6 +321,7 @@ test("execute masks credential output before model delivery, screening, and tran
   });
   const all = JSON.stringify({ result, emitted, screened });
   assert.ok(!all.includes(secret));
+  assert.ok(!all.includes(btoa(secret).slice(0, 20)));
   assert.ok(all.includes("useful diagnostics"));
   assert.match(textOf(result), /<redacted:credential>/);
   assert.match(textOf(result), /exit 0/);

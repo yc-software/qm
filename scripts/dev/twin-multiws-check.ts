@@ -1,11 +1,6 @@
 import { startEventPump, TwinAdmin } from "../../test/live-slack/arga.ts";
-import { SlackClient, sleep } from "../../test/live-slack/slack.ts";
-
-function req(name: string): string {
-  const v = process.env[name];
-  if (!v) throw new Error(`${name} required`);
-  return v;
-}
+import { requireEnv, SlackClient } from "../../test/live-slack/slack.ts";
+import { sleep } from "../../src/util/async.ts";
 
 interface Twin {
   label: string;
@@ -22,13 +17,13 @@ interface Twin {
 function twinFromEnv(prefix: string, label: string, eventsPort: number): Twin {
   return {
     label,
-    baseUrl: req(`${prefix}SLACK_API_URL`),
-    botToken: req(`${prefix}SLACK_BOT_TOKEN`),
-    signingSecret: req(`${prefix}SLACK_SIGNING_SECRET`),
-    adminUrl: req(`${prefix}ARGA_TWIN_ADMIN_URL`),
-    proxyToken: req(`${prefix}ARGA_TWIN_PROXY_TOKEN`),
-    qaToken: req(`${prefix}SLACK_QA_USER_TOKEN`),
-    actors: JSON.parse(req(`${prefix}LIVE_E2E_ACTOR_TOKENS`)) as Record<string, string>,
+    baseUrl: requireEnv(`${prefix}SLACK_API_URL`),
+    botToken: requireEnv(`${prefix}SLACK_BOT_TOKEN`),
+    signingSecret: requireEnv(`${prefix}SLACK_SIGNING_SECRET`),
+    adminUrl: requireEnv(`${prefix}ARGA_TWIN_ADMIN_URL`),
+    proxyToken: requireEnv(`${prefix}ARGA_TWIN_PROXY_TOKEN`),
+    qaToken: requireEnv(`${prefix}SLACK_QA_USER_TOKEN`),
+    actors: JSON.parse(requireEnv(`${prefix}LIVE_E2E_ACTOR_TOKENS`)) as Record<string, string>,
     eventsPort,
   };
 }
@@ -54,7 +49,7 @@ async function botReplyAfter(client: SlackClient, channel: string, afterTs: stri
 
 async function main(): Promise<void> {
   const a = twinFromEnv("", "primary", Number(process.env.SLACK_EVENTS_PORT ?? "8182"));
-  const b = twinFromEnv("B_", "batch", Number(req("B_SLACK_EVENTS_PORT")));
+  const b = twinFromEnv("B_", "batch", Number(requireEnv("B_SLACK_EVENTS_PORT")));
 
   const results: string[] = [];
   const pumps: Array<{ stop(): void }> = [];

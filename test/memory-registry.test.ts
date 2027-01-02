@@ -57,7 +57,7 @@ function personalBrain(record: MemoryRegistry = EMPTY_MEMORY_REGISTRY, body: Rec
 
 test("a brain binds the kind personal or one member's personal scope, and always attests the member", () => {
   const record = personalBrain();
-  for (const scope of ["group:web-project-1", "channel", "personal:", "U1"])
+  for (const scope of ["group:G1", "channel", "personal:", "U1"])
     refused(() => putBinding(record, "p", { brain: "acme-personal", scope }, change), 400, /personal memory/);
   refused(
     () => putBinding(record, "p", { brain: "acme-personal", scope: personalScope("U1"), capture: "automatic" }, change),
@@ -307,9 +307,9 @@ test("an admin's scope brain serves only the selected source through attested re
   const record = putBrain(aliceBrain(), "room", body, change);
   assert.equal(record.schema, 3);
   assert.equal(deleteBrain(record, "room").schema, 2);
-  const input = { brain: "room", scope: "group:project", sourceId: "7-a" };
+  const input = { brain: "room", scope: "group:G1", sourceId: "7-a" };
   const bind = (patch: object) => putBinding(record, "shared", { ...input, ...patch }, change);
-  for (const scope of ["org", "channel:C1", "team:T1", input.scope]) {
+  for (const scope of ["org", "channel:C1", "team:T1", "persona:P", input.scope]) {
     const { config, disabled } = resolveMemoryRegistry(bind({ scope }), change);
     assert.ok(!disabled.some((entry) => entry.provider === "room"));
     const room = config.providers.find(({ id }) => id === "room");
@@ -323,7 +323,7 @@ test("an admin's scope brain serves only the selected source through attested re
       [[[scope], "7-a"]],
     );
   }
-  for (const scope of ["personal:U1", "persona:P", "channel", "team:", "group:*", "org:other"])
+  for (const scope of ["personal:U1", "persona", "persona:", "persona:*", "channel", "team:", "group:*", "org:other"])
     refused(() => bind({ scope }), 400, /concrete/);
   for (const sourceId of [undefined, null, "__all__", "X", "a_b", "-a", "z-", "a".repeat(33)])
     refused(() => bind({ sourceId }), 400, /sourceId/);

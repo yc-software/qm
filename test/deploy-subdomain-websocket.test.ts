@@ -1,9 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createHash, createHmac, randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { seal } from "../plugins/chassis/src/sealed.ts";
+import { deriveKey } from "../plugins/portal/src/session.ts";
 import { request as httpRequest, createServer as createHttpServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
@@ -34,12 +37,11 @@ const auditLog = {
 };
 
 function mintPortalSession(sub: string): string {
-  const key = createHmac("sha256", SESSION_SECRET).update("portal.session.v1").digest();
   const now = Math.floor(Date.now() / 1000);
-  const body = Buffer.from(JSON.stringify({ k: "session", sub, org: orgId(), iat: now, exp: now + 3600 })).toString(
-    "base64url",
+  return seal(
+    { k: "session", sub, org: orgId(), iat: now, exp: now + 3600 },
+    deriveKey(SESSION_SECRET, "portal.session.v1"),
   );
-  return `${body}.${createHmac("sha256", key).update(body).digest("base64url")}`;
 }
 
 function frame(text: string, masked: boolean): Buffer {
@@ -163,9 +165,11 @@ function close(server: { close(cb: () => void): unknown }): Promise<void> {
 
 test("app WebSocket: a signed-in owner's upgrade is proxied to the app and frames flow both ways", async () => {
   const seen: IncomingMessage[] = [];
+  const appSockets: Duplex[] = [];
   const upstream = createHttpServer((_req, res) => res.end("plain"));
   upstream.on("upgrade", (req: IncomingMessage, socket: Duplex) => {
     seen.push(req);
+    appSockets.push(socket);
     const accept = createHash("sha1")
       .update(String(req.headers["sec-websocket-key"]) + GUID)
       .digest("base64");
@@ -194,8 +198,9 @@ test("app WebSocket: a signed-in owner's upgrade is proxied to the app and frame
     assert.equal(req.url, "/ws?room=1");
     assert.equal(req.headers["sec-websocket-protocol"], "vite-hmr");
     assert.equal(req.headers.cookie, "theme=dark", "the portal session cookie never reaches the app");
+    const appClosed = once(appSockets[0]!, "close");
     ws.socket!.destroy();
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await appClosed;
     assert.equal(await connections(upstream), 0, "closing the browser side tears down the app side");
   } finally {
     await close(server);

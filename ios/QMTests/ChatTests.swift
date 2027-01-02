@@ -352,16 +352,12 @@ final class ChatTests: XCTestCase {
       chat.client.signOut()
     }
     await chat.resume()
-    for _ in 0..<100 {
-      if chat.activeRunID == nil && chat.messages.last?.text == "Keep the answer" { break }
-      try await Task.sleep(for: .milliseconds(20))
+    try await eventually {
+      chat.activeRunID == nil && chat.messages.last?.text == "Keep the answer"
     }
     await chat.reconcileActivity(QueuedInputsResponse(runId: "next", queued: []))
-    for _ in 0..<100 {
-      if chat.activeRunID == nil && chat.messages.last?.text == "Queued successor completed" {
-        break
-      }
-      try await Task.sleep(for: .milliseconds(20))
+    try await eventually {
+      chat.activeRunID == nil && chat.messages.last?.text == "Queued successor completed"
     }
     XCTAssertNil(chat.activeRunID)
     XCTAssertEqual(chat.messages.map(\.text), ["Keep the answer", "Queued successor completed"])
@@ -399,13 +395,8 @@ final class ChatTests: XCTestCase {
     let chat = model()
     await chat.resume()
     defer { chat.pause() }
-    for _ in 0..<100 {
-      if chat.activeRunID == nil && chat.messages.last?.text == "Keep the answer"
-        && chat.reconnecting
-      {
-        break
-      }
-      try await Task.sleep(for: .milliseconds(20))
+    try await eventually {
+      chat.activeRunID == nil && chat.messages.last?.text == "Keep the answer" && chat.reconnecting
     }
     XCTAssertNil(chat.activeRunID)
     XCTAssertEqual(chat.messages.last?.text, "Keep the answer")

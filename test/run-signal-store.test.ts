@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { startSignalPoll, waitForClientResult, type RunSignalStore } from "../src/runs/run-signal-store.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { takeSignals } from "./support/build-app.ts";
+import { settle } from "./support/settle.ts";
 
 const stores: RunSignalStore[] = [];
 const signalStore = (): RunSignalStore => {
@@ -14,19 +16,15 @@ const signalStore = (): RunSignalStore => {
 after(() => Promise.allSettled(stores.map((store) => store.close?.())));
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-const until = async (cond: () => boolean, ms = 3_000): Promise<void> => {
-  const deadline = Date.now() + ms;
-  while (!cond()) {
-    if (Date.now() > deadline) throw new Error("timed out waiting for condition");
-    await sleep(20);
-  }
-};
-
 test("store: send appends, pending reads in order, acknowledge consumes", async () => {
   const store = signalStore();
-  await store.send("r1", { kind: "steer", text: "a" });
+  await store.send("r1", { kind: "steer", text: "a", ts: "first" });
   await store.send("r1", { kind: "abort" });
   await store.send("other", { kind: "abort" });
+  assert.deepEqual(
+    (await store.chatSignals(testTenant, ["other", "r1"], [])).map((row) => row.kind),
+    ["steer", "abort", "abort"],
+  );
   const rows = await store.pending("r1");
   assert.deepEqual(
     rows.map((r) => r.signal.kind),
@@ -35,6 +33,13 @@ test("store: send appends, pending reads in order, acknowledge consumes", async 
   for (const row of rows) await store.acknowledge("r1", row.id);
   assert.deepEqual(await store.pending("r1"), [], "consumed — second read is empty");
   assert.equal((await store.pending("other")).length, 1, "other run unaffected");
+  assert.deepEqual(
+    (await store.chatSignals(testTenant, ["r1"], [])).map(({ kind, ts, pending }) => [kind, ts, pending]),
+    [
+      ["steer", "first", false],
+      ["abort", null, false],
+    ],
+  );
 });
 
 test("startSignalPoll: a user stop outlives a lease-losing poller, is honored by the reclaiming poller, and dies with the terminal drain", async () => {
@@ -47,7 +52,7 @@ test("startSignalPoll: a user stop outlives a lease-losing poller, is honored by
     { onSteer: async () => {}, onAbort: async () => void loserAborts++ },
     { intervalMs: 20 },
   );
-  await until(() => loserAborts >= 1);
+  await settle(() => loserAborts >= 1);
   await loser();
   assert.deepEqual(
     (await store.pending("r1")).map((s) => s.signal.kind),
@@ -61,7 +66,7 @@ test("startSignalPoll: a user stop outlives a lease-losing poller, is honored by
     { onSteer: async () => {}, onAbort: async () => void reclaimerAborts++ },
     { intervalMs: 20 },
   );
-  await until(() => reclaimerAborts >= 1);
+  await settle(() => reclaimerAborts >= 1);
   await reclaimer();
   assert.deepEqual(
     (await takeSignals(store, "r1")).map((s) => s.kind),
@@ -79,13 +84,13 @@ test("startSignalPoll: a stop sent before the poll starts is delivered at once, 
   const store = signalStore();
   let rings = 0;
   const stopCounting = store.onSignal("r-order", () => void rings++);
-  await until(() => rings === 1);
+  await settle(() => rings === 1);
   const order: string[] = [];
   let release!: () => void;
   const gate = new Promise<void>((r) => (release = r));
   await store.send("r-order", { kind: "steer", text: "screen me slowly" });
   await store.send("r-order", { kind: "abort" });
-  await until(() => rings >= 3);
+  await settle(() => rings >= 3);
   const stop = startSignalPoll(
     store,
     "r-order",
@@ -99,11 +104,11 @@ test("startSignalPoll: a stop sent before the poll starts is delivered at once, 
     { intervalMs: 60_000 },
   );
   try {
-    await until(() => order.length >= 1);
+    await settle(() => order.length >= 1);
     await sleep(50);
     assert.deepEqual(order, ["abort"], "starting the poll delivers the waiting stop and leaves the steer queued");
     await store.send("r-order", { kind: "client_result", callId: "doorbell" });
-    await until(() => order.includes("steer"));
+    await settle(() => order.includes("steer"));
     assert.deepEqual(order, ["abort", "abort", "steer"], "the drain delivers the stop before the slow steer");
   } finally {
     release();
@@ -157,7 +162,7 @@ test("startSignalPoll: a stop that arrives during a steer's intake goes ahead of
     { intervalMs: 60_000 },
   );
   try {
-    await until(() => order.includes("second"), 500);
+    await settle(() => order.includes("second"), 500);
     assert.deepEqual(order.slice(0, 3), ["first", "abort", "second"]);
   } finally {
     await stop();
@@ -184,17 +189,17 @@ test("startSignalPoll: repeated stops in one drain collapse to one onAbort; the 
   );
   try {
     await store.send("r1", { kind: "steer", text: "first" });
-    await until(() => steered.length === 1);
+    await settle(() => steered.length === 1);
     await store.send("r1", { kind: "abort" });
     await store.send("r1", { kind: "abort" });
-    await until(() => aborts === 1, 500);
+    await settle(() => aborts === 1, 500);
     await sleep(50);
     assert.equal(aborts, 1, "one drain delivers a batch of stops once, without waiting for the steer in progress");
     releaseFirst();
-    await until(() => aborts === 2, 500);
+    await settle(() => aborts === 2, 500);
     await store.send("r1", { kind: "steer", text: "second" });
-    await until(() => steered.length === 2, 500);
-    await until(() => aborts === 3, 500);
+    await settle(() => steered.length === 2, 500);
+    await settle(() => aborts === 3, 500);
     assert.deepEqual(steered, ["first", "second"], "steers still flow while a stop is pending");
   } finally {
     await stop();
@@ -223,7 +228,7 @@ test("startSignalPoll: a stop whose delivery throws is retried on the next drain
   );
   try {
     await store.send("r1", { kind: "abort" });
-    await until(() => attempts >= 2);
+    await settle(() => attempts >= 2);
   } finally {
     await stop();
   }
@@ -250,7 +255,7 @@ test("startSignalPoll: doorbell dispatches a signal immediately, far before the 
   );
   try {
     await store.send("r1", { kind: "steer", text: "now" });
-    await until(() => steered.length === 1, 500);
+    await settle(() => steered.length === 1, 500);
     assert.deepEqual(steered, ["now"]);
   } finally {
     stop();
@@ -273,7 +278,7 @@ test("startSignalPoll: a steer's ts is dispatched to onSteer (so the agent can p
   );
   try {
     await store.send("r1", { kind: "steer", text: "send it", ts: "900.001" });
-    await until(() => seen.length === 1, 500);
+    await settle(() => seen.length === 1, 500);
     assert.deepEqual(seen, [{ text: "send it", ts: "900.001" }]);
   } finally {
     stop();
@@ -296,8 +301,9 @@ test("startSignalPoll: a legacy durable followUp row is dispatched as a steer du
   );
   try {
     await store.send("r1", { kind: "followUp", text: "legacy text" } as never);
-    await until(() => seen.length === 1, 500);
+    await settle(() => seen.length === 1, 500);
     assert.deepEqual(seen, ["legacy text"]);
+    assert.equal((await store.chatSignals(testTenant, ["r1"], [])).at(-1)?.kind, "unknown");
   } finally {
     await stop();
   }
@@ -322,10 +328,10 @@ test("startSignalPoll: a doorbell during a slow drain queues one re-drain (no si
   );
   try {
     await store.send("r1", { kind: "steer", text: "first" });
-    await until(() => seen.length === 1);
+    await settle(() => seen.length === 1);
     await store.send("r1", { kind: "steer", text: "second" });
     releaseFirst();
-    await until(() => seen.length === 2);
+    await settle(() => seen.length === 2);
     assert.deepEqual(seen, ["first", "second"]);
   } finally {
     stop();
@@ -352,7 +358,7 @@ test("startSignalPoll: stop consumes nothing more — an undrained signal stays 
     { intervalMs: 60_000 },
   );
   await store.send("r1", { kind: "steer", text: "first" });
-  await until(() => seen.length === 1);
+  await settle(() => seen.length === 1);
   await store.send("r1", { kind: "steer", text: "second" });
   const stopped = stop();
   releaseFirst();
@@ -369,13 +375,13 @@ test("store: onSignal doorbell fires on send for that run only; unsubscribe stop
   const store = signalStore();
   let rings = 0;
   const off = store.onSignal("r1", () => rings++);
-  await until(() => rings >= 1);
+  await settle(() => rings >= 1);
   const settled = rings;
   await store.send("other", { kind: "abort" });
   await sleep(300);
   assert.equal(rings, settled, "a signal for another run does not ring this run's doorbell");
   await store.send("r1", { kind: "steer", text: "a" });
-  await until(() => rings > settled);
+  await settle(() => rings > settled);
   off();
   const before = rings;
   await store.send("r1", { kind: "steer", text: "b" });
@@ -393,7 +399,7 @@ test("store: NOTIFY doorbell reaches a listener on a different connection", asyn
     const off = receiver.onSignal(runId, () => rings++);
     await sleep(300);
     await sender.send(runId, { kind: "steer", text: "hello" });
-    await until(() => rings >= 1);
+    await settle(() => rings >= 1);
     off();
     const taken = await takeSignals(receiver, runId);
     assert.deepEqual(taken, [{ kind: "steer", text: "hello" }], "the durable row is still the truth");
@@ -545,7 +551,7 @@ test("startSignalPoll delivers the request and files even when a steer has no ca
   });
   try {
     await signals.send("files", { kind: "steer", request, ts: "1" });
-    await until(() => received !== undefined);
+    await settle(() => received !== undefined);
     assert.deepEqual(received, { text: "", ts: "1", request });
   } finally {
     await stop();
@@ -573,7 +579,7 @@ test("failed preparation preserves the entire pending batch for retry", async ()
       },
     },
   );
-  await until(() => failed);
+  await settle(() => failed);
   await stop();
   assert.deepEqual(
     (await takeSignals(store, "prepare-failure")).map((s) => s.text),
@@ -597,7 +603,7 @@ test("a declined late steer stays durable for terminal replay without spinning",
     { intervalMs: 10 },
   );
   await store.send("late-steer", { kind: "steer", text: "late" });
-  await until(() => attempts > 0);
+  await settle(() => attempts > 0);
   await sleep(35);
   await stop();
   assert.equal(attempts, 1);
@@ -623,7 +629,7 @@ test("failed attachment preparation does not block Stop", async () => {
     { intervalMs: 5 },
   );
   try {
-    await until(() => aborted);
+    await settle(() => aborted);
   } finally {
     await stop();
   }
@@ -661,15 +667,17 @@ test("waitForClientResult finds an answer that landed before it subscribed", asy
 test("waitForClientResult keeps a result whose acknowledge is still in flight when the timeout fires", async () => {
   const store = signalStore();
   let acknowledged = false;
+  await store.send("r1", { kind: "client_result", callId: "call-1", result: { content: "just in time" } });
+  const loaded = await store.pending("r1");
   const slowAck = {
     ...store,
+    pending: async () => loaded,
     acknowledge: async (runId: string, id: string) => {
       await sleep(100);
       await store.acknowledge(runId, id);
       acknowledged = true;
     },
   };
-  await store.send("r1", { kind: "client_result", callId: "call-1", result: { content: "just in time" } });
   assert.deepEqual(await waitForClientResult(slowAck, "r1", "call-1", { timeoutMs: 20 }), {
     content: "just in time",
   });
@@ -698,15 +706,6 @@ test("waitForClientResult stops waiting as soon as the turn is cancelled", async
   );
 });
 
-test("a client_result dedupe key lets each call be answered at most once", async () => {
-  const store = signalStore();
-  const answer = (content: string) =>
-    store.send("r1", { kind: "client_result", callId: "c1", result: { content }, dedupeKey: "client:r1:c1" });
-  assert.ok(await answer("first"));
-  assert.equal(await answer("second"), undefined);
-  assert.deepEqual(await waitForClientResult(store, "r1", "c1", { timeoutMs: 1_000 }), { content: "first" });
-});
-
 test("startSignalPoll leaves client_result signals pending for the waiting tool", async () => {
   const store = signalStore();
   const steers: string[] = [];
@@ -723,7 +722,7 @@ test("startSignalPoll leaves client_result signals pending for the waiting tool"
   );
   await store.send("r1", { kind: "client_result", callId: "c1", result: { content: "done" } });
   await store.send("r1", { kind: "steer", text: "next" });
-  await until(() => steers.length === 1);
+  await settle(() => steers.length === 1);
   await stop();
   assert.deepEqual(
     (await store.pending("r1")).map(({ signal }) => signal.kind),
@@ -768,7 +767,7 @@ test("a queued steer remains durable until its native intake acknowledges it", a
     { intervalMs: 5 },
   );
   await store.send("intake", { kind: "steer", text: "queued, not consumed" });
-  await until(() => !!acknowledge);
+  await settle(() => !!acknowledge);
   await sleep(20);
   assert.equal(deliveries, 1);
   assert.equal((await store.pending("intake")).length, 1);

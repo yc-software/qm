@@ -1,5 +1,6 @@
 use crate::protocol::Rect;
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 const EDGE: f64 = 1.0;
 
@@ -33,16 +34,26 @@ pub struct Rendered {
     pub removed: Vec<u32>,
 }
 
-pub fn render(lines: &[(Key, String)], base: Option<&HashMap<Key, String>>, moved: &HashSet<u32>) -> Rendered {
+pub fn render(lines: &[(Key, String)], base: Option<&[(Key, String)]>, moved: &HashSet<u32>) -> Rendered {
     let full = || Rendered { tree: lines.iter().map(|(_, l)| format!("{l}\n")).collect(), diffed: false, removed: vec![] };
     let Some(base) = base else { return full() };
+    let old: HashMap<&Key, (usize, &str)> = base.iter().enumerate().map(|(i, (k, l))| (k, (i, l.as_str()))).collect();
     let mut tree = String::new();
     let mut changed = 0;
+    let mut last_pos = None;
     for (key, line) in lines {
         let rebound = matches!(key, Key::Element(id) if moved.contains(id));
-        let mark = match base.get(key) {
-            Some(old) if old == line && !rebound => continue,
-            Some(_) => "~",
+        let mark = match old.get(key) {
+            Some(&(pos, prev)) => {
+                if last_pos.is_some_and(|p| pos < p) {
+                    return full();
+                }
+                last_pos = Some(pos);
+                if prev == line && !rebound {
+                    continue;
+                }
+                "~"
+            }
             None => "+",
         };
         changed += 1;
@@ -52,13 +63,13 @@ pub fn render(lines: &[(Key, String)], base: Option<&HashMap<Key, String>>, move
         return full();
     }
     let present: HashSet<&Key> = lines.iter().map(|(k, _)| k).collect();
-    if base.keys().any(|key| !matches!(key, Key::Element(_)) && !present.contains(key)) {
+    if base.iter().any(|(key, _)| !matches!(key, Key::Element(_)) && !present.contains(key)) {
         return full();
     }
     let mut removed: Vec<u32> = base
-        .keys()
-        .filter(|k| !present.contains(k))
-        .filter_map(|k| match k {
+        .iter()
+        .filter(|(k, _)| !present.contains(k))
+        .filter_map(|(k, _)| match k {
             Key::Element(id) => Some(*id),
             _ => None,
         })
@@ -373,8 +384,8 @@ fn fit(items: &[Item], depth: usize, anchor: u32, budget: usize, out: &mut Vec<(
             hi = mid - 1;
         }
     }
-    for (it, give) in items.iter().zip(allowance(lo)) {
-        if size(it, depth) <= give {
+    for ((it, give), size) in items.iter().zip(allowance(lo)).zip(sizes) {
+        if size <= give {
             emit(it, depth, out);
         } else {
             out.push((it.key, it.line(depth)));
@@ -399,24 +410,14 @@ pub struct Locator {
 const COLLECTIONS: &[&str] = &["AXRow", "AXOutlineRow", "AXCell", "AXList", "AXTable", "AXOutline", "AXBrowser", "AXGrid"];
 
 impl Locator {
-    pub const ROOT: Locator = Locator { hash: 0xcbf2_9ce4_8422_2325, rebindable: true };
+    pub const ROOT: Locator = Locator { hash: 0, rebindable: true };
 
     pub fn child(self, p: &Props) -> Locator {
-        let mut h = self.hash;
-        let mut eat = |s: &str| {
-            for b in s.bytes().chain([0xff]) {
-                h ^= b as u64;
-                h = h.wrapping_mul(0x0100_0000_01b3);
-            }
-        };
-        eat(&p.role);
-        eat(p.subrole.as_deref().unwrap_or(""));
-        eat(p.identifier.as_deref().unwrap_or(""));
-        eat(p.name().unwrap_or(""));
-        if p.name().is_none() && p.identifier.is_none() {
-            eat(p.description.as_deref().unwrap_or(""));
-        }
-        Locator { hash: h, rebindable: self.rebindable && !COLLECTIONS.contains(&p.role.as_str()) }
+        let mut h = DefaultHasher::new();
+        let description = p.description.as_deref().filter(|_| p.name().is_none() && p.identifier.is_none());
+        let subrole = p.subrole.as_deref().unwrap_or_default();
+        (self.hash, &p.role, subrole, p.identifier.as_deref().unwrap_or_default(), p.name().unwrap_or_default(), description).hash(&mut h);
+        Locator { hash: h.finish(), rebindable: self.rebindable && !COLLECTIONS.contains(&p.role.as_str()) }
     }
 }
 
@@ -453,7 +454,6 @@ pub fn path_locator<T: PartialEq>(
 }
 
 const PARK_OBSERVATIONS: u32 = 30;
-const MAX_PARKED: usize = 5000;
 
 struct Entry<T> {
     id: u32,
@@ -557,10 +557,7 @@ impl<T: PartialEq + Clone> Ids<T> {
             }
         }
         for mut e in old {
-            if next.known.len() >= MAX_PARKED {
-                break;
-            }
-            if self.taken.contains(&e.id) || !seen.insert(e.id) || e.idle >= PARK_OBSERVATIONS {
+            if !seen.insert(e.id) || e.idle >= PARK_OBSERVATIONS {
                 continue;
             }
             e.idle += 1;
@@ -717,7 +714,7 @@ mod tests {
 
     #[test]
     fn marks_added_and_changed_lines_and_lists_removed_ids() {
-        let before = lines(&[
+        let base = lines(&[
             (Key::Element(0), "[0] A"),
             (Key::Element(1), "[1] B"),
             (Key::Element(2), "[2] C"),
@@ -725,7 +722,6 @@ mod tests {
             (Key::Element(4), "[4] E"),
             (Key::Note(ROOT, 0), "… 3 offscreen"),
         ]);
-        let base: HashMap<Key, String> = before.into_iter().collect();
         let after = lines(&[
             (Key::Element(0), "[0] A"),
             (Key::Element(1), "[1] B changed"),
@@ -742,7 +738,7 @@ mod tests {
 
     #[test]
     fn falls_back_to_the_whole_tree_when_most_lines_changed() {
-        let base: HashMap<Key, String> = lines(&[(Key::Element(0), "[0] A"), (Key::Element(1), "[1] B")]).into_iter().collect();
+        let base = lines(&[(Key::Element(0), "[0] A"), (Key::Element(1), "[1] B")]);
         let after = lines(&[(Key::Element(0), "[0] A2"), (Key::Element(1), "[1] B2"), (Key::Element(2), "[2] C")]);
         let out = render(&after, Some(&base), &HashSet::new());
         assert!(!out.diffed);
@@ -754,8 +750,8 @@ mod tests {
     fn removed_selection_and_truncation_notes_refresh_the_tree() {
         let after = lines(&[(Key::Element(0), "[0] TextField"), (Key::Info(0), "Focus: [0]")]);
         for (key, text) in [(Key::Info(1), "Selected text: abc"), (Key::Note(ROOT, 0), "… 3 offscreen")] {
-            let mut base: HashMap<Key, String> = after.iter().cloned().collect();
-            base.insert(key, text.into());
+            let mut base = after.clone();
+            base.push((key, text.into()));
             let out = render(&after, Some(&base), &HashSet::new());
             assert!(!out.diffed);
             assert_eq!(out.tree, "[0] TextField\nFocus: [0]\n");
@@ -765,10 +761,18 @@ mod tests {
     #[test]
     fn reports_no_change_as_an_empty_diff() {
         let after = lines(&[(Key::Element(0), "[0] A")]);
-        let base: HashMap<Key, String> = after.iter().cloned().collect();
-        let out = render(&after, Some(&base), &HashSet::new());
+        let out = render(&after, Some(&after), &HashSet::new());
         assert!(out.diffed);
         assert_eq!(out.tree, "");
+    }
+
+    #[test]
+    fn reordered_rows_refresh_the_whole_tree() {
+        let base = lines(&[(Key::Element(0), "[0] A"), (Key::Element(1), "[1] B")]);
+        let after = lines(&[(Key::Element(1), "[1] B"), (Key::Element(0), "[0] A")]);
+        let out = render(&after, Some(&base), &HashSet::new());
+        assert!(!out.diffed);
+        assert_eq!(out.tree, "[1] B\n[0] A\n");
     }
 
     fn item(id: u32, text: &str, kids: Vec<Item>) -> Item {
@@ -1158,10 +1162,8 @@ mod tests {
 
     #[test]
     fn rebound_lines_count_as_changed() {
-        let base: HashMap<Key, String> =
-            lines(&[(Key::Element(0), "[0] A"), (Key::Element(1), "[1] B"), (Key::Element(2), "[2] C")]).into_iter().collect();
-        let after = lines(&[(Key::Element(0), "[0] A"), (Key::Element(1), "[1] B"), (Key::Element(2), "[2] C")]);
-        let out = render(&after, Some(&base), &HashSet::from([1]));
+        let base = lines(&[(Key::Element(0), "[0] A"), (Key::Element(1), "[1] B"), (Key::Element(2), "[2] C")]);
+        let out = render(&base, Some(&base), &HashSet::from([1]));
         assert_eq!(out.tree, "~ [1] B\n");
     }
 

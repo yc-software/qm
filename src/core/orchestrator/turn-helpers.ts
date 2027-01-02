@@ -3,6 +3,7 @@ import type {
   CommandApprovalGrant,
   Destination,
   EgressPolicy,
+  OverheardMessage,
   Principal,
   ScopeId,
   TurnRequest,
@@ -15,11 +16,13 @@ import type { DeliveryStore } from "../../delivery/delivery-store.ts";
 import type { SkillBundle, SkillBundleStore } from "../../skills/skill-bundle-store.ts";
 import type { SkillResolution } from "../../skills/skill-store.ts";
 import { hostMatches } from "../../resolution/egress-policy.ts";
+import { samePerson } from "../../directory/person.ts";
 import { swallow } from "../../util/errors.ts";
 import { hashId } from "../../util/crypto.ts";
 import type { PersonaForTurn } from "../../personas/persona-service.ts";
 import { deliveryMenu } from "./prompt-blocks.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
+import { surfaceClient } from "../../../plugins/chassis/src/client-surface.ts";
 
 export const MAX_AUTO_ATTACHMENT_SCREEN_BYTES = 12_000;
 
@@ -51,6 +54,7 @@ const GATED_SKILLS: Readonly<Record<string, { provider: string; appConnection?: 
   "google-drive-sheets": { provider: "google", appConnection: true },
   "google-workspace": { provider: "google", appConnection: true },
   linear: { provider: "linear", appConnection: true },
+  "microsoft-365": { provider: "microsoft" },
   "morning-digest": { provider: "x" },
   "auto-pilot": "review-gate",
   "slack-drafts": { provider: "slack" },
@@ -155,37 +159,29 @@ export function renderNextPromptTranscript(items: Item[]): string | undefined {
   return `<conversation>\n${lines.join("\n\n")}\n</conversation>`;
 }
 
-const DELIVERY_NOTE_ITEM_MAX_CHARS = 200;
-
-export async function recentPrincipalDeliveryNote(
+export async function postsFromOtherConversations(
   deliveries: DeliveryStore,
   threadRef: string,
-  since = 0,
-): Promise<string> {
-  const recent = (await deliveries.listByRecipientThread(threadRef, { limit: 5 })).filter(
-    (d) => (d.deliveredAt ?? d.createdAt) > since,
-  );
-  if (!recent.length) return "";
-  const lines = recent.map((d) => {
-    const from = d.destination.onBehalfOf ? ` from ${d.destination.onBehalfOf}` : "";
+  since: number | undefined,
+): Promise<OverheardMessage[]> {
+  const posts = await deliveries.listByRecipientThread(threadRef, { since });
+  return posts.map((d) => {
+    const { onBehalfOf, target } = d.destination;
     const p = d.provenance;
     const title = p?.sourceTitle?.trim();
-    const meta = [
-      p?.trigger,
-      p?.sourceId ? `id=${p.sourceId}` : undefined,
-      title ? `title=${JSON.stringify(title)}` : undefined,
-      p?.sourceSessionId ? `session=${p.sourceSessionId}` : undefined,
-      p?.fireKey ? `fire=${p.fireKey}` : undefined,
-    ].filter(Boolean);
-    const tag = meta.length ? ` [${meta.join(" ")}]` : "";
-    const flattened = d.text.trim().replace(/\s+/g, " ");
-    const text =
-      flattened.length > DELIVERY_NOTE_ITEM_MAX_CHARS
-        ? `${flattened.slice(0, DELIVERY_NOTE_ITEM_MAX_CHARS)}…`
-        : flattened;
-    return `- ${new Date(d.deliveredAt ?? d.createdAt).toISOString()}${tag}${from}: ${text}`;
+    const name = [
+      `posted here from ${p?.trigger ?? "another conversation"}`,
+      p?.sourceId ? `id=${p.sourceId}` : "",
+      title ? `title=${JSON.stringify(title)}` : "",
+      p?.sourceSessionId ? `session=${p.sourceSessionId}` : "",
+      onBehalfOf && !samePerson(onBehalfOf, target) ? `for ${onBehalfOf}` : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    const files = d.attachments?.map((file) => file.name);
+    const ts = d.messageTs ?? String((d.deliveredAt ?? d.createdAt) / 1000);
+    return { ts, role: "self", name, text: d.text, ...(files ? { files } : {}) };
   });
-  return ["Delivered here since the user's last message (delivery events, not your turns):", ...lines].join("\n");
 }
 
 function principalAssertion(p: Principal): ActorAssertion {
@@ -194,17 +190,20 @@ function principalAssertion(p: Principal): ActorAssertion {
     ...(p.type === "guest" ? { isExternalGuest: true } : {}),
     ...(p.teamIds ? { teamIds: p.teamIds } : {}),
     ...(p.displayName ? { displayName: p.displayName } : {}),
+    ...(p.outsiderKey ? { outsiderKey: p.outsiderKey } : {}),
   };
 }
 
 export function replayableRequest(input: OrchestratorInput): TurnRequest {
   const c = input.conversation;
   return {
-    surface: input.surface ?? "unknown",
+    ...surfaceClient(input.surface ?? "unknown", input.clientSurface),
     ...(input.surfaceOrigin ? { surfaceOrigin: input.surfaceOrigin } : {}),
+    ...(input.typedOn ? { typedOn: input.typedOn } : {}),
     ...(input.personaId ? { personaId: input.personaId } : {}),
     ...(input.sessionSenderId ? { sessionSenderId: input.sessionSenderId } : {}),
     ...(input.delegatingRunId ? { delegatingRunId: input.delegatingRunId } : {}),
+    ...(input.continuesRunId ? { continuesRunId: input.continuesRunId } : {}),
     ...(input.scopeVersion ? { scopeVersion: input.scopeVersion } : {}),
     ...(input.deliveryTarget ? { deliveryTarget: input.deliveryTarget } : {}),
     ...(input.deliveryCandidates?.length ? { deliveryCandidates: input.deliveryCandidates } : {}),
@@ -231,6 +230,7 @@ export function replayableRequest(input: OrchestratorInput): TurnRequest {
     ...(input.detectOpener ? { detectOpener: input.detectOpener } : {}),
     ...(input.attachments?.length ? { attachments: input.attachments } : {}),
     ...(input.inboundNotes?.length ? { inboundNotes: input.inboundNotes } : {}),
+    ...(input.modelAccount ? { modelAccount: input.modelAccount } : {}),
     ...(input.model ? { model: input.model } : {}),
     ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
     ...(input.fastMode !== undefined ? { fastMode: input.fastMode } : {}),
@@ -250,9 +250,9 @@ export function replayableRequest(input: OrchestratorInput): TurnRequest {
 }
 
 export function approvalGrantId(
-  grant: Pick<CommandApprovalGrant, "actorId" | "command" | "scope" | "sessionId" | "approvalKey">,
+  grant: Pick<CommandApprovalGrant, "actorId" | "scope" | "sessionId" | "approvalKey">,
 ): string {
-  return hashId([grant.actorId, grant.scope, grant.sessionId ?? "*", grant.approvalKey ?? grant.command], 24);
+  return hashId([grant.actorId, grant.scope, grant.sessionId ?? "*", grant.approvalKey], 24);
 }
 
 function candidateKey(target: string, audienceScopeId: ScopeId): string {
@@ -261,8 +261,15 @@ function candidateKey(target: string, audienceScopeId: ScopeId): string {
 
 const SURFACE_ENQUEUE_ACTIONS = new Set(["post", "reach", "react", "edit", "delete"]);
 
-export function completedSurfaceEnqueues(items: readonly Item[], sinceSeq: number, surfaceTool: string): number {
-  const calls: Array<{ enqueues: boolean; callId: string | null; done: boolean }> = [];
+export function surfaceEnqueues(
+  items: readonly Item[],
+  sinceSeq: number,
+  surfaceTool: string,
+  unsentIds?: ReadonlySet<string>,
+): { completed: number; succeeded: number; settledIds: Set<string>; interruptedIds: Set<string> } {
+  const calls: Array<{ enqueues: boolean; callId: string | null; done: boolean; succeeded: boolean }> = [];
+  const settledIds = new Set<string>();
+  const interruptedIds = new Set<string>();
   for (const e of items) {
     if (e.seq <= sinceSeq) continue;
     if (e.kind === "ToolCall") {
@@ -270,37 +277,68 @@ export function completedSurfaceEnqueues(items: readonly Item[], sinceSeq: numbe
         enqueues: e.tool === surfaceTool && SURFACE_ENQUEUE_ACTIONS.has(String(e.body.action)),
         callId: e.callId,
         done: false,
+        succeeded: false,
       });
     } else if (e.kind === "ToolResult") {
-      if (e.body.interrupted === true) continue;
       const cid = e.callId;
       const call = cid ? calls.find((c) => c.callId === cid && !c.done) : calls.findLast((c) => !c.done);
-      if (call) call.done = true;
+      if (!call) continue;
+      if (e.body.interrupted === true) {
+        if (call.enqueues && typeof e.body.deliveryId === "string") interruptedIds.add(e.body.deliveryId);
+        continue;
+      }
+      if (call.enqueues && typeof e.body.deliveryId === "string") settledIds.add(e.body.deliveryId);
+      call.done = true;
+      call.succeeded =
+        !e.isError &&
+        e.body.ok !== false &&
+        !(typeof e.body.deliveryId === "string" && unsentIds?.has(e.body.deliveryId));
     }
   }
-  return calls.filter((c) => c.enqueues && c.done).length;
+  return {
+    completed: calls.filter((c) => c.enqueues && c.done).length,
+    succeeded: calls.filter((c) => c.enqueues && c.succeeded).length,
+    settledIds,
+    interruptedIds,
+  };
+}
+
+export function itemsForRun(items: readonly Item[], runId: string | undefined): Item[] {
+  return runId ? items.filter((item) => item.turnId === null || item.turnId === runId) : [...items];
 }
 
 export interface TurnPostKeys {
   seed(completed: number): void;
   take(): number;
   key(destination: Destination, seq: number): string;
+  postSlot(key: string): number | undefined;
+  readonly postPrefix: string;
   readonly ackKey: string;
 }
 
 export function turnPostKeys(turnKey: string): TurnPostKeys {
   let next = 0;
+  const postPrefix = `post:${turnKey}:`;
   return {
+    postPrefix,
     ackKey: `ack:${turnKey}`,
     seed(completed) {
       next = completed;
     },
     take: () => next++,
-    key: (destination, seq) => `post:${turnKey}:${destination.type}:${destination.target}:${seq}`,
+    key(destination, seq) {
+      return `${postPrefix}${destination.type}:${destination.target}:${seq}`;
+    },
+    postSlot(key) {
+      if (!key.startsWith(postPrefix)) return undefined;
+      const slot = key.slice(key.lastIndexOf(":") + 1);
+      const n = Number(slot);
+      return slot.length > 0 && Number.isInteger(n) && n >= 0 && String(n) === slot ? n : undefined;
+    },
   };
 }
 
-export function deliveryCandidatesFor(
+export function candidateDestinationsFor(
   request: Pick<Partial<TurnRequest>, "surface" | "deliveryTarget" | "deliveryCandidates">,
   sessionScopeId: ScopeId,
 ): { candidates: CandidateDestination[]; defaultKey?: string } {
@@ -329,12 +367,15 @@ export function deliveryCandidatesFor(
 
 export function resolveTurnDelivery(turn: {
   deps: Pick<OrchestratorDeps, "signingSecret" | "apiBaseUrl">;
-  input: OrchestratorInput;
+  input: Pick<
+    OrchestratorInput,
+    "surface" | "deliveryTarget" | "deliveryCandidates" | "surfaceOrigin" | "surfaceTools" | "origin"
+  >;
   scopeId: ScopeId;
   persona: PersonaForTurn | null;
 }) {
   const { deps, input, scopeId, persona } = turn;
-  const delivery = deliveryCandidatesFor(input, scopeId);
+  const delivery = candidateDestinationsFor(input, scopeId);
   if (input.surfaceOrigin)
     for (const candidate of delivery.candidates) candidate.account = accountOf(input.surfaceOrigin);
   const defaultCandidate = delivery.candidates.find((c) => c.key === delivery.defaultKey);

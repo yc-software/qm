@@ -1,4 +1,5 @@
 import type { SlackFile } from "./attachments.ts";
+import { decodeSlackEntities, escapeSlackText } from "./mrkdwn.ts";
 
 type SlackNode = Record<string, unknown>;
 
@@ -11,8 +12,65 @@ const str = (value: unknown): string => (typeof value === "string" ? value : "")
 
 const textObject = (value: unknown): string => (isNode(value) ? str(value.text) : str(value));
 
+const STYLE_MARKS = [
+  ["code", "`"],
+  ["strike", "~"],
+  ["italic", "_"],
+  ["bold", "*"],
+] as const;
+
+function styled(text: string, style: unknown): string {
+  const body = text.trim();
+  if (!isNode(style) || !body) return text;
+  const start = text.indexOf(body);
+  const marked = STYLE_MARKS.reduce((out, [key, mark]) => (style[key] === true ? `${mark}${out}${mark}` : out), body);
+  return `${text.slice(0, start)}${marked}${text.slice(start + body.length)}`;
+}
+
+function richText(element: SlackNode): string {
+  const inner = (): string => nodes(element.elements).map(richText).join("");
+  switch (element.type) {
+    case "text":
+      return styled(escapeSlackText(str(element.text)), element.style);
+    case "link": {
+      const url = escapeSlackText(decodeSlackEntities(str(element.url)));
+      return styled(str(element.text) ? `<${url}|${escapeSlackText(str(element.text))}>` : `<${url}>`, element.style);
+    }
+    case "user":
+      return `<@${str(element.user_id)}>`;
+    case "channel":
+      return `<#${str(element.channel_id)}>`;
+    case "usergroup":
+      return `<!subteam^${str(element.usergroup_id)}>`;
+    case "broadcast":
+      return `<!${str(element.range)}>`;
+    case "emoji":
+      return `:${str(element.name)}:`;
+    case "date":
+      return escapeSlackText(str(element.fallback));
+    case "rich_text_preformatted":
+      return `\`\`\`${inner()}\`\`\``;
+    case "rich_text_quote":
+      return inner()
+        .trimEnd()
+        .split("\n")
+        .map((line) => `&gt; ${line}`)
+        .join("\n");
+    case "rich_text_list":
+      return nodes(element.elements)
+        .map((item, i) => `${element.style === "ordered" ? `${i + 1}.` : "•"} ${richText(item)}`)
+        .join("\n");
+    default:
+      return inner();
+  }
+}
+
 function blockText(block: SlackNode): string {
   switch (block.type) {
+    case "rich_text":
+      return nodes(block.elements)
+        .map((element) => richText(element).trimEnd())
+        .join("\n");
     case "section":
       return [textObject(block.text), ...nodes(block.fields).map(textObject)].filter(Boolean).join("\n");
     case "context":

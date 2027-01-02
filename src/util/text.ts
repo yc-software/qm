@@ -1,15 +1,3 @@
-export function headSlice(s: string, n: number): string {
-  if (n <= 0) return "";
-  if (s.length <= n) return s;
-  const cut = s.slice(0, n);
-  return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
-}
-
-export function snippet(text: string, max: number): string {
-  const oneLine = text.replace(/\s+/g, " ").trim();
-  return oneLine.length <= max ? oneLine : `${headSlice(oneLine, max - 1).trimEnd()}…`;
-}
-
 export function tailSlice(s: string, n: number): string {
   if (n <= 0) return "";
   if (s.length <= n) return s;
@@ -66,17 +54,39 @@ export function tryDecodeUtf8(bytes: Uint8Array): string | null {
   }
 }
 
+export function singleLine(value: string): string {
+  return value
+    .replaceAll("\r\n", " ")
+    .replaceAll("\r", " ")
+    .replaceAll("\n", " ")
+    .replaceAll("\u0085", " ")
+    .replaceAll("\u2028", " ")
+    .replaceAll("\u2029", " ")
+    .trim();
+}
+
 export function flatText(value: string): string {
   return value.replace(/[\s\u0085]+/g, " ").trim();
 }
 
-export function quotedData(value: string): string {
-  const lines = untrustedText(value)
+const quotedLines = (value: string): string[] =>
+  untrustedText(value)
     .split("\n")
     .map((line) => {
       const text = line.trimStart();
       return text.startsWith("#") && "# \t".includes(text[1] ?? " ") ? `\\${line}` : line;
     });
+
+export function quotedData(value: string): string {
+  return quotedSections([{ heading: "", text: value }]);
+}
+
+export function quotedSections(sections: readonly { heading: string; text: string }[]): string {
+  const lines = sections.flatMap(({ heading, text }, i) => [
+    ...(i ? [""] : []),
+    ...(heading ? [heading] : []),
+    ...quotedLines(text),
+  ]);
   return ["```untrusted-data", ...lines, "```"].join("\n");
 }
 
@@ -84,6 +94,23 @@ export function trimTrailing(s: string, strip: (char: string) => boolean): strin
   let end = s.length;
   while (end > 0 && strip(s[end - 1]!)) end--;
   return s.slice(0, end);
+}
+
+export function safeRelativePath(
+  path: string,
+  label: string,
+  rejectPart: (part: string) => boolean = () => false,
+): string {
+  const p = trimTrailingSlashes(path.replace(/\\/g, "/").replace(/^\.\/+/, ""));
+  const parts = p.split("/").filter(Boolean);
+  if (
+    !parts.length ||
+    path.startsWith("/") ||
+    parts.some((part) => part === "." || part === ".." || part.includes("\0") || rejectPart(part))
+  ) {
+    throw new Error(`invalid ${label}: ${path}`);
+  }
+  return parts.join("/");
 }
 
 export function trimTrailingSlashes(s: string): string {

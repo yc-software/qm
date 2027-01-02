@@ -1,13 +1,12 @@
-import { errMessage, swallowAs } from "../util/errors.ts";
+import { errMessage, reportFailure, reportFailureAs, swallowAs } from "../util/errors.ts";
 import { safeChunks, safeClip } from "./safe-cut.ts";
 import { isExternallyShared, isMpim, type ChannelMeta } from "./identity.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
-import type { WornPersona } from "../types.ts";
+import { canonicalScopeId, type ConversationKind, type WornPersona } from "../types.ts";
 import { emojiNameOf } from "./emoji-map.ts";
 import { blocksWithContext, escapeSlackText } from "./mrkdwn.ts";
-import { projectScopeId } from "../projects/project-store.ts";
-import { parseScopeId, type ScopeId } from "../types.ts";
 import type { CachedMessage, ReadMessagesOpts } from "../surface-cache/types.ts";
+import { slackRetryAfterMs } from "./payloads.ts";
 
 export interface SlackReplyArgs {
   channel: string;
@@ -65,7 +64,6 @@ export function botIdentityArgs(
 export function originContext(opts: {
   persona?: WornPersona;
   appPersonaId: string | undefined;
-  project?: { id: string; name: string };
   chatWebUrl?: string;
   source?: { page: "crons" | "webhooks"; id: string; title?: string };
 }): Record<string, unknown> | undefined {
@@ -74,19 +72,10 @@ export function originContext(opts: {
     const label = escapeSlackText(name);
     return base ? `<${base}/${path}|${label}>` : label;
   };
-  const origin = [
-    ...(opts.persona && opts.persona.id !== opts.appPersonaId
+  const origin =
+    opts.persona && opts.persona.id !== opts.appPersonaId
       ? [linked(opts.persona.name.trim() || "Persona", `personas/${encodeURIComponent(opts.persona.id)}`)]
-      : []),
-    ...(opts.project
-      ? [
-          linked(
-            opts.project.name.trim() || "Project",
-            `contexts?scope=${encodeURIComponent(projectScopeId(opts.project.id))}`,
-          ),
-        ]
-      : []),
-  ];
+      : [];
   const answered = origin.length && opts.source?.page !== "crons";
   const parts = answered ? [`Answered as ${origin.join(" in ")}`] : [];
   if (base && opts.source) {
@@ -104,7 +93,7 @@ export async function personaContinues(
   persona: WornPersona | undefined,
 ): Promise<boolean> {
   if (!read || !persona) return false;
-  const own = { self: true, limit: 1, noFallback: true, ...(at.before ? { before: at.before } : {}) };
+  const own = { self: true, limit: 1, ...(at.before ? { before: at.before } : {}) };
   const previous = async (): Promise<CachedMessage | undefined> => {
     const [reply] = await read(at.channel, { ...own, sub: at.threadTs ?? null });
     if (reply || !at.threadTs) return reply;
@@ -134,12 +123,7 @@ export function slackReplyArgs(
 export function scopeSurfaceUrl(chatWebUrl: string | undefined, scopeId: string): string | undefined {
   const base = trimTrailingSlashes((chatWebUrl ?? "").trim());
   if (!base || !scopeId) return undefined;
-  const person = parseScopeId(scopeId as ScopeId);
-  const local = person.kind === "personal" && person.ref.includes("@") ? person.ref.split("@")[0]! : "";
-  if (local && /^[a-z0-9._-]+$/i.test(local)) return `${base}/projects/${local.toLowerCase()}`;
-  const shared = /^(channel|group):(.+)$/.exec(scopeId);
-  if (shared?.[1] && shared[2]) return `${base}/projects/${shared[1]}/${encodeURIComponent(shared[2])}`;
-  return `${base}/contexts?scope=${encodeURIComponent(scopeId)}`;
+  return `${base}/contexts?scope=${encodeURIComponent(canonicalScopeId(scopeId))}`;
 }
 
 export function slackPersonaReplyArgs(
@@ -341,21 +325,17 @@ export async function onBotJoinedChannel(opts: {
       );
       ensureHeader?.(channel);
     }
-  } catch {
-    void 0;
+  } catch (err) {
+    reportFailure("slack: channel welcome", err, channel);
   }
-  try {
-    await syncDirectory();
-  } catch {
-    void 0;
-  }
+  await syncDirectory().catch(reportFailureAs("slack: directory sync after channel join", undefined, channel));
 }
 
 export function encodeDeliveryTarget(channel: string, threadTs?: string): string {
   return threadTs ? `${channel}:${threadTs}` : channel;
 }
 
-async function slackUserIdFor(client: any, principalId: string): Promise<string> {
+export async function slackUserIdFor(client: any, principalId: string): Promise<string> {
   if (!principalId.includes("@")) return principalId;
   const res = (await client.users.lookupByEmail({ email: principalId })) as { user?: { id?: string } };
   const id = res?.user?.id;
@@ -379,7 +359,7 @@ export function parseDeliveryTarget(target: string): { channel: string; threadTs
 }
 
 export function deliveryCandidatesFor(
-  kind: "dm" | "channel" | "group",
+  kind: ConversationKind,
   channel: string,
   replyThreadTs: string | undefined,
   channelName: string | undefined,
@@ -467,13 +447,6 @@ export function createDeliveryTracker(
   };
 }
 
-export function slackRetryAfterMs(err: unknown): number | undefined {
-  const { code, retryAfter } = (err ?? {}) as { code?: unknown; retryAfter?: unknown };
-  if (code !== "slack_webapi_rate_limited_error") return undefined;
-  const ms = Number(retryAfter) * 1000;
-  return Number.isFinite(ms) ? ms : 0;
-}
-
 export async function deliverWithRetry(opts: {
   tracker: DeliveryTracker;
   id: string;
@@ -542,6 +515,21 @@ export interface PostVerifyClient {
   };
 }
 
+export async function findInConversation<T>(
+  readPage: (cursor: string | undefined) => Promise<unknown>,
+  pick: (page: unknown) => T | undefined,
+): Promise<T | undefined> {
+  let cursor: string | undefined;
+  do {
+    const page = await readPage(cursor);
+    const hit = pick(page);
+    if (hit !== undefined) return hit;
+    cursor =
+      (page as { response_metadata?: { next_cursor?: string } }).response_metadata?.next_cursor?.trim() || undefined;
+  } while (cursor);
+  return undefined;
+}
+
 export async function findPostedByKey(
   client: PostVerifyClient,
   args: PostMessageArgs,
@@ -549,33 +537,27 @@ export async function findPostedByKey(
   oldest: string,
 ): Promise<{ ts: string; channel: string } | undefined> {
   const channel = args.channel;
-  let cursor: string | undefined;
-  do {
-    const paging = {
-      channel,
-      limit: 100,
-      include_all_metadata: true,
-      oldest,
-      inclusive: true,
-      ...(cursor ? { cursor } : {}),
-    };
-    const scan = args.thread_ts
-      ? await client.conversations.replies({ ...paging, ts: args.thread_ts })
-      : await client.conversations.history(paging);
-    const page = scan as {
-      messages?: Array<{
-        ts?: string;
-        metadata?: { event_type?: string; event_payload?: { idempotency_key?: string } };
-      }>;
-      response_metadata?: { next_cursor?: string };
-    };
-    const hit = (page.messages ?? []).find(
-      (m) => m.metadata?.event_type === "qm_delivery" && m.metadata.event_payload?.idempotency_key === idempotencyKey,
-    );
-    if (hit?.ts) return { ts: String(hit.ts), channel };
-    cursor = page.response_metadata?.next_cursor?.trim() || undefined;
-  } while (cursor);
-  return undefined;
+  type Posted = { ts?: string; metadata?: { event_type?: string; event_payload?: { idempotency_key?: string } } };
+  const ts = await findInConversation(
+    (cursor) => {
+      const paging = {
+        channel,
+        limit: 100,
+        include_all_metadata: true,
+        oldest,
+        inclusive: true,
+        ...(cursor ? { cursor } : {}),
+      };
+      return args.thread_ts
+        ? client.conversations.replies({ ...paging, ts: args.thread_ts })
+        : client.conversations.history(paging);
+    },
+    (page) =>
+      ((page as { messages?: Posted[] }).messages ?? []).find(
+        (m) => m.metadata?.event_type === "qm_delivery" && m.metadata.event_payload?.idempotency_key === idempotencyKey,
+      )?.ts,
+  );
+  return ts ? { ts: String(ts), channel } : undefined;
 }
 
 export function recoveryVerifyOldest(createdAt: number | undefined, editRef: string | undefined): string | undefined {
@@ -601,12 +583,14 @@ function splitPostKey(idempotencyKey: string, partIndex: number): string {
   return partIndex === 0 ? idempotencyKey : `${idempotencyKey}#p${partIndex + 1}`;
 }
 
+const SLACK_MESSAGE_BLOCKS_MAX = 50;
+
 export function batchPostMessageArgs(args: PostMessageArgs): PostMessageArgs[] {
   const fullText = typeof args.text === "string" ? args.text : "";
-  if (Array.isArray(args.blocks) && args.blocks.length > 50) {
+  if (Array.isArray(args.blocks) && args.blocks.length > SLACK_MESSAGE_BLOCKS_MAX) {
     const batches: PostMessageArgs[] = [];
-    for (let offset = 0; offset < args.blocks.length; offset += 50) {
-      const blocks = args.blocks.slice(offset, offset + 50);
+    for (let offset = 0; offset < args.blocks.length; offset += SLACK_MESSAGE_BLOCKS_MAX) {
+      const blocks = args.blocks.slice(offset, offset + SLACK_MESSAGE_BLOCKS_MAX);
       const text = blocks
         .filter((block) => block.type === "section" && typeof block.text?.text === "string")
         .map((block) => block.text.text)
@@ -678,13 +662,11 @@ export async function postWithVerify(
     } catch (err) {
       lastErr = err;
       const code = (err as { code?: string }).code;
-      if (code === "slack_webapi_platform_error" || code === "slack_webapi_rate_limited_error") throw err;
-      let found: { ts: string; channel: string } | undefined;
-      try {
-        found = await findPostedByKey(client, args, idempotencyKey, verifyOldest);
-      } catch {
+      if (code === "slack_webapi_platform_error" || slackRetryAfterMs(err) !== undefined) throw err;
+      const found = await findPostedByKey(client, args, idempotencyKey, verifyOldest).catch((verifyErr: unknown) => {
+        reportFailure("slack: verify after failed post", verifyErr);
         throw err;
-      }
+      });
       if (found) return found;
     }
   }

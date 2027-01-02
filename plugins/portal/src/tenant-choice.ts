@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { signedHeaders, withSourceAuthNonce } from "../../chassis/src/core-client.ts";
-import { escapeHtml, json, readBody } from "../../chassis/src/http.ts";
+import { json, readBody } from "../../chassis/src/http.ts";
+import { escapeHtml } from "../../chassis/src/html-escape.ts";
 import { isTenantId } from "../../chassis/src/tenant.ts";
-import { clearCookie, open, readCookie, seal, setCookie } from "./session.ts";
+import { open, seal } from "../../chassis/src/sealed.ts";
+import { clearCookie, readCookie, setCookie } from "./session.ts";
 
 export interface SignInTenant {
   id: string;
@@ -22,6 +24,7 @@ export interface VerifiedSignIn {
 export interface TrustedSignIn {
   sub: string;
   name: string;
+  freshAuth?: boolean;
 }
 
 export interface EmailTenants {
@@ -68,8 +71,17 @@ function corePrincipalTenants(
   return coreTenants(coreApiUrl, signingSecret, `principal-tenants?principal=${encodeURIComponent(principal)}`);
 }
 
+export async function coreCompanyTenant(
+  coreApiUrl: string,
+  signingSecret: string | undefined,
+  query: { issuer: string; org: string; principal: string; email?: string },
+): Promise<string | null> {
+  const { tenant } = await brokerGet(coreApiUrl, signingSecret, `org-tenant?${new URLSearchParams(query)}`);
+  return isTenantId(tenant) ? tenant : null;
+}
+
 export interface WorkspaceLink {
-  kind: "secret_drop" | "consent_link";
+  kind: "secret_drop" | "consent_link" | "oauth_flow";
   id: string;
 }
 
@@ -80,13 +92,7 @@ export async function linkWorkspace(
   signedIn: { sub: string; t?: string },
 ): Promise<string | null | undefined> {
   if (!signedIn.t) return undefined;
-  const path = withSourceAuthNonce(`/v1/auth/broker/link-tenant?${new URLSearchParams({ ...link })}`, signingSecret);
-  const r = await fetch(`${coreApiUrl}${path}`, {
-    headers: signedHeaders(signingSecret, "GET", path),
-    signal: AbortSignal.timeout(4_000),
-  });
-  if (!r.ok) throw new Error(`link workspace lookup failed: HTTP ${r.status}`);
-  const { tenant } = (await r.json()) as { tenant?: unknown };
+  const { tenant } = await brokerGet(coreApiUrl, signingSecret, `link-tenant?${new URLSearchParams({ ...link })}`);
   if (!isTenantId(tenant) || tenant === signedIn.t) return undefined;
   const { tenants } = await corePrincipalTenants(coreApiUrl, signingSecret, signedIn.sub);
   return tenants.some(({ id }) => id === tenant) ? tenant : null;
@@ -111,18 +117,26 @@ async function coreSignInTenants(
   };
 }
 
-async function coreTenants(
+async function brokerGet(
   coreApiUrl: string,
   signingSecret: string | undefined,
   query: string,
-): Promise<EmailTenants> {
+): Promise<Record<string, unknown>> {
   const path = withSourceAuthNonce(`/v1/auth/broker/${query}`, signingSecret);
   const r = await fetch(`${coreApiUrl}${path}`, {
     headers: signedHeaders(signingSecret, "GET", path),
     signal: AbortSignal.timeout(4_000),
   });
   if (!r.ok) throw new Error(`workspace lookup failed: HTTP ${r.status}`);
-  const body = (await r.json()) as { tenants?: unknown; shared?: unknown; selfServe?: unknown };
+  return (await r.json()) as Record<string, unknown>;
+}
+
+async function coreTenants(
+  coreApiUrl: string,
+  signingSecret: string | undefined,
+  query: string,
+): Promise<EmailTenants> {
+  const body = await brokerGet(coreApiUrl, signingSecret, query);
   const tenants = Array.isArray(body.tenants) ? body.tenants : [];
   const valid = tenants.flatMap((t: { id?: unknown; brandName?: unknown; handle?: unknown }) =>
     isTenantId(t?.id)
@@ -258,6 +272,8 @@ export interface TenantChoiceDeps {
   cardPage: (o: CardPage) => string;
   signInErrorHtml: (detail: string) => string;
   noWorkspaceHtml: (email: string | null) => string;
+  noCompanyHtml: (signedIn: boolean) => string;
+  companyTenant?: (company: string, principal: string, email: string | null) => Promise<string | null>;
   sendHtml: (res: ServerResponse, status: number, html: string, scriptHash?: string) => void;
   finishSignIn: (res: ServerResponse, signIn: VerifiedSignIn, returnTo: string, tenant?: string) => Promise<void>;
   finishTrustedSignIn: (
@@ -363,13 +379,20 @@ export function createTenantChoice(deps: TenantChoiceDeps) {
       returnTo: string;
       subject?: string;
       orgs?: ExternalOrg[];
+      company?: string;
     },
   ): Promise<void> {
     const found = await coreSignInTenants(deps.core, deps.signingSecret, {
       email: identity.email,
       principal: identity.sub,
     });
-    const who = { sub: identity.sub, name: identity.name };
+    const who = { sub: identity.sub, name: identity.name, ...(identity.freshAuth ? { freshAuth: true } : {}) };
+    if (identity.company !== undefined) {
+      const tenant = await companyWorkspace(identity.company, identity, found.selfServe === true);
+      return tenant
+        ? finish(res, { trusted: who }, identity.returnTo, tenant)
+        : deps.sendHtml(res, 403, deps.noCompanyHtml(false));
+    }
     const pin = await deps.pin(identity.returnTo);
     const orgs = identity.orgs ?? [];
     if (
@@ -402,6 +425,18 @@ export function createTenantChoice(deps: TenantChoiceDeps) {
     if (found.shared && !found.tenants.length)
       return deps.sendHtml(res, 403, pin === undefined ? deps.noWorkspaceHtml(identity.email) : noAccessHtml());
     await settle(res, { trusted: who }, identity.returnTo, found.tenants, pin, req, identity.email);
+  }
+
+  async function companyWorkspace(
+    company: string,
+    identity: { sub: string; email: string | null; subject?: string; orgs?: ExternalOrg[] },
+    selfServe: boolean,
+  ): Promise<string | null> {
+    const member = await deps.companyTenant?.(company, identity.sub, identity.email);
+    if (member) return member;
+    const org = identity.orgs?.find(({ id }) => id === company);
+    if (!org || !selfServe || !deps.selfServe || !identity.subject) return null;
+    return deps.selfServe({ subject: identity.subject, email: identity.email }, org);
   }
 
   const expired = (res: ServerResponse): void => {

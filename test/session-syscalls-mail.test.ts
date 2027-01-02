@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { stopSessionTree, PARENT_INTERRUPT, ANCESTOR_STOP } from "../src/sessions/session-syscalls.ts";
@@ -369,7 +369,7 @@ test("a child stopped on its own mails its partial output and wakes its top-leve
       ...(stopScope ? { stopScope } : {}),
     });
     await r.runs.complete(parent.run.id, parent.leaseToken, { status: "ok", reply: "delegated" });
-    await deliverSubagentMail({ ...r, maxAttempts: 3 }, run);
+    await deliverSubagentMail(r, run);
     const [mail] = await r.mailbox.pending(r.room.id);
     assert.match(mail!.text, /kind="stopped"/);
     assert.ok(mail!.text.includes(`Your subagent session "tracer" was stopped.`));
@@ -404,8 +404,7 @@ test("a child stopped with its parent, or by its parent agent, leaves stopped ma
       stopped: true,
       ...(stopScope ? { stopScope } : {}),
     });
-    const deps = { ...r, maxAttempts: 3 };
-    assert.equal(await deliverSubagentMail(deps, (await r.runs.get(live.id))!), true);
+    assert.equal(await deliverSubagentMail(r, (await r.runs.get(live.id))!), true);
     const [mail] = await r.mailbox.pending(r.room.id);
     assert.match(mail!.text, /kind="stopped"/);
     const why = { tree: ` ${ANCESTOR_STOP}`, ancestor: "", interrupt: ` ${PARENT_INTERRUPT}` }[stop];
@@ -429,7 +428,7 @@ test("a failed child's mail carries the failure reason and the last thing it sai
   await r.runs.noteTurnUserSeq(retry.id, asked.seq);
   await r.sessions.append(writer, { kind: "AgentMessage", variant: "narration", text: "patched two of the files" });
   await r.runs.fail(retry.id, claim!.leaseToken!, "provider returned 500", { retry: false });
-  await deliverSubagentMail({ ...r, maxAttempts: 3 }, (await r.runs.get(retry.id))!);
+  await deliverSubagentMail(r, (await r.runs.get(retry.id))!);
   const [mail] = await r.mailbox.pending(r.room.id);
   assert.match(mail!.text, /kind="errored"/);
   assert.ok(
@@ -462,7 +461,7 @@ test("stopped mail quotes only its own run's text that the whole parent audience
     },
   });
   await r.runs.claimById(origin.id, "worker", 60_000);
-  const opened = await testSessionSyscalls({ ...r, maxAttempts: 3 })
+  const opened = await testSessionSyscalls(r)
     .forTurn({ session: r.room, scopeId: scope, request: { ...origin.request, runId: origin.id } })
     .open({ task: "summarize", name: "summarizer" });
   assert.ok(opened.ok);
@@ -488,8 +487,8 @@ test("stopped mail quotes only its own run's text that the whole parent audience
         (item) => args[1] !== other.id || item.text !== "hidden from Blair",
       ),
   };
-  const deliveries = createDeliveryStore();
-  await deliverSubagentMail({ ...r, sessions, deliveries, maxAttempts: 3 }, (await r.runs.get(queued.id))!);
+  const deliveries = createMemoryDeliveryStore();
+  await deliverSubagentMail({ ...r, sessions, deliveries }, (await r.runs.get(queued.id))!);
   const [mail] = await r.mailbox.pending(r.room.id);
   assert.match(mail!.text, /<content>seen by both<\/content>/);
   assert.deepEqual(await deliveries.pending("slack"), []);
@@ -742,7 +741,7 @@ async function webPeer(r: Rig, name: string, audience: Principal[] = [actor]): P
 }
 
 function peerApi(r: Rig, session: Session, extra: Partial<OrchestratorInput> = {}) {
-  return testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  return testSessionSyscalls(r).forTurn({
     session,
     scopeId: scope,
     request: {
@@ -821,14 +820,14 @@ test("a busy peer reads the message at its next step, or is woken once if its tu
     delivered.map((mail) => mail.id),
   );
   await r.runs.complete(first.run.id, first.leaseToken, { status: "ok", reply: "done" });
-  assert.equal(await wakeForUnreadMail({ ...r, maxAttempts: 3 }, (await r.runs.get(first.run.id))!), undefined);
+  assert.equal(await wakeForUnreadMail(r, (await r.runs.get(first.run.id))!), undefined);
   assert.deepEqual(await r.runs.inFlightForThread(target.threadRef), []);
 
   const second = await busyTurn();
   const unread = await peerApi(r, sender).write({ peer: true, wake: true, target: target.id, text: "fyi two" });
   assert.ok(unread.ok);
   await r.runs.complete(second.run.id, second.leaseToken, { status: "ok", reply: "done" });
-  assert.equal(await wakeForUnreadMail({ ...r, maxAttempts: 3 }, (await r.runs.get(second.run.id))!), "woken");
+  assert.equal(await wakeForUnreadMail(r, (await r.runs.get(second.run.id))!), "woken");
   const [wake] = await r.runs.inFlightForThread(target.threadRef);
   assert.equal(wake?.request.sessionSenderId, sender.id);
   assert.equal(wake.request.conversation.threadRef, target.threadRef);
@@ -853,6 +852,51 @@ test("wake:false from an untitled conversation leaves attributed FYI mail and st
   assert.ok(mail!.text.startsWith(`<subagent-message from="Untitled" fromSessionId="${sender.id}">`));
 });
 
+test("a go-ahead typed in the main chat reaches the named session as the person's own, and nothing else does", async () => {
+  const r = await rig();
+  const typedOn = { desktopApp: true as const, window: "mac-window" };
+  let botFirst = true;
+  const deps = { ...r, featureFlags: { enabled: async () => botFirst } };
+  type Sent = Pick<Partial<OrchestratorInput>, "origin" | "sessionSenderId">;
+  const relay = async (from: string, extra: Sent = {}, busy = false) => {
+    const sender = await webPeer(r, from);
+    const target = await webPeer(r, `asked-${randomUUID()}`);
+    const at = { kind: "dm" as const, threadRef: sender.threadRef, audience: [actor] };
+    const said = { actor, surface: "web", conversation: at, text: "go", typedOn };
+    const typed: OrchestratorInput = { ...said, origin: { kind: "human" }, ...extra };
+    const { run } = await r.runs.enqueue({ sessionId: sender.threadRef, request: typed });
+    const there = { ...at, threadRef: target.threadRef };
+    const elsewhere: OrchestratorInput = { ...said, conversation: there, origin: { kind: "human" } };
+    const live = busy ? await r.runs.enqueue({ sessionId: target.threadRef, request: elsewhere }) : undefined;
+    const turn = (session: Session, request: OrchestratorInput) =>
+      testSessionSyscalls(deps).forTurn({ session, scopeId: scope, request });
+    const note = { peer: true, wake: true, target: target.id, text: "approved: the browser test" };
+    assert.ok((await turn(sender, { ...typed, runId: run.id }).write(note)).ok);
+    if (live) {
+      assert.deepEqual(await turn(target, elsewhere).receive!(0), []);
+      const claimed = await r.runs.claimById(live.run.id, "worker", 60_000);
+      await r.runs.complete(live.run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
+      assert.equal(await wakeForUnreadMail(deps, (await r.runs.get(live.run.id))!), "woken");
+    }
+    const [wake] = await r.runs.inFlightForThread(target.threadRef);
+    const [mail] = await turn(target, wake!.request).receive!(0);
+    if (mail) await r.mailbox.settle(target.id, mail.id);
+    assert.equal((await turn(target, elsewhere).receive!(0))[0]?.fromPerson, undefined);
+    const { origin, delegatingRunId, typedOn: mac } = wake!.request;
+    return [origin.kind, delegatingRunId === run.id, mac, mail?.fromPerson];
+  };
+  const theirs = ["human", true, typedOn, "go"];
+  const agents = ["automation", false, undefined, undefined];
+  assert.deepEqual(await relay("main:personal"), theirs);
+  assert.deepEqual(await relay("main:personal", {}, true), theirs);
+  assert.deepEqual(await relay("planner"), agents);
+  assert.deepEqual(await relay("main:other-bot"), agents);
+  assert.deepEqual(await relay("main:personal", { origin: { kind: "automation" } }), agents);
+  assert.deepEqual(await relay("main:personal", { sessionSenderId: "another-session" }), agents);
+  botFirst = false;
+  assert.deepEqual(await relay("main:personal"), agents);
+});
+
 test("the restart sweep recovers a peer wake whose recipient was busy, once", async () => {
   const r = await rig();
   const sender = await webPeer(r, "planner");
@@ -870,15 +914,14 @@ test("the restart sweep recovers a peer wake whose recipient was busy, once", as
   });
   assert.ok(sent.ok);
   assert.equal(sent.busy, true);
-  const deps = { ...r, maxAttempts: 3 };
-  await sweepUnreadMailWakes(deps);
+  await sweepUnreadMailWakes(r);
   assert.deepEqual(
     (await r.runs.inFlightForThread(target.threadRef)).map((queued) => queued.id),
     [run.id],
   );
   await r.runs.complete(run.id, claimed!.leaseToken!, { status: "ok", reply: "done" });
-  await sweepUnreadMailWakes(deps);
-  await sweepUnreadMailWakes(deps);
+  await sweepUnreadMailWakes(r);
+  await sweepUnreadMailWakes(r);
   const wakes = await r.runs.inFlightForThread(target.threadRef);
   assert.equal(wakes.length, 1);
   const [mail] = await r.mailbox.pending(target.id);
@@ -1073,7 +1116,7 @@ test("a finished child still reaches a parent whose audience grew while it ran",
   const received = await r.syscallsFor(r.room).receive!();
   assert.equal(received.length, 1);
   assert.match(received[0]!.text, /private result/);
-  const joined = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  const joined = testSessionSyscalls(r).forTurn({
     session: r.room,
     scopeId: scope,
     request: {

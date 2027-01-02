@@ -5,9 +5,10 @@ import {
   startChatGPTLogin,
   startClaudeLogin,
 } from "../../model/subscription-oauth.ts";
+import { gatewaySource } from "../../model/model-route.ts";
 import { errMessage } from "../../util/errors.ts";
 import { sendJson } from "../http.ts";
-import { validateProviderApiKey } from "./admin/model-providers.ts";
+import { providerKeyRejection } from "./admin/model-providers.ts";
 import { withActor, type ApiCtx, type Route } from "./route.ts";
 import { audit } from "./shared.ts";
 
@@ -26,17 +27,19 @@ function connectProvider(raw: unknown): ModelProvider | null {
 }
 
 export async function modelAuthStatus(deps: ApiCtx["deps"], principal: string) {
-  const [required, connections, individualModelAuth, account] = await Promise.all([
+  const [required, connections, individualModelAuth, account, gateway] = await Promise.all([
     deps.config.getIndividualModelAuthDurable(),
     deps.userModelCredentials.connections(principal),
     deps.config.getIndividualModelAuthDurable(principal),
     deps.config.getModelAccountDurable(principal),
+    deps.modelRoutes?.companyGateway(),
   ]);
   return {
     individualModelAuth: individualModelAuth ?? false,
     required: required ?? false,
     account: account ?? "company",
     connections: connections ?? [],
+    ...(gateway ? { companySource: gatewaySource(gateway) } : {}),
   };
 }
 
@@ -113,9 +116,8 @@ async function putApiKey(ctx: ApiCtx): Promise<void> {
   const apiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
   if (!provider) return sendJson(ctx.res, 400, { error: "bad_request", message: "provider must be claude or chatgpt" });
   if (!apiKey) return sendJson(ctx.res, 400, { error: "bad_request", message: "API key is required" });
-  if (!(await validateProviderApiKey(ctx, provider, apiKey))) {
-    return sendJson(ctx.res, 400, { error: "invalid_api_key", message: `${provider} rejected this API key` });
-  }
+  const rejection = await providerKeyRejection(ctx, provider, apiKey);
+  if (rejection) return sendJson(ctx.res, rejection.status, rejection.body);
   await ctx.deps.userModelCredentials.setApiKey(principal, provider, apiKey);
   audit(ctx, {
     principalId: principal,

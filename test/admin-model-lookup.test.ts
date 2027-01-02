@@ -1,11 +1,18 @@
 import "./support/auto-fake-sprites.ts";
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { afterEach, test } from "node:test";
+import { createServer } from "node:http";
 import { buildApp } from "../src/wiring.ts";
 import { stopAtEnd } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { createInsecureTestServer } from "../src/api/server.ts";
 import type { AddressInfo } from "node:net";
+import { lookupModel, modelLookupInput } from "../src/model/model-lookup.ts";
+import { createModelCredentialStore } from "../src/model/model-credential-store.ts";
+import { setProviderBaseUrls } from "../src/model/provider-endpoints.ts";
+import { verificationUpstream } from "./support/model-verification-upstream.ts";
+import { setModelOverlays } from "../src/model/model-overlay-store.ts";
+import { testMap } from "./support/test-database.ts";
 
 const headers = { "content-type": "application/json", "x-admin-actor": "admin-alice@default-org" };
 test("admin lookup recognizes an existing model without asking for a clone template", async () => {
@@ -27,13 +34,6 @@ test("admin lookup recognizes an existing model without asking for a clone templ
     await new Promise<void>((r) => server.close(() => r()));
   }
 });
-
-import { lookupModel } from "../src/model/model-lookup.ts";
-import { createModelCredentialStore } from "../src/model/model-credential-store.ts";
-import { setProviderBaseUrls } from "../src/model/provider-endpoints.ts";
-import { verificationUpstream } from "./support/model-verification-upstream.ts";
-import { setModelOverlays } from "../src/model/model-overlay-store.ts";
-import { afterEach } from "node:test";
 
 afterEach(() => {
   setProviderBaseUrls({});
@@ -204,7 +204,6 @@ test("enable rechecks serving credentials before mutating the picker", async () 
 });
 
 test("identity schema rejects URL-like and extra inputs before lookup", async () => {
-  const { modelLookupInput } = await import("../src/model/model-lookup.ts");
   for (const body of [
     { provider: "openai", id: "https://example.invalid/model" },
     { provider: "other", id: "model" },
@@ -213,9 +212,6 @@ test("identity schema rejects URL-like and extra inputs before lookup", async ()
   ])
     assert.equal(modelLookupInput.safeParse(body).success, false);
 });
-
-import { createServer } from "node:http";
-import { testMap } from "./support/test-database.ts";
 
 test("real metadata transport authenticates only the configured endpoint and refuses redirects", async () => {
   let mode = "record";

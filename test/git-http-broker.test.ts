@@ -66,7 +66,8 @@ function ctx(
     res: out,
     app: {} as BaseCtx["app"],
     deps,
-    secret: "git-http-broker-test",
+    signingKeys: ["git-http-broker-test"],
+    capabilityKeys: ["git-http-broker-test"],
     tenant: testTenant,
     auth: null,
     allowUnsignedSourceAuth: false,
@@ -87,33 +88,23 @@ function ctx(
 
 test("git HTTP broker streams a smart-HTTP request through the pinned service credential", async () => {
   let seen: { url: string; method: string; headers: Record<string, string>; body: string } | undefined;
-  const deps: ServerDeps = {
-    ...testCore(),
-    control: {} as ServerDeps["control"],
-    serviceCreds: {
-      getServiceCredentialSecret: async () => ({
-        slug: "gitlab",
-        name: "GitLab git",
-        secret: "dXNlcjp0b2tlbg==",
-        host: "gitlab.example",
-        injection: { scheme: "Basic " },
-        allowedMethods: ["GET", "POST"],
-        allowedPathPrefixes: ["/acme/repo.git"],
-        enabled: true,
-      }),
-    } as unknown as ServerDeps["serviceCreds"],
-    gitHttpFetch: async (url, init) => {
-      const chunks: Buffer[] = [];
-      if (init.body)
-        for await (const chunk of init.body) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
-      seen = { url, method: init.method, headers: init.headers, body: Buffer.concat(chunks).toString("utf8") };
-      return {
-        status: 200,
-        headers: { "content-type": "application/x-git-receive-pack-result" },
-        body: Readable.from(["0000"]),
-      };
+  const deps = gitDeps(
+    { secret: BASIC_AUTH, injection: { scheme: "Basic " }, allowedPathPrefixes: ["/acme/repo.git"] },
+    [],
+    {
+      gitHttpFetch: async (url, init) => {
+        const chunks: Buffer[] = [];
+        if (init.body)
+          for await (const chunk of init.body) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+        seen = { url, method: init.method, headers: init.headers, body: Buffer.concat(chunks).toString("utf8") };
+        return {
+          status: 200,
+          headers: { "content-type": "application/x-git-receive-pack-result" },
+          body: Readable.from(["0000"]),
+        };
+      },
     },
-  };
+  );
   const c = ctx("/v1/credentials/git/gitlab/acme/repo.git/git-receive-pack", "POST", deps, gzipSync("PACK"));
   c.req.headers["content-encoding"] = "gzip";
   await brokerGitHttp(c);
@@ -181,6 +172,36 @@ test("git HTTP broker refuses encoded parent traversal past the repo path", asyn
     assert.match(await text(c.res), /path_not_allowed/);
     assert.equal(seen.length, 0, "no upstream git fetch happens");
   }
+});
+
+test("an armed push to GitLab reaches it whole, but never with push options", async () => {
+  const push = async (capabilities: string, autoPilot: true | undefined, refs = 1, end = "0000PACK") => {
+    const line = `${"a".repeat(40)} ${"b".repeat(40)} refs/heads/x\0 report-status ${capabilities}`;
+    const sent = `${(line.length + 4).toString(16).padStart(4, "0")}${line}`.repeat(refs) + end;
+    let received = "";
+    let audited: string | undefined;
+    const deps = gitDeps({ host: "gitlab.com" }, [], {
+      auditLog: { record: (_t: unknown, e: { detail?: string }) => (audited = e.detail) } as never,
+      gitHttpFetch: async (_url, init) => {
+        for await (const chunk of init.body!) received += chunk;
+        return { status: 200, headers: {}, body: null };
+      },
+    });
+    const c = ctx("/v1/credentials/git/gitlab/acme/repo.git/git-receive-pack", "POST", deps, Buffer.from(sent));
+    Object.assign(c.capability!, { autoPilot });
+    c.req = Object.assign(Readable.from([Buffer.from(sent.slice(0, 9)), Buffer.from(sent.slice(9))]), {
+      headers: c.req.headers,
+    }) as IncomingMessage;
+    await brokerGitHttp(c);
+    const { error, message } = JSON.parse((await text(c.res)) || "{}");
+    assert.equal(audited, error && `${error}: ${message}`);
+    return [c.res.statusCode, received === sent, error];
+  };
+  assert.deepEqual(await push("agent=git/2", true), [200, true, undefined]);
+  assert.deepEqual(await push("agent=git/2", true, 9000), [200, true, undefined]);
+  assert.deepEqual(await push("push-options", true), [403, false, "push_options_not_allowed"]);
+  assert.deepEqual(await push("agent=git/2", true, 1, "zzzz"), [403, false, "push_unreadable"]);
+  assert.deepEqual(await push("push-options", undefined), [200, true, undefined]);
 });
 
 test("git HTTP broker cannot use a Composio key for project-wide discovery or execution", async () => {

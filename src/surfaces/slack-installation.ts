@@ -17,11 +17,12 @@ import {
   envelopeStageFor,
   isGatedEnvelope,
 } from "../slack/deferred-ack.ts";
-import { sendJson } from "../api/http.ts";
+import { PayloadTooLargeError, readRawBody, sendJson } from "../api/http.ts";
 import { errMessage, swallow, swallowAs } from "../util/errors.ts";
+import { publicFetch } from "../util/network.ts";
+import { slackAppIconPng } from "./slack-app-icon.ts";
 import { buildSlackAppManifest, slackBotManifestCreationUrl, slackOAuthAuthorizeUrl } from "./slack-manifest.ts";
 
-const MAX_EVENT_BODY_BYTES = 5 * 1024 * 1024;
 const CONFIG_TOKEN_REFRESH_BUFFER_MS = 5 * 60_000;
 const BASE_TARGET = "base";
 
@@ -231,18 +232,6 @@ function formatSlackError(method: string, data: SlackApiResult): string {
   return details ? `${method}: ${data.error ?? "unknown"} (${details})` : `${method}: ${data.error ?? "unknown"}`;
 }
 
-async function readRawBody(req: IncomingMessage, maxBytes: number): Promise<string> {
-  const chunks: Buffer[] = [];
-  let total = 0;
-  for await (const chunk of req) {
-    const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : (chunk as Buffer);
-    total += buf.length;
-    if (total > maxBytes) throw new Error("request_body_too_large");
-    chunks.push(buf);
-  }
-  return Buffer.concat(chunks).toString("utf8");
-}
-
 function parseSlackPayload(rawBody: string, contentType: string): Record<string, unknown> {
   if (contentType.includes("application/x-www-form-urlencoded")) {
     const params = new URLSearchParams(rawBody);
@@ -282,6 +271,7 @@ export function createSlackInstallationStore(
     await deleteReplacedSecrets(secrets, liveConfigSecrets(prior), liveConfigSecrets(record));
   };
   const fetchImpl = opts?.fetchImpl ?? fetch;
+  const imageFetch = opts?.fetchImpl ?? publicFetch;
   const baseUrl = opts?.publicUrl?.replace(/\/+$/, "");
 
   const personaPrefix = `${orgId}:persona:`;
@@ -304,16 +294,16 @@ export function createSlackInstallationStore(
   const callSlack = async (
     method: string,
     token: string | undefined,
-    body?: Record<string, unknown> | string,
+    body?: Record<string, unknown> | string | FormData,
     form = false,
   ): Promise<SlackApiResult> => {
     const headers: Record<string, string> = {};
     if (token) headers.authorization = `Bearer ${token}`;
-    if (body !== undefined) {
+    if (body !== undefined && !(body instanceof FormData)) {
       headers["content-type"] = form ? "application/x-www-form-urlencoded" : "application/json; charset=utf-8";
     }
-    let payload = "";
-    if (typeof body === "string") payload = body;
+    let payload: string | FormData = "";
+    if (typeof body === "string" || body instanceof FormData) payload = body;
     else if (body !== undefined) payload = JSON.stringify(body);
     const res = await fetchImpl(`https://slack.com/api/${method}`, {
       method: "POST",
@@ -335,15 +325,15 @@ export function createSlackInstallationStore(
     iconUrl: string,
   ): Promise<string | undefined> => {
     try {
-      await callSlack("apps.icon.set", await accessToken, { app_id: appId, url: iconUrl });
+      const token = await accessToken;
+      const body = new FormData();
+      body.set("app_id", appId);
+      body.set("file", new Blob([await slackAppIconPng(imageFetch, iconUrl)], { type: "image/png" }), "icon.png");
+      await callSlack("apps.icon.set", token, body);
       return undefined;
     } catch (error) {
       swallowAs("slack-app: set icon", undefined)(error);
-      const sizeRule =
-        (error as { code?: string }).code === "invalid_icon_size"
-          ? " Slack app icons must be a public image between 512x512 and 2000x2000 pixels, which rules out custom emoji. Set an image icon in that range."
-          : "";
-      return `Slack app icon not set (${errMessage(error)}).${sizeRule}`;
+      return `Slack app icon not set (${errMessage(error)}).`;
     }
   };
 
@@ -980,16 +970,17 @@ export function createSlackInstallationStore(
     async handleHttpEvent(target, req, res) {
       let rawBody: string;
       try {
-        rawBody = await readRawBody(req, MAX_EVENT_BODY_BYTES);
-      } catch {
+        rawBody = await readRawBody(req);
+      } catch (error) {
+        if (!(error instanceof PayloadTooLargeError)) throw error;
         return sendJson(res, 413, { error: "payload_too_large" });
       }
       const contentType = String(req.headers["content-type"] ?? "");
       let payload: Record<string, unknown>;
       try {
         payload = parseSlackPayload(rawBody, contentType);
-      } catch {
-        return sendJson(res, 400, { error: "invalid_payload" });
+      } catch (error) {
+        return sendJson(res, 400, { error: "invalid_payload", message: errMessage(error) });
       }
       if (payload.type === "url_verification" && typeof payload.challenge === "string") {
         if (pendingVerifications.has(target)) {

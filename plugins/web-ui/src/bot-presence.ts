@@ -41,6 +41,12 @@ export const BOT_STATE_LABELS: Record<BotState, string> = {
   resting: "Idle",
 };
 
+export function botState(working: boolean, waiting: boolean, scheduled: boolean): BotState {
+  if (working) return "working";
+  if (waiting) return "waiting";
+  return scheduled ? "scheduled" : "resting";
+}
+
 export function botStatus(
   personaId: string,
   sessions: readonly CoreSession[],
@@ -61,10 +67,7 @@ export function botStatus(
       .flatMap((cron) => (cron.lastFireNote?.text.trim() ? [{ ...cron.lastFireNote, cron }] : []))
       .sort((a, b) => b.at - a.at)[0] ?? null;
   const last = Math.max(0, ...mine.map(activityOf), ...crons.map((cron) => cron.lastFiredAt ?? 0));
-  let state: BotState = "resting";
-  if (working.length) state = "working";
-  else if (waiting.length) state = "waiting";
-  else if (upcoming.length) state = "scheduled";
+  const state = botState(working.length > 0, waiting.length > 0, upcoming.length > 0);
   return { state, working, waiting, recent, upcoming, note, lastActiveAt: last || null };
 }
 

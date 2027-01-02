@@ -45,6 +45,7 @@ export function toEvent(raw: unknown): IngestEvent | null {
     ...(typeof raw.editedAt === "number" ? { editedAt: raw.editedAt } : {}),
     ...(raw.deleted === true ? { deleted: true } : {}),
     ...(raw.handled === true ? { handled: true } : {}),
+    ...(raw.ambientClaimed === true ? { ambientClaimed: true } : {}),
     ...(typeof raw.createdAt === "number" ? { createdAt: raw.createdAt } : {}),
     ...(files ? { files } : {}),
     ...(members ? { members } : {}),

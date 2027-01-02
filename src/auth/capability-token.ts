@@ -8,6 +8,8 @@ import type { SessionOrigin } from "../sessions/session-store.ts";
 import type { UserStore } from "../identity/user-store.ts";
 import { mintSignedPayload, verifySignedPayload } from "./signed-token.ts";
 
+export const BLOB_ID = /^[0-9a-f]{32}$/;
+
 export const CAPABILITY_TTL_MS = 60 * 60_000;
 export const APP_CREDENTIAL_TTL_MS = 10 * 365 * 24 * 60 * 60_000;
 const DEFAULT_SANDBOX_CAPABILITY_TTL_HOURS = 48;
@@ -28,6 +30,7 @@ export const SANDBOX_CAPABILITY_TTL_MS = parseSandboxCapabilityTtlMs(undefined);
 
 export const BROWSER_MODEL_AUD = "browser-model";
 export const SANDBOX_MODEL_AUD = "sandbox-model";
+export const HARNESS_BRIDGE_AUD = "harness-bridge";
 
 export const CONTROL_PLANE_AUD = "control-plane";
 export const OAUTH_CONSENT_AUD = "oauth-consent";
@@ -124,7 +127,7 @@ export interface CapabilityClaims {
   externalSlack?: true;
   actorId: string;
   browserModel?: string;
-  browserAccount?: "company" | "personal" | "openai" | "anthropic";
+  modelAccount?: "company" | "personal" | "openai" | "anthropic";
   aud?: string;
   scopeId: ScopeId;
   audienceScopeId?: ScopeId;
@@ -138,12 +141,14 @@ export interface CapabilityClaims {
   ownerConnections?: boolean;
   members?: Principal[];
   keychainMembers?: Principal[];
+  personaScope?: ScopeId;
   egress?: EgressPolicy;
   blob?: BlobGrant;
   drop?: string;
   memory?: { write?: ScopeId; orgWrite?: ScopeId; read: ScopeId[]; notebookOnly?: true };
   internalAudience?: boolean;
   personAuthority?: boolean;
+  chatReplyRunId?: string;
   ephemeral?: true;
   runId?: string;
   sessionId?: string;
@@ -151,12 +156,14 @@ export interface CapabilityClaims {
   runAttempt?: number;
   runLeaseToken?: string;
   deployment?: string;
+  harness?: string;
   botActor?: boolean;
   actAsActor?: boolean;
   threadRef?: string;
   surface?: string;
   liveReplies?: boolean;
   autoPilot?: true;
+  fullAutonomy?: true;
   exp: number;
 }
 
@@ -229,8 +236,8 @@ export async function verifyCapabilityToken(
     return null;
   }
   if (
-    claims.browserAccount !== undefined &&
-    !["company", "personal", "openai", "anthropic"].includes(claims.browserAccount)
+    claims.modelAccount !== undefined &&
+    !["company", "personal", "openai", "anthropic"].includes(claims.modelAccount)
   )
     return null;
   if (claims.browserModel !== undefined && (typeof claims.browserModel !== "string" || !claims.browserModel))
@@ -244,11 +251,14 @@ export async function verifyCapabilityToken(
   if (claims.ownerConnections !== undefined && typeof claims.ownerConnections !== "boolean") return null;
   if (claims.credentials !== undefined && !Array.isArray(claims.credentials)) return null;
   if (claims.keychainMembers !== undefined && !Array.isArray(claims.keychainMembers)) return null;
+  if (claims.personaScope !== undefined && typeof claims.personaScope !== "string") return null;
   if (claims.memory !== undefined && !Array.isArray(claims.memory?.read)) return null;
   if (claims.internalAudience !== undefined && typeof claims.internalAudience !== "boolean") return null;
   if (claims.personAuthority !== undefined && typeof claims.personAuthority !== "boolean") return null;
   if (claims.liveReplies !== undefined && typeof claims.liveReplies !== "boolean") return null;
   if (claims.autoPilot !== undefined && claims.autoPilot !== true) return null;
+  if (claims.fullAutonomy !== undefined && claims.fullAutonomy !== true) return null;
+  if (claims.chatReplyRunId !== undefined && typeof claims.chatReplyRunId !== "string") return null;
   if (claims.botActor !== undefined && typeof claims.botActor !== "boolean") return null;
   if (claims.actAsActor !== undefined && typeof claims.actAsActor !== "boolean") return null;
   if (claims.blob !== undefined && claims.blob?.dir !== "read" && claims.blob?.dir !== "write") return null;
@@ -269,14 +279,13 @@ export async function verifyCapabilityToken(
         EGRESS_PROXY_AUD,
         SANDBOX_MODEL_AUD,
         AUTO_PILOT_REVIEW_AUD,
+        HARNESS_BRIDGE_AUD,
       ].includes(claims.aud ?? "")
     )
       return null;
   } else if (!Number.isSafeInteger(claims.exp) || now >= claims.exp) return null;
   return claims;
 }
-
-const BLOB_ID = /^[0-9a-f]{32}$/;
 
 export async function verifyBlobTransferCapability(
   token: string,
@@ -292,11 +301,20 @@ export async function verifyBlobTransferCapability(
   return claims as BlobTransferClaims;
 }
 
+const actsAsAdmin = (actor: ActingClaims): boolean =>
+  actor.botActor !== true && (actor.scopeId === undefined || actor.personAuthority === true);
+
 export async function asOrgAdmin(
   admins: { isOrgAdmin?: (principalId: string) => Promise<boolean> },
   actor: ActingClaims,
 ): Promise<boolean> {
-  if (actor.botActor === true) return false;
-  if (actor.scopeId !== undefined && actor.personAuthority !== true) return false;
-  return (await admins.isOrgAdmin?.(actor.actorId)) === true;
+  return actsAsAdmin(actor) && (await admins.isOrgAdmin?.(actor.actorId)) === true;
+}
+
+export async function asScopeAdmin(
+  admins: { administersScope: (principalId: string, scope: ScopeId) => Promise<boolean> },
+  actor: ActingClaims,
+  scope: ScopeId,
+): Promise<boolean> {
+  return actsAsAdmin(actor) && admins.administersScope(actor.actorId, scope);
 }

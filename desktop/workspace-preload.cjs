@@ -7,11 +7,13 @@ contextBridge.exposeInMainWorld("qmDesktop", {
     call: (args, clientId, deadline) => ipcRenderer.invoke("qm:computer-call", args, clientId, deadline),
     stop: (clientId) => ipcRenderer.invoke("qm:computer-stop", clientId),
     name: () => ipcRenderer.invoke("qm:computer-name"),
+    prove: (route) => ipcRenderer.invoke("qm:computer-prove", route),
   },
   meetings: {
     start: () => ipcRenderer.invoke("qm:meeting-start"),
     stop: (discard) => ipcRenderer.invoke("qm:meeting-stop", discard === true),
     state: () => ipcRenderer.invoke("qm:meeting-state"),
+    setTranscriptionProvider: (provider) => ipcRenderer.invoke("qm:meeting-set-transcription-provider", provider),
     onState: (callback) => ipcRenderer.on("qm:meeting-state", (_event, state) => callback(state)),
   },
 });

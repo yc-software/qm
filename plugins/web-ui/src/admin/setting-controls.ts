@@ -3,6 +3,7 @@ import { html, nothing, render } from "lit";
 import { switchTrack } from "../switch.ts";
 import { classMap } from "lit/directives/class-map.js";
 import type { SettingState } from "./setting-state.ts";
+import { settingsSection } from "../settings-layout.ts";
 
 export const cardClass = (s: SettingState, kind: string, extra: Record<string, boolean> = {}) =>
   classMap({ card: true, [kind]: true, hidden: !s.available, dirty: s.dirty, ...extra });
@@ -201,5 +202,71 @@ export function reviewChange(r: Review): Promise<boolean> {
     );
     dialog.showModal();
     dialog.querySelector<HTMLButtonElement>("#governance-review-cancel")!.focus();
+  });
+}
+
+export function inputRow(o: {
+  id: string;
+  title: string;
+  note: unknown;
+  value: string;
+  set: (value: string) => void;
+  type?: string;
+  width?: string;
+  maxLength?: number;
+  placeholder?: string;
+  plain?: boolean;
+}) {
+  return html`<div class="settings-row">
+    <div class="settings-row-copy">
+      <label class="settings-row-title" for=${o.id}>${o.title}</label>
+      <div class="settings-row-note">${o.note}</div>
+    </div>
+    <input
+      type=${o.type ?? "text"}
+      id=${o.id}
+      style=${`width: ${o.width ?? "300px"}; max-width: 100%`}
+      maxlength=${ifDefined(o.maxLength)}
+      placeholder=${ifDefined(o.placeholder)}
+      autocapitalize=${ifDefined(o.plain ? "off" : undefined)}
+      spellcheck=${ifDefined(o.plain ? "false" : undefined)}
+      .value=${o.value}
+      @input=${(e: Event) => o.set((e.target as HTMLInputElement).value)}
+    />
+  </div>`;
+}
+
+export function savedSection(
+  title: string,
+  id: string,
+  note: string,
+  settings: SettingState[],
+  labels: Record<string, string>,
+  body: unknown,
+) {
+  const shown = settings.filter((s) => s.available);
+  if (!shown.length) return nothing;
+  const dirty = shown.filter((s) => s.dirty);
+  const saving = shown.some((s) => s.saving);
+  const failed = shown.filter((s) => s.tone === "err");
+  const status = failed.length
+    ? { tone: "err", message: failed.map((s) => `${labels[s.key]}: ${s.message}`).join(" · ") }
+    : (shown.find((s) => s.saving) ?? shown.find((s) => s.message));
+  return settingsSection(title, body, {
+    id,
+    note: status?.message
+      ? html`<span class=${classMap({ status: true, [status.tone || "idle"]: true })} role="status"
+          >${status.message}</span
+        >`
+      : note,
+    action: html`<button
+      type="button"
+      class="btn primary settings-section-save"
+      data-save=${id}
+      ?disabled=${saving || !dirty.length}
+      @click=${() => Promise.all(dirty.map((s) => s.save()))}
+    >
+      Save
+    </button>`,
   });
 }

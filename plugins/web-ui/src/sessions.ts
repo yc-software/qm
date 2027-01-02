@@ -1,5 +1,8 @@
+import { BOT_OVERVIEW } from "../../chassis/src/main-chat";
 import { openSessionShare } from "./session-share";
-import { onCustomEmojiLoaded, openProjectIconPicker, projectIconTpl } from "./project-icon";
+import { personalScopeOf, scopePersonLabel } from "./scope-labels";
+import { api } from "./core-fetch";
+import { onCustomEmojiLoaded } from "./project-icon";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { meetingOf, meetingsPageParts, meetingsReady, mountMeetingNote } from "./meeting-note";
 import { ref } from "lit/directives/ref.js";
@@ -9,6 +12,7 @@ import {
   Ban,
   Binoculars,
   Bot,
+  Boxes,
   Target,
   ArchiveRestore,
   ChevronDown,
@@ -17,7 +21,6 @@ import {
   Cog,
   CornerLeftUp,
   EllipsisVertical,
-  Folder,
   Hash,
   Link,
   Lock,
@@ -27,7 +30,6 @@ import {
   Pin,
   PinOff,
   Plus,
-  Smile,
   SquareTerminal,
   UserRound,
   Users,
@@ -41,7 +43,7 @@ import {
   fetchSessionPage,
   fetchSessionRow,
   fetchTranscript,
-  currentEarlierCount,
+  clearMainChat,
   detachSession,
   inheritedTranscript,
   itemsToMessages,
@@ -52,8 +54,8 @@ import {
   type TranscriptPage,
   updateSession,
   type PendingApproval,
-  type CoreProject,
   type CoreSession,
+  type SessionPageQuery,
   userSendMessage,
 } from "./core-bridge";
 import { deepLinkPath, isPlainLeftClick, sessionLink, UI_BASE } from "./deep-link";
@@ -61,7 +63,6 @@ import {
   cachedTranscript,
   clearTranscriptCache,
   dropTranscript,
-  pageAnchor,
   storeTranscript,
   transcriptChanged,
 } from "./transcript-cache";
@@ -84,6 +85,7 @@ import {
   splitPinned,
   upsertSessions,
   withPendingSession,
+  isLinkedRootConversation,
   withoutUnsentPending,
   type RecentItem,
   type ChatBrowseStatus,
@@ -105,21 +107,13 @@ import { renameField } from "./rename-field";
 import { chatSurfaceMark } from "./surface-mark";
 import { icon } from "./icons";
 import { listPageTpl } from "./list-page";
-import {
-  contextsState,
-  ensureContexts,
-  openProjectDetail,
-  personalScopeId,
-  renameProject,
-  setProjectIcon,
-  contextScope,
-  scopeChip,
-} from "./contexts";
+import { contextsState, ensureContexts, openContextDetail, personalScopeId, contextScope, scopeChip } from "./contexts";
 import { groupDmLabel, groupDmText } from "./group-dm-label";
 import { groupAvatarStackTpl } from "./group-avatars";
 import { transcriptModel } from "./model-options";
 import {
   appState,
+  botRailLayout,
   closeSidebarOnNarrowView,
   renderSidebarTop,
   switchView,
@@ -149,6 +143,8 @@ import { fireAndForgetMark } from "./fire-and-forget";
 import { reportSessionSwitch } from "./browser-errors.ts";
 import { emptySelection, pruneSelection, selectionClick, type SessionSelection } from "./session-select";
 import { beginBotDrag, botDropHandlers, endBotDrag, SESSION_DRAG_TYPE } from "./bot-drop";
+import { drawBotSidebar } from "./bot-sidebar";
+import { closeBotDetails, resetBotRail, returnToMainChat } from "./bot-details";
 import { glide, liveTimer, syncLiveTimers, whenLabel } from "./chat-row";
 import { SESSION_COLORS, sessionMenuTpl } from "./session-menu";
 import { hidePeekOfGoneRow, leavePeek, peekOnHover, takePeekedPage, type PeekSubject } from "./chat-peek";
@@ -196,10 +192,13 @@ function redrawSelection(): void {
   renderSidebarTop();
 }
 
+function sidebarElements<T extends HTMLElement>(selector: string): T[] {
+  const roots = botRailLayout() ? [appState.botRailEl, appState.botDetailsEl] : [appState.listEl];
+  return roots.flatMap((root) => (root && !root.hidden ? [...root.querySelectorAll<T>(selector)] : []));
+}
+
 function visibleRowOrder(): string[] {
-  const el = appState.listEl;
-  if (!el) return [];
-  return [...el.querySelectorAll<HTMLElement>("[data-session-id]")]
+  return sidebarElements("[data-session-id]")
     .filter((row) => !row.closest("[hidden]"))
     .map((n) => n.dataset.sessionId ?? "")
     .filter(Boolean);
@@ -240,10 +239,32 @@ let activePaged = false;
 let archivedCursor: string | null = null;
 let archivedLoaded = false;
 let pageLoading: "active" | "archived" | null = null;
-let chatsPageRows: CoreSession[] = [];
-let chatsPageCursor: string | null = null;
-let chatsPageLoading = false;
-let chatsPageSeq = 0;
+interface ListPager {
+  rows: CoreSession[];
+  cursor: string | null;
+  loading: boolean;
+  seq: number;
+  query: () => Omit<SessionPageQuery, "limit" | "before">;
+  draw: () => void;
+  notice: (message: string) => void;
+  failure: string;
+}
+
+const chatsPager: ListPager = {
+  rows: [],
+  cursor: null,
+  loading: false,
+  seq: 0,
+  query: () => ({
+    status: chatsPageStatus,
+    scope: chatsPageScope,
+    q: chatsPageQuery,
+    ...(chatsPageSurface === "all" ? {} : { surface: chatsPageSurface }),
+  }),
+  draw: () => drawChatsPage(),
+  notice: (message) => (sessionsNotice = message),
+  failure: "Failed to load conversations.",
+};
 let chatsPageQueryTimer: ReturnType<typeof setTimeout> | null = null;
 
 let chatsPageScope: string | null = null;
@@ -251,6 +272,64 @@ let chatsPageQuery = "";
 let chatsPageStatus: ChatBrowseStatus = "active";
 let chatsPageSurface = "all";
 let chatsPageHost: HTMLElement | null = null;
+let meetingsPageError = "";
+const meetingsPager: ListPager = {
+  rows: [],
+  cursor: null,
+  loading: false,
+  seq: 0,
+  query: () => ({ status: "active", meeting: true }),
+  draw: () => drawMeetingsPage(),
+  notice: (message) => (meetingsPageError = message),
+  failure: "Failed to load meetings.",
+};
+
+function resetPager(pager: ListPager): void {
+  Object.assign(pager, { rows: [], cursor: null, loading: false, seq: pager.seq + 1 });
+}
+
+async function loadPage(pager: ListPager, append: boolean): Promise<void> {
+  if (append && (!pager.cursor || pager.loading)) return;
+  const seq = ++pager.seq;
+  pager.loading = true;
+  if (!append) pager.cursor = null;
+  pager.draw();
+  try {
+    const page = await fetchSessionPage({
+      limit: SESSION_BATCH_SIZE,
+      before: append ? pager.cursor : null,
+      ...pager.query(),
+    });
+    if (seq !== pager.seq) return;
+    const pageRows = [...(page.pinned ?? []), ...page.sessions];
+    pager.rows = append ? [...pager.rows, ...page.sessions] : pageRows;
+    pager.cursor = page.nextCursor;
+    sessionsState.list = upsertSessions(sessionsState.list, pageRows);
+    pager.notice("");
+  } catch (e) {
+    if (seq !== pager.seq) return;
+    pager.notice(errMessage(e, pager.failure));
+  } finally {
+    if (seq === pager.seq) {
+      pager.loading = false;
+      pager.draw();
+    }
+  }
+}
+
+function showMoreFooter(pager: ListPager, label: string): TemplateResult {
+  return html`<div class="list-footer">
+    <button
+      class="btn"
+      type="button"
+      ?disabled=${pager.loading}
+      aria-busy=${pager.loading ? "true" : "false"}
+      @click=${() => void loadPage(pager, true)}
+    >
+      ${sheenLabel(label, pager.loading)}
+    </button>
+  </div>`;
+}
 
 export function resetSessionsState(): void {
   selection = emptySelection();
@@ -287,10 +366,7 @@ export function resetSessionsState(): void {
   archivedCursor = null;
   archivedLoaded = false;
   pageLoading = null;
-  chatsPageRows = [];
-  chatsPageCursor = null;
-  chatsPageLoading = false;
-  chatsPageSeq++;
+  resetPager(chatsPager);
   if (chatsPageQueryTimer) clearTimeout(chatsPageQueryTimer);
   chatsPageQueryTimer = null;
   chatsPageScope = null;
@@ -298,7 +374,13 @@ export function resetSessionsState(): void {
   chatsPageStatus = "active";
   chatsPageSurface = "all";
   chatsPageHost = null;
+  resetPager(meetingsPager);
+  meetingsPageError = "";
+  meetingsPageHost = null;
   recentContextsRequest = null;
+  resetBotPages();
+  replyPreviews.clear();
+  resetBotRail();
 }
 
 function projectSeedsForRecents() {
@@ -309,7 +391,7 @@ function recentItemActivity(item: RecentItem): number {
   if (item.kind === "session") return activityOf(item.session);
   if (item.sessions[0]) return activityOf(item.sessions[0]);
   const context = contextsState.list.find((candidate) => candidate.scopeId === item.scopeId);
-  return context?.lastActivityAt ?? context?.project?.createdAt ?? context?.project?.updatedAt ?? 0;
+  return context?.lastActivityAt ?? 0;
 }
 
 function recentItemsFor(sessions: readonly CoreSession[]): RecentItem[] {
@@ -339,23 +421,15 @@ export function sessionSlackUrl(s: Pick<CoreSession, "threadRef">): string | nul
   return slackThreadUrl(appState.me?.slackWorkspaceUrl ?? null, s.threadRef);
 }
 
-function projectName(scopeId: string): string | null {
-  return projectOf(scopeId)?.name ?? null;
-}
-
-function projectOf(scopeId: string): CoreProject | null {
-  return contextsState.list.find((context) => context.scopeId === scopeId)?.project ?? null;
-}
-
 function projectMenuKey(scopeId: string): string {
   return `project:${scopeId}`;
 }
 
-export function defaultSessionTitle(s: CoreSession): string {
+export type TitledSession = Pick<CoreSession, "id" | "title" | "type" | "surface" | "channelName">;
+
+export function defaultSessionTitle(s: TitledSession): string {
   const automation = automationRunLabel(s);
   if (automation) return automation;
-  const project = projectName(s.scopeId);
-  if (project) return project;
   const surface = surfaceOf(s);
   if (surface === "web") return "Web chat";
   if (s.type === "channel") return channelLabel(s) ?? "Channel";
@@ -363,13 +437,12 @@ export function defaultSessionTitle(s: CoreSession): string {
   return surface === "chat" ? "Direct message" : "Untitled chat";
 }
 
-function channelLabel(s: CoreSession): string | null {
+function channelLabel(s: TitledSession): string | null {
   return s.channelName && s.channelName.trim() ? `#${s.channelName.replace(/^#/, "")}` : null;
 }
 
 export function groupDmTitle(s: CoreSession): TemplateResult | string {
   if (s.title && s.title.trim()) return s.title;
-  if (projectName(s.scopeId)) return defaultSessionTitle(s);
   if (s.type !== "group") return defaultSessionTitle(s);
   const label = groupDmLabel(s.channelName);
   if (!label) return defaultSessionTitle(s);
@@ -379,7 +452,7 @@ export function groupDmTitle(s: CoreSession): TemplateResult | string {
   </span>`;
 }
 
-export function sessionTitle(s: CoreSession): string {
+export function sessionTitle(s: TitledSession): string {
   return s.title && s.title.trim() ? s.title : defaultSessionTitle(s);
 }
 
@@ -395,41 +468,44 @@ export function renderList(): void {
   const listEl = appState.listEl;
   if (!listEl) return;
   const visible = visibleSessions();
-  const live = liveThreads();
   const open = visible.filter((s) => !s.archived && !meetingOf(s));
-  const now = liveFirst(open, live);
-  const { pinned, rest } = splitPinned(open.filter((s) => !now.includes(s)));
-  const archived = visible.filter((s) => s.archived);
-  const shownThreads = new Set(visible.map((session) => session.threadRef));
-  const activeItems = recentItemsFor(rest);
-  const archivedItems: RecentItem[] = archived.map((session) => ({
-    kind: "session",
-    session,
-  }));
   if (meetingsPageShowing()) drawMeetingsPage();
-  const order = listOrder([now, pinned, showArchived ? archived : []], activeItems);
-  const draw = (): void => drawList({ now, pinned, activeItems, archived, archivedItems, shownThreads, visible });
-  if (order === drawnOrder || !drawnOrder) draw();
-  else glide(listEl, draw);
-  drawnOrder = order;
+  if (botRailLayout() && appState.botRailEl) {
+    if (drawnOrder) render(nothing, listEl);
+    drawnOrder = "";
+    drawBotSidebar(appState.botRailEl, open, sessionsNotice);
+  } else {
+    closeBotDetails();
+    const now = needsYou(open, liveThreads());
+    const { pinned, rest } = splitPinned(open.filter((s) => !now.includes(s)));
+    const archived = visible.filter((s) => s.archived);
+    const shownThreads = new Set(visible.map((session) => session.threadRef));
+    const activeItems = recentItemsFor(rest);
+    const archivedItems: RecentItem[] = archived.map((session) => ({
+      kind: "session",
+      session,
+    }));
+    const order = listOrder([now, pinned, showArchived ? archived : []], activeItems);
+    const draw = (): void => drawList({ now, pinned, activeItems, archived, archivedItems, shownThreads, visible });
+    if (order === drawnOrder || !drawnOrder) draw();
+    else glide(listEl, draw);
+    drawnOrder = order;
+  }
   hidePeekOfGoneRow();
   syncLiveTimers();
   const beforePrune = selection.ids.size;
   selection = pruneSelection(selection, new Set(visibleRowOrder()));
   if (selection.ids.size !== beforePrune) renderSidebarTop();
   if (sessionsState.openMenuId) {
-    requestAnimationFrame(() => placeSessionMenu(listEl.querySelector(".session-menu-popover") ?? undefined));
+    requestAnimationFrame(() => placeSessionMenu(sidebarElements<HTMLElement>(".session-menu-popover")[0]));
   }
   notifyPanesChanged();
 }
 
 let drawnOrder = "";
 
-function liveFirst(open: readonly CoreSession[], live: ReadonlySet<string>): CoreSession[] {
-  const marks = new Map(open.map((s) => [s, rowIndicators(s, live)]));
-  const awaiting = open.filter((s) => marks.get(s)!.awaiting);
-  const working = open.filter((s) => marks.get(s)!.working && !marks.get(s)!.awaiting);
-  return [...awaiting, ...working];
+function needsYou(open: readonly CoreSession[], live: ReadonlySet<string>): CoreSession[] {
+  return open.filter((s) => rowIndicators(s, live).awaiting || (showsUnread(s) && !!s.mentions));
 }
 
 function listOrder(sections: readonly (readonly CoreSession[])[], items: readonly RecentItem[]): string {
@@ -537,7 +613,6 @@ function drawList(list: {
 }
 
 const NEW_CHAT_TOOLTIP = "Start a new chat";
-const PROJECT_OPTIONS_TOOLTIP = "Project options";
 const CHAT_OPTIONS_TOOLTIP = "Chat options";
 
 function newChatHint(name: string): string {
@@ -547,25 +622,23 @@ function newChatHint(name: string): string {
 function groupAvatars(item: Extract<RecentItem, { kind: "project" }>): TemplateResult | typeof nothing {
   if (item.groupKind !== "group") return nothing;
   const context = contextsState.list.find((candidate) => candidate.scopeId === item.scopeId);
-  return groupAvatarStackTpl(context && !context.project ? (context.groupMembers ?? []) : []);
+  return groupAvatarStackTpl(context?.groupMembers ?? []);
 }
 
 function recentItem(item: RecentItem, shownThreads: ReadonlySet<string>): TemplateResult {
   if (item.kind === "session") return sessionRow(item.session);
   const collapsed = sessionsState.collapsedProjectScopes.has(item.scopeId);
-  let glyph: IconNode = Folder;
+  let glyph: IconNode = UserRound;
   const glyphSize = 13;
-  if (item.groupKind === "personal") glyph = UserRound;
-  else if (item.groupKind === "channel") glyph = Hash;
+  if (item.groupKind === "channel") glyph = Hash;
   else if (item.groupKind === "group") glyph = Users;
   const personaId = item.groupKind === "persona" ? item.scopeId.slice("persona:".length) : null;
   if (personaId) glyph = Bot;
-  let fallbackName = personaId ? "Bot" : "Project";
+  let fallbackName = personaId ? "Bot" : "Personal";
   if (item.groupKind === "channel") fallbackName = "Channel";
   else if (item.groupKind === "group") fallbackName = "Group DM";
   const name = item.name ?? fallbackName;
-  let customGlyph = glyph === Folder ? projectIconTpl(projectOf(item.scopeId)?.icon, 13) : null;
-  if (personaId) customGlyph = personaGlyph(personaId, 13);
+  const customGlyph = personaId ? personaGlyph(personaId, 13) : null;
   const childrenId = `recent-${item.scopeId.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
   const menuKey = projectMenuKey(item.scopeId);
   const menuOpen = sessionsState.openMenuId === menuKey;
@@ -575,59 +648,55 @@ function recentItem(item: RecentItem, shownThreads: ReadonlySet<string>): Templa
   return html`
     <section
       class="recent-project ${item.sessions.some(isActiveRow) ? "active" : ""}"
-      aria-label=${`${name} ${personaId ? "bot" : "project"}`}
+      aria-label=${`${name} ${personaId ? "bot" : "context"}`}
       @dragenter=${drop.dragenter}
       @dragover=${drop.dragover}
       @dragleave=${drop.dragleave}
       @drop=${drop.drop}
     >
-      ${
-        sessionsState.renamingId === menuKey
-          ? projectRenameRow(item)
-          : html`<div class="recent-project-head" data-glide=${menuKey}>
-              <button
-                class="recent-project-toggle"
-                type="button"
-                aria-expanded=${collapsed ? "false" : "true"}
-                aria-controls=${childrenId}
-                @click=${() => toggleRecentProject(item.scopeId)}
-              >
-                <span class="recent-project-glyph">${customGlyph ?? icon(glyph, glyphSize)}</span>
-                <span class="recent-project-name" dir="auto">${name.replace(/^#/, "")}</span>
-                <span class="recent-project-tail">
-                  ${groupAvatars(item)}${collapsed && item.sessions.length ? item.sessions.length : nothing}
-                  ${icon(collapsed ? ChevronRight : ChevronDown, 13)}
-                </span>
-              </button>
-              <div class="session-menu recent-project-menu ${menuOpen ? "menu-open" : ""}">
-                <button
-                  class="session-menu-btn"
-                  data-menu-id=${menuKey}
-                  type="button"
-                  aria-label=${`Options for ${name}`}
-                  aria-haspopup="menu"
-                  aria-expanded=${menuOpen ? "true" : "false"}
-                  ${tip(PROJECT_OPTIONS_TOOLTIP)}
-                  @click=${(e: Event) => toggleSessionMenu(e, menuKey)}
-                >
-                  ${icon(EllipsisVertical, 15)}
-                </button>
-                ${menuOpen ? projectMenuPopover(item) : nothing}
-              </div>
-              <button
-                class="recent-project-new-chat"
-                type="button"
-                aria-label=${newChatHint(name)}
-                ${tip(NEW_CHAT_TOOLTIP)}
-                @click=${(event: Event) =>
-                  personaId
-                    ? startPersonaChatFromSidebar(event, personaId)
-                    : startProjectChat(event, item.scopeId, item.name)}
-              >
-                ${icon(Plus, 15)}
-              </button>
-            </div>`
-      }
+      <div class="recent-project-head" data-glide=${menuKey}>
+        <button
+          class="recent-project-toggle"
+          type="button"
+          aria-expanded=${collapsed ? "false" : "true"}
+          aria-controls=${childrenId}
+          @click=${() => toggleRecentProject(item.scopeId)}
+        >
+          <span class="recent-project-glyph">${customGlyph ?? icon(glyph, glyphSize)}</span>
+          <span class="recent-project-name" dir="auto">${name.replace(/^#/, "")}</span>
+          <span class="recent-project-tail">
+            ${groupAvatars(item)}${collapsed && item.sessions.length ? item.sessions.length : nothing}
+            ${icon(collapsed ? ChevronRight : ChevronDown, 13)}
+          </span>
+        </button>
+        <div class="session-menu recent-project-menu ${menuOpen ? "menu-open" : ""}">
+          <button
+            class="session-menu-btn"
+            data-menu-id=${menuKey}
+            type="button"
+            aria-label=${`Options for ${name}`}
+            aria-haspopup="menu"
+            aria-expanded=${menuOpen ? "true" : "false"}
+            ${tip(personaId ? "Bot options" : "Context options")}
+            @click=${(e: Event) => toggleSessionMenu(e, menuKey)}
+          >
+            ${icon(EllipsisVertical, 15)}
+          </button>
+          ${menuOpen ? projectMenuPopover(item) : nothing}
+        </div>
+        <button
+          class="recent-project-new-chat"
+          type="button"
+          aria-label=${newChatHint(name)}
+          ${tip(NEW_CHAT_TOOLTIP)}
+          @click=${(event: Event) =>
+            personaId
+              ? startPersonaChatFromSidebar(event, personaId)
+              : startProjectChat(event, item.scopeId, item.name)}
+        >
+          ${icon(Plus, 15)}
+        </button>
+      </div>
       <div class="recent-project-children" id=${childrenId} ?hidden=${collapsed}>
         ${collapsed ? nothing : projectChildren(item, shownThreads)}
       </div>
@@ -734,7 +803,7 @@ function startPersonaChatFromSidebar(event: Event, personaId: string): void {
   void chatWithPersonaId(personaId);
 }
 
-function personaMenuPopover(personaId: string): TemplateResult {
+export function personaMenuPopover(personaId: string): TemplateResult {
   return html`
     <div class="session-menu-popover" role="menu" ${ref(placeSessionMenu)} @click=${(e: Event) => e.stopPropagation()}>
       <button
@@ -769,91 +838,39 @@ function personaMenuPopover(personaId: string): TemplateResult {
 
 function projectMenuPopover(item: Extract<RecentItem, { kind: "project" }>): TemplateResult {
   if (item.groupKind === "persona") return personaMenuPopover(item.scopeId.slice("persona:".length));
-  const owned = projectOf(item.scopeId)?.ownerId === appState.me?.user;
   return html`
     <div class="session-menu-popover" role="menu" ${ref(placeSessionMenu)} @click=${(e: Event) => e.stopPropagation()}>
       <button
         class="session-menu-option"
         type="button"
         role="menuitem"
-        @click=${() => openProjectFromMenu(item.scopeId)}
+        @click=${() => openContextFromMenu(item.scopeId)}
       >
-        ${icon(Folder, 15)}<span>View project</span>
+        ${icon(Boxes, 15)}<span>View context</span>
       </button>
-      ${
-        owned
-          ? html`<button
-              class="session-menu-option"
-              type="button"
-              role="menuitem"
-              @click=${() => beginRename(projectMenuKey(item.scopeId), item.name ?? "")}
-            >
-              ${icon(Pencil, 15)}<span>Rename</span>
-            </button>`
-          : nothing
-      }
-      ${
-        projectOf(item.scopeId)
-          ? html`<button
-              class="session-menu-option"
-              type="button"
-              role="menuitem"
-              @click=${(event: Event) => changeProjectIcon(event, item.scopeId)}
-            >
-              ${icon(Smile, 15)}<span>${projectOf(item.scopeId)?.icon ? "Change icon" : "Add icon"}</span>
-            </button>`
-          : nothing
-      }
     </div>
   `;
 }
 
-function changeProjectIcon(event: Event, scopeId: string): void {
-  const head = (event.currentTarget as HTMLElement).closest(".recent-project-head");
-  sessionsState.openMenuId = null;
-  renderList();
-  const anchor = head?.querySelector<HTMLElement>(".recent-project-toggle");
-  const project = projectOf(scopeId);
-  if (!anchor || !project) return;
-  openProjectIconPicker({
-    anchor,
-    current: project.icon,
-    onPick: async (value) => {
-      const latest = projectOf(scopeId);
-      const error = latest ? await setProjectIcon(latest, value) : "This project is no longer available.";
-      renderList();
-      return error;
-    },
-  });
-}
-
 onCustomEmojiLoaded(() => renderList());
 
-function openProjectFromMenu(scopeId: string): void {
+function openContextFromMenu(scopeId: string): void {
   sessionsState.openMenuId = null;
-  openProjectDetail(scopeId);
-}
-
-function projectRenameRow(item: Extract<RecentItem, { kind: "project" }>): TemplateResult {
-  const menuKey = projectMenuKey(item.scopeId);
-  return html`<div class="recent-project-head renaming">
-    ${renameInput(menuKey, "Rename project", () => commitProjectRename(item))}
-  </div>`;
-}
-
-async function commitProjectRename(item: Extract<RecentItem, { kind: "project" }>): Promise<void> {
-  if (sessionsState.renamingId !== projectMenuKey(item.scopeId)) return;
-  const next = renameDraft.trim();
-  sessionsState.renamingId = null;
-  renameDraft = "";
-  renderList();
-  const project = projectOf(item.scopeId);
-  if (!project || !next || next === project.name) return;
-  await renameProject(project, next);
-  renderList();
+  openContextDetail(scopeId);
 }
 
 let meetingsPageHost: HTMLElement | null = null;
+let sharedMeetings: CoreSession[] = [];
+let sharedMeetingOwners = new Map<string, string>();
+
+interface SharedMeeting {
+  id: string;
+  sessionId: string;
+  threadRef: string;
+  title: string | null;
+  owner: string;
+  startedAt: number;
+}
 let showMeetingsPage: () => void = () => {};
 
 export function setMeetingsPageOpener(open: () => void): void {
@@ -866,9 +883,36 @@ function meetingsPageShowing(): boolean {
 
 export async function renderMeetingsPage(): Promise<void> {
   if (appState.currentView !== "meetings") return;
-  await meetingsReady();
+  const enabled = await meetingsReady();
   drawMeetingsPage();
-  await refreshSessions({ silent: true });
+  if (!enabled) return;
+  await loadPage(meetingsPager, false);
+  await loadSharedMeetings();
+}
+
+async function loadSharedMeetings(): Promise<void> {
+  try {
+    const listed = new Set(meetingsPager.rows.map((s) => s.id));
+    const meetings = (await api<{ meetings: SharedMeeting[] }>("/api/shared-meetings")).meetings.filter(
+      (m) => !listed.has(m.sessionId),
+    );
+    sharedMeetingOwners = new Map(meetings.map((m) => [m.sessionId, m.owner]));
+    sharedMeetings = meetings.map((m) => ({
+      id: m.sessionId,
+      type: "dm",
+      scopeId: `personal:${m.owner}`,
+      threadRef: m.threadRef,
+      createdAt: m.startedAt,
+      lastActivityAt: m.startedAt,
+      title: m.title,
+      canContinue: false,
+      meetingId: m.id,
+    }));
+    sessionsState.list = upsertSessions(sessionsState.list, sharedMeetings);
+  } catch (e) {
+    meetingsPageError = errMessage(e, "Failed to load meetings shared with you.");
+  }
+  drawMeetingsPage();
 }
 
 export function drawMeetingsPage(): void {
@@ -880,20 +924,45 @@ export function drawMeetingsPage(): void {
     appState.mainEl.replaceChildren(meetingsPageHost);
   }
   const parts = meetingsPageParts({ open: openMeetingSession, showPage: showMeetingsPage, redraw: drawMeetingsPage });
-  const rows = parts.enabled
-    ? visibleSessions()
-        .filter((s) => !s.archived && meetingOf(s))
-        .map((s) => chatPageRow(s))
-    : [];
+  const rows: TemplateResult[] = [];
+  if (parts.enabled) {
+    const cached = new Map(sessionsState.list.map((s) => [s.id, s]));
+    const loadedIds = new Set<string>();
+    const loaded: CoreSession[] = [];
+    for (const s of meetingsPager.rows) {
+      if (loadedIds.has(s.id)) continue;
+      loadedIds.add(s.id);
+      const resolved = cached.get(s.id) ?? s;
+      if (!resolved.archived && meetingOf(resolved)) loaded.push(resolved);
+    }
+    const tail = loaded[loaded.length - 1];
+    const floor = meetingsPager.cursor && tail ? activityOf(tail) : Number.NEGATIVE_INFINITY;
+    const fresh = sessionsState.list.filter(
+      (s) => !s.archived && meetingOf(s) && !loadedIds.has(s.id) && activityOf(s) >= floor,
+    );
+    const shared = sharedMeetings.filter((s) => !loadedIds.has(s.id) && !fresh.some((f) => f.id === s.id));
+    const merged = [...fresh, ...loaded, ...shared].sort(
+      (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || activityOf(b) - activityOf(a),
+    );
+    for (const s of merged) {
+      const owner = personalScopeOf(sharedMeetingOwners.get(s.id));
+      rows.push(chatPageRow(s, owner ? scopePersonLabel(owner) : undefined));
+    }
+    if (meetingsPager.cursor) rows.push(showMoreFooter(meetingsPager, "Show more meetings"));
+  }
+  const notices = meetingsPageError
+    ? [...parts.notices, html`<div class="action-notice" role="alert">${meetingsPageError}</div>`]
+    : parts.notices;
+  let empty = "No meetings yet. Record one from the QM desktop app.";
+  if (!parts.enabled) empty = "Meetings aren't turned on for you.";
+  else if (meetingsPager.loading && rows.length === 0) empty = "Loading meetings…";
   render(
     listPageTpl({
       title: "Meetings",
       ...(parts.controls ? { controls: parts.controls } : {}),
-      ...(parts.notices.length ? { filters: html`<div class="meetings-notices">${parts.notices}</div>` } : {}),
+      ...(notices.length ? { filters: html`<div class="meetings-notices">${notices}</div>` } : {}),
       rows,
-      empty: parts.enabled
-        ? "No meetings yet. Record one from the QM desktop app."
-        : "Meetings aren't turned on for you.",
+      empty,
     }),
     meetingsPageHost,
   );
@@ -903,47 +972,16 @@ export async function renderChatsPage(): Promise<void> {
   if (appState.currentView !== "chats") return;
   await ensureContexts();
   drawChatsPage();
-  await loadChatsPage(false);
+  await loadPage(chatsPager, false);
 }
 
 function chatsPageShowing(): boolean {
   return Boolean(chatsPageHost && appState.mainEl && chatsPageHost.parentElement === appState.mainEl);
 }
 
-async function loadChatsPage(append: boolean): Promise<void> {
-  if (append && !chatsPageCursor) return;
-  const seq = ++chatsPageSeq;
-  chatsPageLoading = true;
-  if (!append) chatsPageCursor = null;
-  drawChatsPage();
-  try {
-    const page = await fetchSessionPage({
-      limit: SESSION_BATCH_SIZE,
-      before: append ? chatsPageCursor : null,
-      status: chatsPageStatus,
-      scope: chatsPageScope,
-      q: chatsPageQuery,
-      ...(chatsPageSurface === "all" ? {} : { surface: chatsPageSurface }),
-    });
-    if (seq !== chatsPageSeq) return;
-    chatsPageRows = append ? [...chatsPageRows, ...page.sessions] : [...(page.pinned ?? []), ...page.sessions];
-    chatsPageCursor = page.nextCursor;
-    sessionsState.list = upsertSessions(sessionsState.list, [...(page.pinned ?? []), ...page.sessions]);
-    sessionsNotice = "";
-  } catch (e) {
-    if (seq !== chatsPageSeq) return;
-    sessionsNotice = errMessage(e, "Failed to load conversations.");
-  } finally {
-    if (seq === chatsPageSeq) {
-      chatsPageLoading = false;
-      drawChatsPage();
-    }
-  }
-}
-
 function reloadChatsPage(): void {
-  chatsPageRows = [];
-  void loadChatsPage(false);
+  chatsPager.rows = [];
+  void loadPage(chatsPager, false);
 }
 
 export function drawChatsPage(): void {
@@ -955,26 +993,13 @@ export function drawChatsPage(): void {
     appState.mainEl.replaceChildren(chatsPageHost);
   }
   const cached = new Map(sessionsState.list.map((s) => [s.id, s]));
-  const rows = chatsPageRows
+  const rows = chatsPager.rows
     .map((s) => cached.get(s.id) ?? s)
     .filter((s) => chatBrowseStatusMatches(s, chatsPageStatus))
     .map((s) => chatPageRow(s));
-  if (chatsPageCursor)
-    rows.push(
-      html`<div class="list-footer">
-        <button
-          class="btn"
-          type="button"
-          ?disabled=${chatsPageLoading}
-          aria-busy=${chatsPageLoading ? "true" : "false"}
-          @click=${() => void loadChatsPage(true)}
-        >
-          ${sheenLabel("Show more conversations", chatsPageLoading)}
-        </button>
-      </div>`,
-    );
+  if (chatsPager.cursor) rows.push(showMoreFooter(chatsPager, "Show more conversations"));
   let empty = "No conversations yet. Start a new chat.";
-  if (chatsPageLoading && chatsPageRows.length === 0) empty = "Loading conversations…";
+  if (chatsPager.loading && chatsPager.rows.length === 0) empty = "Loading conversations…";
   else if (chatsPageScope || chatsPageQuery.trim() || chatsPageStatus !== "active" || chatsPageSurface !== "all") {
     empty = "No conversations match.";
   }
@@ -1057,7 +1082,7 @@ const syncWorkingPulse = (el?: Element): void => {
   else requestAnimationFrame(pin);
 };
 
-function liveThreads(): ReadonlySet<string> {
+export function liveThreads(): ReadonlySet<string> {
   const live = new Set<string>();
   for (const conv of allConversations()) {
     const ref = liveTurnOf(conv.state);
@@ -1099,13 +1124,13 @@ function openBackgroundInspector(e: Event, s: CoreSession): void {
 }
 
 export function isActiveRow(s: CoreSession): boolean {
-  if (splitState.active) return Boolean(s.id) && sessionInCanvas(s.id);
+  if (splitState.active) return Boolean(s.id) && (s.id === sessionsState.openingKey || sessionInCanvas(s.id));
   if (sessionsState.openingKey) return Boolean(s.id) && s.id === sessionsState.openingKey;
   const main = mainConversation().state;
   return Boolean((main.sessionId && s.id === main.sessionId) || (main.threadRef && s.threadRef === main.threadRef));
 }
 
-function chatPageRow(s: CoreSession): TemplateResult {
+function chatPageRow(s: CoreSession, sharedBy?: string): TemplateResult {
   const ind = rowIndicators(s, liveThreads());
   const readOnly = !repliesAsViewer(s) && !s.canContinue;
   const color = displaySessionColor(s.color);
@@ -1125,7 +1150,8 @@ function chatPageRow(s: CoreSession): TemplateResult {
           ><span dir="auto">${groupDmTitle(s)}</span>${backgroundChip(s, ind)}</span
         >
         <span class="list-row-meta">
-          ${contextScope(s) ? scopeChip(s.scopeId, s.channelName ?? null) : nothing}
+          ${sharedBy ? html`<span class="scope-chip">${icon(UserRound, 12)}<span dir="auto">Shared by ${sharedBy}</span></span>` : nothing}
+          ${!sharedBy && contextScope(s) ? scopeChip(s.scopeId, s.channelName ?? null) : nothing}
           ${chatSurfaceMark(s, 13, "surface surface-mark")}
           ${readOnly ? html`<span class="ro-lock" ${tip("Read-only")}>${icon(Lock, 12)}</span>` : nothing}
           <span class="list-row-date">${listWhen(activityOf(s))}</span>
@@ -1134,7 +1160,10 @@ function chatPageRow(s: CoreSession): TemplateResult {
       </a>
       ${
         s.id
-          ? html`<span class="chat-row-actions">
+          ? html`<span
+              class="chat-row-actions ${sharedBy ? "chat-row-actions-unavailable" : ""}"
+              ?inert=${Boolean(sharedBy)}
+            >
               <button
                 class="icon-btn"
                 type="button"
@@ -1265,7 +1294,7 @@ export function rowLead(s: CoreSession, ind: RowIndicators, source = true): Temp
 
 function rowContext(s: CoreSession): string | null {
   const scope = contextScope(s);
-  let label = (scope && projectName(scope)) ?? sharedContextLabel(scope, s.channelName ?? null);
+  let label = sharedContextLabel(scope, s.channelName ?? null);
   if (surfaceOf(s) === "chat") label = s.type === "group" ? groupDmText(s.channelName) : channelLabel(s);
   return label && label !== sessionTitle(s) ? label : null;
 }
@@ -1280,8 +1309,10 @@ export function sessionPeek(s: CoreSession): PeekSubject {
   };
 }
 
-function sessionRow(s: CoreSession, projectChild = false, source = true): TemplateResult {
+export function sessionRow(s: CoreSession, projectChild = false, source = true): TemplateResult {
   const saved = Boolean(s.id);
+  const selectable = saved && !botRailLayout();
+  const draggable = selectable || (saved && !s.parentSessionId);
   if (saved && sessionsState.renamingId === s.id) return renameRow(s);
   const active = isActiveRow(s);
   const menuOpen = saved && sessionsState.openMenuId === s.id;
@@ -1328,18 +1359,18 @@ function sessionRow(s: CoreSession, projectChild = false, source = true): Templa
         aria-busy=${refreshingTitle || pendingForkThreads.has(s.threadRef) ? "true" : "false"}
         aria-disabled=${pendingForkThreads.has(s.threadRef) ? "true" : nothing}
         aria-label=${ariaLabel}
-        aria-keyshortcuts="Space Shift+Space Control+Space Meta+Space"
-        draggable=${saved ? "true" : "false"}
+        aria-keyshortcuts=${selectable ? "Space Shift+Space Control+Space Meta+Space" : nothing}
+        draggable=${draggable ? "true" : "false"}
         @dragstart=${(e: DragEvent) => onSessionDragStart(e, s)}
         @dragend=${() => endSessionDrag()}
         @pointermove=${(e: PointerEvent) =>
-          peekOnHover(e, () => (saved && !isActiveRow(s) && !sessionsState.openMenuId ? sessionPeek(s) : null))}
+          peekOnHover(e, () => (selectable && !isActiveRow(s) && !sessionsState.openMenuId ? sessionPeek(s) : null))}
         @pointerleave=${leavePeek}
         @mousedown=${(e: MouseEvent) => {
-          if (saved && e.shiftKey) e.preventDefault();
+          if (selectable && e.shiftKey) e.preventDefault();
         }}
         @click=${(e: MouseEvent) => {
-          if (saved && e.button === 0 && (e.shiftKey || e.metaKey || e.ctrlKey)) {
+          if (selectable && e.button === 0 && (e.shiftKey || e.metaKey || e.ctrlKey)) {
             e.preventDefault();
             selection = selectionClick(selection, visibleRowOrder(), s.id, {
               shift: e.shiftKey,
@@ -1357,7 +1388,7 @@ function sessionRow(s: CoreSession, projectChild = false, source = true): Templa
           void openSession(s);
         }}
         @keydown=${(e: KeyboardEvent) => {
-          if (!saved || e.key !== " ") return;
+          if (!selectable || e.key !== " ") return;
           e.preventDefault();
           selection = selectionClick(selection, visibleRowOrder(), s.id, {
             shift: e.shiftKey,
@@ -1504,7 +1535,7 @@ const placeSessionMenu = (el?: Element): void => {
   if (!(el instanceof HTMLElement)) return;
   el.classList.remove("drop-up");
   const margin = 8;
-  const scrollport = el.closest(".list")?.getBoundingClientRect();
+  const scrollport = el.closest(".list, .bot-rail, .bot-details")?.getBoundingClientRect();
   const bottomLimit = Math.min(window.innerHeight, scrollport?.bottom ?? Infinity) - margin;
   const topLimit = Math.max(0, scrollport?.top ?? 0) + margin;
   const rect = el.getBoundingClientRect();
@@ -1609,9 +1640,40 @@ async function loadMoreSessions(kind: "active" | "archived"): Promise<void> {
   }
 }
 
+const botPagers = new Map<string, ListPager>();
+export const replyPreviews = new Map<string, string>();
+
+export function botSessionFooter(bot: string): TemplateResult | typeof nothing {
+  let pager = botPagers.get(bot);
+  if (!pager) {
+    pager = {
+      rows: [],
+      cursor: null,
+      loading: false,
+      seq: 0,
+      query: () => ({ bot, status: "active", ...(sessionsState.webOnly ? { surface: "web" } : {}) }),
+      draw: renderList,
+      notice: (message) => (sessionsNotice = message),
+      failure: "Failed to load sessions.",
+    };
+    botPagers.set(bot, pager);
+    const first = pager;
+    queueMicrotask(() => {
+      if (botPagers.get(bot) === first) void loadPage(first, false);
+    });
+  }
+  return pager.cursor ? showMoreFooter(pager, "Show more sessions") : nothing;
+}
+
+function resetBotPages(): void {
+  for (const pager of botPagers.values()) resetPager(pager);
+  botPagers.clear();
+}
+
 export function setWebOnly(webOnly: boolean): void {
   if (sessionsState.webOnly === webOnly) return;
   sessionsState.webOnly = webOnly;
+  resetBotPages();
   storeFlag(WEB_ONLY_KEY, webOnly);
   activeCursor = null;
   activePaged = false;
@@ -1640,7 +1702,7 @@ async function copySessionLink(s: CoreSession): Promise<void> {
   await copyText(sessionLink(location.origin, UI_BASE, s.id));
 }
 
-function toggleSessionMenu(e: Event, id: string): void {
+export function toggleSessionMenu(e: Event, id: string): void {
   e.stopPropagation();
   sessionsState.openMenuId = sessionsState.openMenuId === id ? null : id;
   renderList();
@@ -1656,7 +1718,7 @@ function beginRename(key: string, draft: string): void {
   renameDraft = draft;
   renderList();
   requestAnimationFrame(() => {
-    const input = appState.listEl?.querySelector<HTMLInputElement>(".session-rename-input");
+    const [input] = sidebarElements<HTMLInputElement>(".session-rename-input");
     if (!input) return;
     input.focus();
     input.select();
@@ -1665,8 +1727,8 @@ function beginRename(key: string, draft: string): void {
 
 function focusSessionMenuButton(menuKey: string): void {
   requestAnimationFrame(() => {
-    const buttons = appState.listEl?.querySelectorAll<HTMLButtonElement>(".session-menu-btn") ?? [];
-    [...buttons].find((button) => button.dataset.menuId === menuKey)?.focus();
+    const buttons = sidebarElements<HTMLButtonElement>(".session-menu-btn");
+    buttons.find((button) => button.dataset.menuId === menuKey)?.focus();
   });
 }
 
@@ -1707,6 +1769,26 @@ export function archiveSessionById(sessionId: string): void {
   }
   closeSessionSurfaces(sessionId);
   if (!s) void persistSessionPatch(sessionId, { archived: true });
+}
+
+export async function clearMainChatById(sessionId: string): Promise<void> {
+  const s = sessionsState.list.find((x) => x.id === sessionId);
+  if (!s) return;
+  const shown = () => allConversations().filter((conv) => conv.state.sessionId === s.id);
+  try {
+    await clearMainChat(s.id);
+    dropTranscript(s.id);
+    const page = await fetchTranscript(s.id, { tailTurns: TAIL_TURNS });
+    await Promise.all(shown().map((open) => openSessionInto(open, s, Promise.resolve(page))));
+    await refreshSessions({ silent: true });
+  } catch (error) {
+    const panes = shown();
+    if (!panes.length) return reportHandledError("web:clear_main_chat", error);
+    for (const open of panes) {
+      open.composer.state.error = errMessage(error, "Couldn't clear this chat.");
+      open.redraw();
+    }
+  }
 }
 
 export function sessionSelectionBar(): TemplateResult | null {
@@ -1833,7 +1915,7 @@ async function bulkPatch(patch: SessionPatch): Promise<void> {
 
 function setArchived(s: CoreSession, archived: boolean): void {
   sessionsState.openMenuId = null;
-  if (archived && s.id) closeSessionSurfaces(s.id);
+  if (archived && s.id && !returnToMainChat(s)) closeSessionSurfaces(s.id);
   void persistSessionPatch(s.id, { archived });
 }
 
@@ -1843,14 +1925,18 @@ function setUnread(s: CoreSession, unread: boolean): void {
   void persistSessionPatch(s.id, { unread });
 }
 
-function showsUnread(s: CoreSession): boolean {
+export function showsUnread(s: CoreSession): boolean {
   return Boolean(s.id && s.unread && (keptUnreadId === s.id || !openConversationIds().includes(s.id)));
 }
 
 function markOpenSessionsRead(): void {
   const open = new Set(openConversationIds());
-  for (const s of sessionsState.list) {
-    if (s.unread && open.has(s.id) && s.id !== keptUnreadId) void persistSessionPatch(s.id, { unread: false });
+  const seen = sessionsState.list.filter((s) => s.unread && open.has(s.id) && s.id !== keptUnreadId);
+  if (!seen.length) return;
+  sessionsState.list = sessionsState.list.map((s) => (seen.includes(s) ? { ...s, unread: false } : s));
+  for (const { id } of seen) {
+    const saved = queueSessionPatch(id, { unread: false });
+    void saved.then(renderList, swallowAs("web-ui: mark chat read", undefined));
   }
 }
 
@@ -1868,21 +1954,24 @@ function setColor(s: CoreSession, color: string | null): void {
   void persistSessionPatch(s.id, { color });
 }
 
+function mergeResolvedSession(s: CoreSession, updated: CoreSession): CoreSession {
+  return s.id === updated.id
+    ? {
+        ...s,
+        ...updated,
+        title: updated.title ?? null,
+        archived: Boolean(updated.archived),
+        pinned: Boolean(updated.pinned),
+        color: updated.color ?? null,
+        unread: Boolean(updated.unread),
+        mentions: updated.mentions ?? 0,
+      }
+    : s;
+}
+
 function applyResolvedSession(updated: CoreSession): void {
-  sessionsState.list = sessionsState.list.map((s) =>
-    s.id === updated.id
-      ? {
-          ...s,
-          ...updated,
-          title: updated.title ?? null,
-          archived: Boolean(updated.archived),
-          pinned: Boolean(updated.pinned),
-          color: updated.color ?? null,
-          unread: Boolean(updated.unread),
-          mentions: updated.mentions ?? 0,
-        }
-      : s,
-  );
+  sessionsState.list = sessionsState.list.map((s) => mergeResolvedSession(s, updated));
+  meetingsPager.rows = meetingsPager.rows.map((s) => mergeResolvedSession(s, updated));
 }
 
 async function refreshSessionTitle(s: CoreSession): Promise<void> {
@@ -2052,9 +2141,14 @@ async function runSessionsRefresh(
     const nested = [...new Set(openConversationIds())].filter((id) =>
       sessionsState.list.some((row) => row.id === id && row.parentSessionId),
     );
-    const [page, nestedRows] = await Promise.all([
+    const [page, nestedRows, overview] = await Promise.all([
       fetchSessionPage({ limit: SESSION_BATCH_SIZE, ...(surface ? { surface } : {}) }),
       Promise.all(nested.map((id) => fetchSessionRow({ id }).catch(swallowAs("web-ui: refresh subagent", null)))),
+      botRailLayout()
+        ? fetchSessionPage({ limit: SESSION_BATCH_SIZE, bot: BOT_OVERVIEW, surface }).catch(
+            swallowAs("web-ui: bot overview", null),
+          )
+        : null,
     ]);
     if (seq !== sessionRefreshSeq) return sessionsState.loaded || ((await newerRun()) ?? false);
     if (patchEpoch !== sessionPatchEpoch) {
@@ -2076,6 +2170,25 @@ async function runSessionsRefresh(
       list,
       nestedRows.filter((row) => row !== null),
     );
+    if (overview) {
+      replyPreviews.clear();
+      for (const s of overview.sessions) if (s.replyPreview) replyPreviews.set(s.id, s.replyPreview);
+      const fresh = new Set([...page.sessions, ...(page.pinned ?? []), ...overview.sessions].map((s) => s.id));
+      const unreadBots = new Set(overview.sessions.filter((s) => s.unread).map((s) => s.personaId ?? s.type === "dm"));
+      const refreshed = sessionsState.list.map((s) => {
+        if (fresh.has(s.id) || s.parentSessionId || s.archived || !s.id || (surface && s.surface !== surface)) return s;
+        const clearUnread = s.unread && !unreadBots.has(s.personaId ?? s.type === "dm");
+        if (!clearUnread && !s.working && !s.awaitingInput && !s.subagents?.running && !s.subagents?.waiting) return s;
+        return {
+          ...s,
+          working: false,
+          awaitingInput: false,
+          subagents: undefined,
+          ...(clearUnread ? { unread: false, mentions: 0 } : {}),
+        };
+      });
+      sessionsState.list = upsertSessions(refreshed, overview.sessions);
+    }
     sessionsState.hasArchived = Boolean(page.hasArchived);
     if (!activePaged) activeCursor = page.nextCursor;
     sessionsState.loaded = true;
@@ -2175,7 +2288,6 @@ export function refreshOpenTrees(): void {
 }
 
 function refreshTreesFrom(id: string): void {
-  const open = new Set(openConversationIds());
   const seen = new Set<string>();
   for (
     let at: string | undefined = id;
@@ -2183,7 +2295,7 @@ function refreshTreesFrom(id: string): void {
     at = sessionsState.list.find((s) => s.id === at)?.parentSessionId
   ) {
     seen.add(at);
-    if (open.has(at)) refreshTree(at);
+    if (visibleTree(at)) refreshTree(at);
   }
 }
 
@@ -2200,9 +2312,14 @@ export function refreshTree(rootId: string): void {
     t.timer = setTimeout(() => void runTreeRefresh(rootId, t), Math.max(0, t.at + TREE_REFRESH_MS - Date.now()));
 }
 
+function visibleTree(rootId: string): boolean {
+  const panel = appState.botDetailsEl;
+  return openConversationIds().includes(rootId) || (!!panel && !panel.hidden && panel.dataset.root === rootId);
+}
+
 async function runTreeRefresh(rootId: string, t: TreeRefresh): Promise<void> {
   t.timer = null;
-  if (!openConversationIds().includes(rootId)) return;
+  if (!visibleTree(rootId)) return;
   t.running = true;
   t.at = Date.now();
   const epoch = sessionPatchEpoch;
@@ -2210,8 +2327,7 @@ async function runTreeRefresh(rootId: string, t: TreeRefresh): Promise<void> {
   try {
     const children = await fetchSessionChildren(rootId).catch(swallowAs("web-ui: load subagents", null));
     if (epoch !== sessionPatchEpoch) t.again = true;
-    if (!children || request < t.applied || epoch !== sessionPatchEpoch || !openConversationIds().includes(rootId))
-      return;
+    if (!children || request < t.applied || epoch !== sessionPatchEpoch || !visibleTree(rootId)) return;
     t.applied = request;
     sessionsState.list = mergeChildren(sessionsState.list, rootId, children);
     renderList();
@@ -2287,7 +2403,8 @@ async function showSession(
   mountRestoredCanvas();
   const pane = splitInterceptsOpen(s);
   closeSidebarOnNarrowView();
-  if (projectName(s.scopeId) && sessionsState.collapsedProjectScopes.delete(s.scopeId)) renderList();
+  const groupKey = s.personaId ? `persona:${s.personaId}` : s.scopeId;
+  if (sessionsState.collapsedProjectScopes.delete(groupKey)) renderList();
   await openSessionInto(pane ?? mainConversation(), s, transcriptPrefetch, approvalsPrefetch, true);
 }
 
@@ -2329,6 +2446,7 @@ export async function openSessionInto(
         s.id,
         meeting,
         inPane,
+        showMeetingsPage,
         () => {
           void refreshSessions({ silent: true });
           showMeetingsPage();
@@ -2443,7 +2561,7 @@ function mountTranscript(
   page: TranscriptPage,
   approvals: Promise<{ approvals: PendingApproval[] } | null> | null,
 ): void {
-  if (s.canContinue === true) {
+  if (s.canContinue === true && !(isLinkedRootConversation(s) && appState.me?.impersonatedBy)) {
     const split = inheritedTranscript(s, page.items);
     conv.mountContinuable(
       s.threadRef,
@@ -2454,15 +2572,11 @@ function mountTranscript(
       s,
       itemsToMessages(split.inherited, transcriptModel()),
     );
-    const rawEarlier = page.earlierItems ?? 0;
-    conv.setTranscriptWindow(pageAnchor(page), currentEarlierCount(s, rawEarlier), rawEarlier > 0);
+    conv.setTranscriptWindow(page);
     if (approvals) conv.attachApprovalsWhenLoaded(s.id, approvals);
-    conv.setPins(page.pins ?? []);
   } else {
     conv.mountReadOnlyPage(s, page);
   }
-  conv.setGoal(page.goal ?? null);
-  conv.setTurnRuntime(page.runtime ?? null);
 }
 
 async function reconcileCachedTranscript(

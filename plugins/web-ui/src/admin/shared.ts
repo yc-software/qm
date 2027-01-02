@@ -1,8 +1,9 @@
-import { html, nothing } from "lit";
+import { html, nothing, render } from "lit";
 import { ifDefined } from "lit/directives/if-defined.js";
 import { repeat } from "lit/directives/repeat.js";
 import { ArrowLeft, Search } from "lucide";
 import { icon } from "../icons.ts";
+import { VIEW_TITLE, type AdminPage, type AdminResponse } from "./sections.ts";
 
 export function badge(text: unknown, kind = "", title = "") {
   return html`<span class=${"badge" + (kind ? " " + kind : "")} title=${ifDefined(title || undefined)}>${text}</span>`;
@@ -20,7 +21,7 @@ const boneOf = (width: number, i: number) => bone(width * SPREAD[i % SPREAD.leng
 const range = (n: number) => Array.from({ length: n }, (_, i) => i);
 
 export const skeleton = (label: string, body: unknown) =>
-  html`<span class="skeleton-label" role="status">${label}</span>
+  html`<span class="sr-only" role="status">${label}</span>
     <div class="skeleton" aria-hidden="true">${body}</div>`;
 
 export const skeletonCard = () =>
@@ -244,3 +245,20 @@ export const pageHeader = (h: Header) => {
     </div>
     ${h.back ? tabs : nothing}`;
 };
+
+export async function load(
+  page: AdminPage,
+  request: Promise<AdminResponse>,
+  header: Header,
+  placeholder: unknown = skeletonCard(),
+) {
+  const paint = (body: unknown) => render(html`${pageHeader(header)}${body}`, page.host);
+  paint(skeleton(`Loading ${(VIEW_TITLE[page.view] || page.view).toLowerCase()}…`, placeholder));
+  const r = await request;
+  if (!page.current()) return null;
+  if (r.ok) return r.data ?? {};
+  paint(
+    empty(r.status === 403 ? "You don't administer this scope." : r.data?.message || `Failed to load (${r.status}).`),
+  );
+  return null;
+}

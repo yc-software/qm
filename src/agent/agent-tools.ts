@@ -4,9 +4,10 @@ import type { DocumentInput } from "../core/documents.ts";
 import type { TurnHandoff } from "./runtime-types.ts";
 import { type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { type Config } from "../config.ts";
-import type { ApprovedToolCallSpec, ClientToolDeclaration, ScopeId } from "../types.ts";
+import type { ApprovalGrantOffer, ToolApproval, ClientToolDeclaration, ScopeId } from "../types.ts";
 import type { Item, NewItem } from "../sessions/items.ts";
-import type { ToolContext } from "../tools/primitives.ts";
+import type { LlmTransportMeta } from "../sessions/session-store.ts";
+import { APP_MANAGEMENT_ACTIONS, type ToolContext } from "../tools/primitives.ts";
 import { type Phase } from "../../plugins/chassis/src/error-reporting.ts";
 import type { McpToolDescriptor } from "../mcp/mcp-tool-service.ts";
 import { type GoalGovernor, type GoalInbox, type GoalRecord } from "./goal.ts";
@@ -46,26 +47,17 @@ export interface ToolContextRef {
   runtimeMutationPending?: boolean;
   runtimeInFlight?: Set<Promise<unknown>>;
   current: ToolContext | null;
-  pendingApprovals?: Array<{
-    command: string;
-    reason: string;
-    kind?: "approval";
-    matched?: string;
-    purpose?: string;
-    approvalKey?: string;
-    summary?: string;
-    grantModes?: { session: boolean; always: boolean };
-    call?: ApprovedToolCallSpec;
-  }>;
+  pendingApprovals?: ToolApproval[];
   pausedOnApproval?: boolean;
-  approvalUnavailable?: string;
+  approvalUnavailable?: string | undefined;
+  refreshApprovals?: (() => Promise<string | undefined>) | undefined;
   emit?: (item: NewItem) => Promise<Item | undefined>;
   scopeLabel?: ScopeId;
   orgScopeId?: ScopeId;
   llmCapture?: Array<{
     envelope: unknown;
     truncated: boolean;
-    transport?: { modelId?: string; headers?: Record<string, string> };
+    transport?: LlmTransportMeta;
   }>;
   modelCalls?: number;
   stepPhase?: Phase;
@@ -91,7 +83,7 @@ export interface ToolContextRef {
   governGoal?: GoalGovernor;
   goalRecentWork?: () => string;
   screenToolResult?: (input: ToolResultScreenInput) => Promise<ToolResultScreen>;
-  toolApprovalGate?: (tool: string, callKey?: string) => boolean;
+  toolApprovalGate?: (tool: string, callKey?: string, grant?: ApprovalGrantOffer) => boolean;
   approvedToolCalls?: Map<string, string>;
   stoppedCalls?: Set<string>;
   repoGuidesShown?: Set<string>;
@@ -111,9 +103,9 @@ export interface AgentToolsOptions {
   sandboxCapabilityTtlMs?: number;
   mcpTools?: McpToolDescriptor[];
   controlTools?: boolean;
-  sandboxResources?: boolean;
   memorySizedBackends?: string[];
   sandboxImages?: string[];
+  imageRestartBackends?: string[];
   readOnly?: boolean;
   ephemeral?: boolean;
   botActor?: boolean;
@@ -140,7 +132,6 @@ export type CoreToolOptions = Omit<
 
 export function coreToolOptions(config: Config): CoreToolOptions {
   return {
-    sandboxResources: true,
     controlTools: Boolean(config.signingSecret && config.apiBaseUrl),
     execTimeoutMs: config.execTimeoutDefaultMs,
     execTimeoutCeilingMs: config.execTimeoutMaxMs,
@@ -185,12 +176,13 @@ const EPHEMERAL_OMITTED_TOOLS = new Set([
 
 export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions): ToolDefinition[] {
   const controlTools = !!opts?.controlTools;
+  const sharing = controlTools && !ref.current?.manageApp;
   const surfaceTools = !!opts?.surfaceTools;
   const delegateWork = opts?.delegateWork === true;
   const kit = createToolKit(ref, opts);
   const { retryMarks, resourceTool } = kit;
   const { execute, sandboxManagement, background } = computerTools(kit);
-  const { discoverSkills, skill, saveSkill, editSkill, read, write, publish } = workspaceTools(kit);
+  const { discoverSkills, skill, saveSkill, editSkill, read, write, publish, manageApp } = workspaceTools(kit);
   const { memory, history } = recallTools(kit);
   const { subagentTool, sessionTool } = sessionTools(kit);
   const { cron } = cronTools(kit);
@@ -202,21 +194,24 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
   const autoPilot = autoPilotTools(kit);
 
   const tools = [
-    ...(!delegateWork ? [{ ...execute, handlesAbort: true }] : []),
+    ...(!delegateWork && execute ? [{ ...execute, handlesAbort: true }] : []),
     resourceTool("skills", {
       list: discoverSkills(false),
       search: discoverSkills(true),
       read: skill,
       ...(!opts?.ephemeral && controlTools && ref.current?.selfApi ? { save: saveSkill, edit: editSkill } : {}),
-      ...(!opts?.ephemeral && controlTools ? { share: sharingTool("skill") } : {}),
+      ...(!opts?.ephemeral && sharing ? { share: sharingTool("skill") } : {}),
     }),
     resourceTool("files", {
       read,
       ...(!opts?.ephemeral ? { write } : {}),
-      ...(!opts?.ephemeral && controlTools ? { share: sharingTool("file") } : {}),
+      ...(!opts?.ephemeral && sharing ? { share: sharingTool("file") } : {}),
     }),
     resourceTool("apps", {
       publish,
+      ...(ref.current?.manageApp
+        ? Object.fromEntries(APP_MANAGEMENT_ACTIONS.map((action) => [action, manageApp]))
+        : {}),
       ...(controlTools ? { share: sharingTool("deploy") } : {}),
     }),
     ...(ref.current?.appFiles ? [resourceTool("app_files", appFileTools(kit))] : []),
@@ -224,7 +219,7 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
     ...(ref.current?.autoPilot
       ? [
           {
-            ...resourceTool("auto_pilot", { review: autoPilot.review, waive: autoPilot.waive }),
+            ...resourceTool("auto_pilot", autoPilot),
             needsApproval: (params: unknown) => isObj(params) && params.action === "waive",
             approvalReason: "only the person can waive a finding of QM's review",
           },
@@ -243,7 +238,7 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
                 ({ const: action }) => [action, cron],
               ),
             ),
-            share: sharingTool("cron"),
+            ...(sharing ? { share: sharingTool("cron") } : {}),
           }),
           webhook,
           admin,

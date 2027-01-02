@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { createTranscriptSource } from "../src/sessions/transcript-source.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { windowedTranscript } from "../src/sessions/session-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createPostgresDeliveryStore } from "../src/delivery/postgres-delivery-store.ts";
 import { withWebTranscriptDeliveries } from "../src/delivery/web-transcript-delivery.ts";
 import { forModelContext, forSearchView } from "../src/agent/context-compaction.ts";
@@ -58,6 +59,11 @@ for (const backend of ["memory", "postgres"] as const) {
         page.items.map((e) => e.seq),
         [event.seq],
       );
+      const after = { sinceSeq: event.seq };
+      assert.deepEqual(
+        windowedTranscript((await source.forRender(session.id, after)).items, after).items.map((e) => e.replacesSeq),
+        [receipt.seq],
+      );
       assert.equal(page.earlier, 1);
       const previous = await source.forRender(session.id, { limit: 1, beforeSeq: event.seq });
       assert.deepEqual(
@@ -87,7 +93,7 @@ for (const backend of ["memory", "postgres"] as const) {
         backend === "memory" ? createPostgresSessionStore(testDatabaseUrl()) : createPostgresSessionStore(databaseUrl!);
       const inner =
         backend === "memory"
-          ? createDeliveryStore({ maxAgeMs: 1 })
+          ? createMemoryDeliveryStore({ maxAgeMs: 1 })
           : createPostgresDeliveryStore(databaseUrl!, { maxAgeMs: 1 });
       const thread = `dm:${randomUUID()}`;
       const session = await sessions.getOrCreateByThread(thread, "dm", scope, undefined, "slack");

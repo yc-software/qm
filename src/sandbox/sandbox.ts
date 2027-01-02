@@ -4,6 +4,7 @@ import type { LoadSample } from "./load-probe.ts";
 
 export interface SandboxHandle {
   resourceId?: string;
+  restarts?: number;
   providerSandboxId?: string;
   id: string;
   rootDir: string;
@@ -13,6 +14,7 @@ export interface SandboxHandle {
   scratch?: boolean;
   backend?: string;
   scopeId?: string;
+  runId?: string;
 }
 
 export class SandboxProvisionCleanupError extends AggregateError {
@@ -68,12 +70,24 @@ export interface AgentComputerProfile {
   writablePersistence: WritablePersistence;
   processSessions: boolean;
   parksOnTeardown?: boolean;
+  suspendsAfterIdleMs?: number;
+  actsAsCreator?: boolean;
+  internalOnly?: boolean;
+  liveLimit?: LiveComputerLimit;
   egressEnforcement?: EgressEnforcement;
   spec?: AgentComputerSpec;
   sizesMemory?: boolean;
+  changesImageOnRestart?: boolean;
 }
 
-export type ImageFor = (scopeId: string) => Promise<string | undefined>;
+export interface LiveComputerLimit {
+  group: string;
+  perScope?: number;
+  total?: number;
+  idleMs?: number;
+}
+
+export type ImageFor = (scopeId: string, sandboxId?: string) => Promise<string | undefined>;
 
 export function effectiveEgressEnforcement(
   profile: AgentComputerProfile,
@@ -104,6 +118,7 @@ export interface ProvisionOptions {
   egressToken?: string;
   scratch?: { key: string };
   onStatus?: (text: string) => void;
+  runId?: string;
   memoryGb?: number;
 }
 
@@ -187,13 +202,6 @@ export interface ComputerStatus {
   load?: LoadSample;
 }
 
-export type ComputerVerdict = "ok" | "wedged" | "down";
-
-export function computerVerdict(s: ComputerStatus): ComputerVerdict {
-  if (s.guestResponsive || s.lifecycleState === "paused") return "ok";
-  return s.provisioned ? "wedged" : "down";
-}
-
 export interface StageOptions {
   timeoutSec?: number;
 }
@@ -230,12 +238,19 @@ export interface Sandbox {
   writeStdin?(handle: SandboxHandle, processId: string, data: string): Promise<void>;
   signalProcess?(handle: SandboxHandle, processId: string, signal: string): Promise<void>;
   listProcesses?(handle: SandboxHandle): Promise<ProcessSession[]>;
+  peekProcesses?(scopeId: string, sandboxId?: string): Promise<ProcessSession[]>;
   persistHomeSnapshot?(scopeId: string): Promise<void>;
   computerStatus?(scopeId: string, sandboxId?: string): Promise<ComputerStatus>;
   restartComputer?(scopeId: string, memoryGb?: number, sandboxId?: string): Promise<void>;
   teardown(handle: SandboxHandle, opts?: TeardownOptions): Promise<void>;
   destroyScope?(scopeId: string): Promise<void>;
   reapDeepIdle?(idleMs: number, devIdleMs?: number): Promise<{ reaped: number }>;
+  releaseNotices?: ReleaseNotices;
+}
+
+export interface ReleaseNotices {
+  authorized(authorization: string | undefined): boolean;
+  logPaths: readonly string[];
 }
 
 export class CapabilityUnsupportedError extends Error {

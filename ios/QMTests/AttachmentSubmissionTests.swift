@@ -51,6 +51,10 @@ final class AttachmentSubmissionProtocol: URLProtocol, @unchecked Sendable {
 
 @MainActor
 final class AttachmentSubmissionTests: XCTestCase {
+  private func draftChat(_ conversation: Conversation, _ client: APIClient) -> ChatModel {
+    ChatModel(conversation: conversation, client: client, user: "test", knownSession: false)
+  }
+
   func testSendingIntoAConversationBlockedOnAnApprovalKeepsTheMessage() async throws {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [AttachmentSubmissionProtocol.self]
@@ -59,7 +63,7 @@ final class AttachmentSubmissionTests: XCTestCase {
     defer { DraftStore.removeAccount(base.absoluteString + "test") }
     let chat = ChatModel(
       conversation: Conversation(
-        id: "shared", scopeId: "group:web-project-p1", threadRef: "web:test:shared",
+        id: "shared", scopeId: "group:launch", threadRef: "web:test:shared",
         surface: "web", canContinue: true),
       client: client, user: "test", knownSession: true)
     chat.draft = "Ship it once the approval clears"
@@ -84,8 +88,7 @@ final class AttachmentSubmissionTests: XCTestCase {
       let conversation = Conversation(
         id: "draft", scopeId: "personal:test", threadRef: "web:test:draft", surface: "web",
         localOnly: true)
-      let chat = ChatModel(
-        conversation: conversation, client: client, user: "test", knownSession: false)
+      let chat = draftChat(conversation, client)
       let attachment = UploadAttachment(
         name: "notes.txt", mimetype: "text/plain", sizeBytes: 3, blobId: "expired",
         localSHA: sha, uploadedAt: 0)
@@ -104,8 +107,7 @@ final class AttachmentSubmissionTests: XCTestCase {
           $0.contains { $0.url?.host == base.host }
         })
 
-      let restored = ChatModel(
-        conversation: conversation, client: client, user: "test", knownSession: false)
+      let restored = draftChat(conversation, client)
       XCTAssertNil(restored.pending)
       XCTAssertEqual(restored.draft, "Send these notes")
       XCTAssertEqual(restored.attachments, [attachment])
@@ -134,8 +136,7 @@ final class AttachmentSubmissionTests: XCTestCase {
     let conversation = Conversation(
       id: "draft", scopeId: "personal:test", threadRef: "web:test:draft", surface: "web",
       localOnly: true)
-    let chat = ChatModel(
-      conversation: conversation, client: client, user: "test", knownSession: false)
+    let chat = draftChat(conversation, client)
     chat.draft = "Send exactly once"
     chat.attachments = [
       UploadAttachment(
@@ -151,8 +152,7 @@ final class AttachmentSubmissionTests: XCTestCase {
       .init(
         text: chat.draft, pending: pending, conversation: conversation,
         attachments: pending.attachments))
-    let restored = ChatModel(
-      conversation: conversation, client: client, user: "test", knownSession: false)
+    let restored = draftChat(conversation, client)
 
     await restored.send()
 
@@ -241,19 +241,16 @@ final class AttachmentSubmissionTests: XCTestCase {
     defer { DraftStore.removeAccount(account) }
     try AttachmentCache.write(
       attachmentFixture(), account: account, generation: AttachmentCache.generation)
-    let chat = ChatModel(
-      conversation: conversation, client: client, user: "test", knownSession: false)
-    chat.attachments = [
-      .init(
-        name: "proof.txt", mimetype: "text/plain", sizeBytes: 3, blobId: "expired",
-        localSHA: sha, uploadedAt: Date().timeIntervalSince1970 - 8 * 60 * 60)
-    ]
+    let chat = draftChat(conversation, client)
+    let picked = UploadAttachment(
+      name: "proof.txt", mimetype: "text/plain", sizeBytes: 3, blobId: "expired",
+      localSHA: sha, uploadedAt: Date().timeIntervalSince1970 - 8 * 60 * 60)
+    chat.attachments = [picked]
     await chat.send()
     let first = try XCTUnwrap(chat.pending)
     XCTAssertEqual(first.attachments?.first?.blobId, sha)
     XCTAssertFalse(DraftStore.conversations(account).isEmpty)
-    let restored = ChatModel(
-      conversation: conversation, client: client, user: "test", knownSession: false)
+    let restored = draftChat(conversation, client)
     await restored.send()
     XCTAssertEqual(restored.pending?.idempotencyKey, first.idempotencyKey)
     let requests = AttachmentSubmissionProtocol.requests.withLock { $0 }
@@ -270,6 +267,11 @@ final class AttachmentSubmissionTests: XCTestCase {
       XCTAssertNil(attachments.first?["uploadedAt"])
       XCTAssertEqual(body["idempotencyKey"] as? String, first.idempotencyKey)
     }
+    for chosen in [[], [picked]] {
+      restored.attachments = chosen
+      restored.saveDraft()
+      XCTAssertEqual(draftChat(conversation, client).attachments, chosen)
+    }
   }
   func testRetryRetainsOriginalRuntimeAndFutureDraftKeepsNewSelection() async throws {
     let configuration = URLSessionConfiguration.ephemeral
@@ -280,16 +282,14 @@ final class AttachmentSubmissionTests: XCTestCase {
     let conversation = Conversation(
       id: "runtime", scopeId: "personal:test", threadRef: "web:test:runtime", surface: "web",
       localOnly: true)
-    let chat = ChatModel(
-      conversation: conversation, client: client, user: "test", knownSession: false)
+    let chat = draftChat(conversation, client)
     let first = RuntimeSelection(modelId: "first", effortLevel: "high", fastMode: false)
     let second = RuntimeSelection(modelId: "second", effortLevel: "low", fastMode: true)
     chat.selectRuntime(first)
     chat.draft = "Runtime QA"
     await chat.send()
     chat.selectRuntime(second)
-    let restored = ChatModel(
-      conversation: conversation, client: client, user: "test", knownSession: false)
+    let restored = draftChat(conversation, client)
     XCTAssertEqual(restored.runtimeSelection, second)
     XCTAssertEqual(restored.pending?.runtime, first)
     await restored.send()
@@ -304,9 +304,7 @@ final class AttachmentSubmissionTests: XCTestCase {
       XCTAssertEqual(body["fastMode"] as? Bool, false)
     }
     XCTAssertFalse(requests.contains { $0.url?.host == base.host && $0.httpMethod == "PUT" })
-    XCTAssertEqual(
-      ChatModel(conversation: conversation, client: client, user: "test", knownSession: false)
-        .runtimeSelection, second)
+    XCTAssertEqual(draftChat(conversation, client).runtimeSelection, second)
   }
 
 }

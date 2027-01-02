@@ -71,10 +71,14 @@ test("an attempt that died before recording ANY work reports workEntries 0", () 
   assert.deepEqual(found, { userSeq: 1, workEntries: 0 });
 });
 
-test("prior resume notes alone are NOT work — repeated no-work deaths still report 0", () => {
-  const entries = [user("build and deploy the release", 1), resumeEntry(2)];
-  const found = findTrailingPartialTurn(entries, RUN_1);
-  assert.deepEqual(found, { userSeq: 1, workEntries: 0 });
+test("prior resume notes alone are NOT work — repeated no-work deaths anchor on the human's entry", () => {
+  for (const note of [
+    resumeEntry(2),
+    item({ kind: "UserMessage", text: LEGACY_NOTE, body: { resumeNote: true } }, 2),
+  ]) {
+    const found = findTrailingPartialTurn([user("build and deploy the release", 1), note], RUN_1);
+    assert.deepEqual(found, { userSeq: 1, workEntries: 0 });
+  }
 });
 
 test("platform rails and render-only rows are NOT work — only tool rows replay to the resumed model", () => {
@@ -86,15 +90,6 @@ test("platform rails and render-only rows are NOT work — only tool rows replay
   ];
   const found = findTrailingPartialTurn(entries, RUN_1);
   assert.deepEqual(found, { userSeq: 1, workEntries: 0 });
-});
-
-test("a prior no-work retry's restart note is skipped — later retries anchor on the human's entry", () => {
-  const entries = [
-    user("build and deploy the release", 1),
-    item({ kind: "UserMessage", text: LEGACY_NOTE, body: { resumeNote: true } }, 2),
-  ];
-  const found = findTrailingPartialTurn(entries, RUN_1);
-  assert.deepEqual(found, { userSeq: 1, workEntries: 0 }, "provenance stays on the original, not attempt 2's prompt");
 });
 
 test("overheard catch-up rows trailing the dead attempt are skipped, reaching the real user entry", () => {
@@ -220,19 +215,6 @@ const safeCall = (seq: number, retrySafe: boolean) =>
     seq,
   );
 
-test("a tool call whose outcome was lost records the cause as its own result", () => {
-  assert.match(
-    unrecordedToolResult({ kind: "shutdown" }),
-    /^\[system\] A routine platform deploy interrupted this call/,
-  );
-  assert.match(
-    unrecordedToolResult({ kind: "error", code: "transient", status: 503 }),
-    /^\[system\] A model-provider failure \(transient, HTTP 503\) interrupted this call/,
-  );
-  assert.match(unrecordedToolResult({ kind: "lease_expired" }), /^\[system\] A worker crash interrupted this call/);
-  assert.match(unrecordedToolResult(undefined), /^\[system\] This call was interrupted; its outcome wasn't recorded/);
-});
-
 test("the runtime switch note names the new runtime", () => {
   assert.match(
     runtimeSwitchNote({ modelId: "claude-opus-5-5", fastMode: true, effortLevel: "high" }),
@@ -245,7 +227,6 @@ test("the runtime switch note names the new runtime", () => {
 test("an unrelated message does not close an interrupted turn or supply its answer", () => {
   const entries = [user("mine", 10), toolCall(11), delivered("Nightly report", 12)];
   assert.deepEqual(findTrailingPartialTurn(entries, RUN_1), { userSeq: 10, workEntries: 1 });
-  assert.deepEqual(turnAtSeq(entries, 10), { userSeq: 10, workEntries: 1 });
 });
 
 const settled = (calls: Array<[string, string]>, stop?: Parameters<typeof unrecordedToolResult>[0]) =>

@@ -4,7 +4,7 @@ import { type QmConfig } from "../src/config.ts";
 import {
   computedSecrets,
   missingRequiredSecrets,
-  serviceSecretValue,
+  serviceSecretLookup,
   renderEnvExample,
   runtimeSecretNames,
   secretDestinations,
@@ -99,7 +99,10 @@ test("split security keys are required and routed only to their trust boundary",
     assert.equal(secret.required, true);
     assert.deepEqual([...secretDestinations(secret).keys()], ["core"]);
   }
-  const identity = secretByName(config, "PORTAL_IDENTITY_SECRET");
+  const identity = secretByName(
+    makeConfig({ services: ["core", "slack", "auth", "egress-proxy"] }),
+    "PORTAL_IDENTITY_SECRET",
+  );
   assert.equal(identity.required, true);
   assert.deepEqual([...secretDestinations(identity).keys()], ["core"]);
   const example = renderEnvExample(config);
@@ -178,6 +181,7 @@ test("model credentials are optional at deploy time because Admin onboarding can
   assert.equal(secretByName(fly, "ANTHROPIC_API_KEY").required, false);
   const docker = makeConfig();
   assert.equal(secretByName(docker, "ANTHROPIC_API_KEY").required, false);
+  assert.equal(secretByName(docker, "OPENROUTER_API_KEY").required, false);
 });
 
 test("the Fly publisher token belongs only to a Fly deploy provider", () => {
@@ -233,12 +237,6 @@ test("the providers a deployment did not select stay optional", () => {
   const anthropic = makeConfig({ modelProvider: "anthropic" });
   assert.equal(secretByName(anthropic, "OPENROUTER_API_KEY").required, false);
   assert.equal(secretByName(anthropic, "OPENAI_API_KEY").required, false);
-});
-
-test("omitting modelProvider preserves the pre-existing deferred-to-Admin behavior", () => {
-  const deferred = makeConfig();
-  assert.equal(secretByName(deferred, "ANTHROPIC_API_KEY").required, false);
-  assert.equal(secretByName(deferred, "OPENROUTER_API_KEY").required, false);
 });
 
 test("conditional secret values use the runtime's trimmed enum semantics", () => {
@@ -317,19 +315,11 @@ test("secretEnv for a service the config does not enable is ignored", () => {
   assert.ok(!computedSecrets(config).some((s) => s.name === "EXTRA_TOKEN"));
 });
 
-test("PORTAL_IDENTITY_SECRET stays inside core, which both signs and verifies portal identities", () => {
-  const config = makeConfig({ services: ["core", "slack", "auth", "egress-proxy"] });
-  const secret = secretByName(config, "PORTAL_IDENTITY_SECRET");
-  assert.equal(secret.required, true);
-  assert.deepEqual([...secretDestinations(secret).keys()], ["core"]);
-});
-
 test("the invitation-email pair reaches core as optional secrets on every topology", () => {
   for (const name of ["RESEND_API_KEY", "AUTH_EMAIL_FROM"]) {
     const alone = secretByName(makeConfig(), name);
     assert.equal(alone.required, false);
     assert.deepEqual([...secretDestinations(alone).keys()], ["core"]);
-    assert.match(alone.description, /Users settings page or by chatting with QM/);
     assert.match(renderEnvExample(makeConfig()), new RegExp(`^# ${name}=  # optional$`, "m"));
 
     const broker = makeConfig({
@@ -372,22 +362,9 @@ test("auth hosted in core rejects two source secrets for the same environment na
     },
   });
   assert.throws(
-    () => serviceSecretValue(config, "auth", "EXTRA_API_KEY", new Map()),
+    () => serviceSecretLookup(config, "auth", new Map())("EXTRA_API_KEY"),
     /core would receive env EXTRA_API_KEY from both/,
   );
-});
-
-test("the retired SANDBOX_SCOPE_BACKENDS map no longer requires provider credentials", () => {
-  const config = makeConfig({
-    env: {
-      core: { SANDBOX_BACKEND: "sprites", SANDBOX_SCOPE_BACKENDS: '{"personal":"modal","channel":"superserve"}' },
-    },
-  });
-  const required = computedSecrets(config)
-    .filter((secret) => secret.required)
-    .map((secret) => secret.name);
-  assert.ok(required.includes("SPRITES_TOKEN"));
-  for (const name of ["MODAL_TOKEN_ID", "SUPERSERVE_API_KEY"]) assert.ok(!required.includes(name), name);
 });
 
 test("shared Fly publishing requires private peers only when selected", () => {

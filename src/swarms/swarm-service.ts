@@ -6,7 +6,14 @@ import type { OrchestratorInput } from "../core/orchestrator.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { botLimited, type Run, type RunStore } from "../runs/run-store.ts";
 import type { RunSignalStore } from "../runs/run-signal-store.ts";
-import { SandboxAccessError, type SandboxResource, type SandboxResources } from "../sandbox/sandbox-resources.ts";
+import {
+  ACTS_AS_CREATOR_REFUSAL,
+  INTERNAL_ONLY_PLACEMENT_REFUSAL,
+  SandboxAccessError,
+  type SandboxResource,
+  type SandboxResources,
+  preferredBackend,
+} from "../sandbox/sandbox-resources.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { hiddenFromBotWork } from "../sessions/session-syscalls.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
@@ -270,16 +277,15 @@ export function createSwarmService(deps: {
       if (error instanceof SandboxAccessError) return null;
       throw error;
     });
-  const botComputerRule = async (swarmIds: readonly string[]): Promise<Pick<SwarmService, "botMayUseComputer">> => {
-    const loaded = new Map((await store.getMany(swarmIds)).map((swarm) => [swarm.id, swarm]));
-    return {
-      async botMayUseComputer(computer, turn) {
-        if (!computer.swarmId) return false;
-        const swarm = loaded.get(computer.swarmId) ?? (await store.get(computer.swarmId));
-        return !!swarm && botMayDirect(swarm, turn.actorId);
-      },
-    };
-  };
+  const botRule = (loaded: ReadonlyMap<string, Swarm>): Pick<SwarmService, "botMayUseComputer"> => ({
+    async botMayUseComputer(computer, turn) {
+      if (!computer.swarmId) return false;
+      const swarm = loaded.get(computer.swarmId) ?? (await store.get(computer.swarmId));
+      return !!swarm && botMayDirect(swarm, turn.actorId);
+    },
+  });
+  const botComputerRule = async (swarmIds: readonly string[]) =>
+    botRule(new Map((await store.getMany(swarmIds)).map((swarm) => [swarm.id, swarm])));
   const cutOffBot = async (before: Swarm, swarm: Swarm, reason: string): Promise<void> => {
     if (!botLostSwarm(swarm)) return;
     const computers = new Set(swarm.members.flatMap((member) => (member.sandboxId ? [member.sandboxId] : [])));
@@ -401,8 +407,7 @@ export function createSwarmService(deps: {
       throw new Error("run scope mismatch");
     const source = run.request;
     const inventory = await deps.sandboxes.list(auth.actorId, session.scopeId);
-    const selected = inventory.sandboxes.find((box) => box.id === inventory.defaultSandboxId);
-    const requested = backend ?? selected?.backend ?? (await deps.sandboxes.defaultBackend());
+    const requested = backend ?? (await preferredBackend(deps.sandboxes, session.scopeId));
     const provider = inventory.providers.find((item) => item.name === requested);
     if (!provider || !provider.actions.includes("create") || !provider.actions.includes("retire"))
       throw new Error("sandbox backend must support creating and retiring workers");
@@ -760,6 +765,8 @@ export function createSwarmService(deps: {
             "a swarm a Slack bot starts cannot take forumSandboxId; spawn without it and the swarm uses its own board computer",
           );
         const forum = await deps.sandboxes.access(auth.actorId, input.forumSandboxId);
+        if (forum.actsAsCreator) throw new SandboxAccessError(ACTS_AS_CREATOR_REFUSAL);
+        if (forum.internalOnly) throw new SandboxAccessError(INTERNAL_ONLY_PLACEMENT_REFUSAL);
         const session = await sessions.get(auth.sessionId);
         if (forum.ownerScopeId !== session?.scopeId) throw new Error("forum scope mismatch");
       }
@@ -863,17 +870,15 @@ export function createSwarmService(deps: {
         await cutOffBot(swarm, swarm, sentWork);
         return swarm.messages.find((message) => message.id === previous.messageId)!;
       }
-      const checked = await Promise.all(
-        swarm.members.map(async (member) => {
-          if (member.state !== "ready" || !member.sessionId) return false;
-          const [session, participants] = await Promise.all([
-            sessions.get(member.sessionId),
-            sessions.participantsOf(member.sessionId),
-          ]);
-          return session?.scopeId === swarm.scopeId && rosterMatches(participants, swarm.participants);
-        }),
+      const ready = swarm.members.filter((member) => member.state === "ready" && member.sessionId);
+      const ids = ready.map((member) => member.sessionId ?? "");
+      const rosters = await sessions.participantsOfMany(ids);
+      const ok = new Set(
+        (await sessions.getMany({ ids, threadRefs: [] }))
+          .filter((s) => s.scopeId === swarm.scopeId && rosterMatches(rosters.get(s.id) ?? [], swarm.participants))
+          .map((s) => s.id),
       );
-      const eligible = swarm.members.filter((_, index) => checked[index]);
+      const eligible = ready.filter((member) => ok.has(member.sessionId ?? ""));
       const audience = resolveAudience(input.audience, eligible);
       const id = randomUUID();
       const updated = await update(auth, (swarm) => {
@@ -972,7 +977,7 @@ export function createSwarmService(deps: {
       });
     },
     botComputerRule,
-    botMayUseComputer: async (computer, turn) => (await botComputerRule([])).botMayUseComputer(computer, turn),
+    botMayUseComputer: botRule(new Map()).botMayUseComputer,
     notePersonUse,
     async control(caller, input) {
       const { auth, swarm } = await load(caller);

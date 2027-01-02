@@ -3,14 +3,7 @@ import test from "node:test";
 import { item } from "./item-fixture.ts";
 import { harness, runtimeConfig } from "./deep-link-boot-fixture.ts";
 import type { CoreSession } from "../src/core-bridge.ts";
-
-async function until(check: () => boolean): Promise<void> {
-  for (let i = 0; i < 300; i++) {
-    if (check()) return;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  assert.fail("Side chat did not reach the expected state");
-}
+import { until } from "./until.ts";
 
 test("a side chat shows as working while its turn is sent or running, collapsed or open", async () => {
   const startedAt = Date.now() - 180_000;

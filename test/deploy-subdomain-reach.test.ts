@@ -1,30 +1,20 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { request as httpRequest, createServer as createHttpServer } from "node:http";
-import { createHmac } from "node:crypto";
+import { createServer as createHttpServer, type RequestListener } from "node:http";
 import type { AddressInfo } from "node:net";
-import { createApp } from "../src/api/app.ts";
 import { createInsecureTestServer, createServer } from "../src/api/server.ts";
-import { createDeployStore } from "../src/deploy/deploy-store.ts";
-import { createDeployService } from "../src/deploy/deploy-service.ts";
 import type { DeployEndpoint, DeployProvider } from "../src/deploy/deploy-provider.ts";
-import { createAclStore } from "../src/acl/acl-store.ts";
-import { createIdentityService } from "../src/identity/identity-service.ts";
 import { scopeId } from "../src/types.ts";
 import { verifyPortalIdentity, PORTAL_IDENTITY_HEADER } from "../src/auth/portal-identity.ts";
 import { viewerIdentityKey } from "../src/deploy/access-token.ts";
 import type { AuditEvent } from "../src/audit/audit-log.ts";
-import { singleProcessDeps } from "./support/single-process.ts";
-import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
-import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
-import { testDatabaseUrl, testDeployBackings, testMap } from "./support/test-database.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
+import { seal } from "../plugins/chassis/src/sealed.ts";
+import { deriveKey } from "../plugins/portal/src/session.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
-import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
 import { orgId } from "../src/config.ts";
 import { testCore } from "./support/build-app.ts";
+import { httpGet, testDeployApp, testDeployService } from "./support/deploy-service.ts";
 
 const audits: Array<(e: AuditEvent) => void> = [];
 const onceKeys = new Set<string>();
@@ -47,25 +37,11 @@ const SESSION_DEPS = {
 } as const;
 
 function mintPortalSession(sub: string): string {
-  const key = createHmac("sha256", SESSION_SECRET).update("portal.session.v1").digest();
-  const now = Math.floor(Date.now() / 1000);
-  const body = Buffer.from(JSON.stringify({ k: "session", sub, org: orgId(), iat: now, exp: now + 3600 })).toString(
-    "base64url",
+  const iat = Math.floor(Date.now() / 1000);
+  return seal(
+    { k: "session", sub, org: orgId(), iat, exp: iat + 3600 },
+    deriveKey(SESSION_SECRET, "portal.session.v1"),
   );
-  return `${body}.${createHmac("sha256", key).update(body).digest("base64url")}`;
-}
-
-function serviceWithProvider(provider: DeployProvider) {
-  const deployStore = createDeployStore(testDeployBackings());
-  const deploy = createDeployService({
-    ...singleProcessDeps(),
-    deployStore,
-    provider,
-    auditLog,
-    acl: createAclStore(createPostgresGrantStore(testDatabaseUrl())),
-    deployDir: mkdtempSync(join(tmpdir(), "seam-")),
-  });
-  return { deploy, deployStore };
 }
 
 test("reachApp: a provider's resolveEndpoint refreshes (and persists) the live endpoint", async () => {
@@ -80,7 +56,7 @@ test("reachApp: a provider's resolveEndpoint refreshes (and persists) the live e
     resolveEndpoint: async () => resolved,
     destroy: async () => {},
   };
-  const { deploy, deployStore } = serviceWithProvider(provider);
+  const { deploy, deployStore } = testDeployService({ provider, auditLog });
   const d = await deploy.deploy({
     ownerScopeId: scopeId("org", "default-org"),
     createdBy: "U1",
@@ -112,7 +88,7 @@ test("reachApp: a null resolveEndpoint re-applies the current version from sourc
     resolveEndpoint: async () => null,
     destroy: async () => {},
   };
-  const { deploy } = serviceWithProvider(provider);
+  const { deploy } = testDeployService({ provider, auditLog });
   const d = await deploy.deploy({
     ownerScopeId: scopeId("org", "default-org"),
     createdBy: "U1",
@@ -133,7 +109,7 @@ test("reachApp: a provider without resolveEndpoint returns the frozen stored end
     apply: async () => ({ host: "frozen", port: 9000 }),
     destroy: async () => {},
   };
-  const { deploy } = serviceWithProvider(provider);
+  const { deploy } = testDeployService({ provider, auditLog });
   const d = await deploy.deploy({
     ownerScopeId: scopeId("org", "default-org"),
     createdBy: "U1",
@@ -144,45 +120,39 @@ test("reachApp: a provider without resolveEndpoint returns the frozen stored end
   assert.equal(reach.status === "ok" && reach.endpoint.host, "frozen");
 });
 
-function appServingUpstream(upstreamPort: number) {
-  const backings = testDeployBackings();
-  const deployStore = createDeployStore(backings);
-  const deploy = createDeployService({
-    ...singleProcessDeps(),
-    deployStore,
-    provider: {
-      profile: { managedScaleToZero: false },
-      apply: async () => ({ host: "127.0.0.1", port: upstreamPort }),
-      destroy: async () => {},
-    },
+async function withIngress(
+  name: string,
+  handler: RequestListener,
+  run: (ctx: { port: number; host: string; app: ReturnType<typeof testDeployApp>; id: string }) => Promise<void>,
+  signingSecret?: string,
+): Promise<void> {
+  const upstream = createHttpServer(handler);
+  upstream.listen(0);
+  const app = testDeployApp((upstream.address() as AddressInfo).port, auditLog);
+  const { id } = await app.deploy({
+    ownerScopeId: scopeId("personal", "U1"),
+    createdBy: "U1",
+    entrypoint: "x",
+    files: [],
+    name,
+  });
+  const deps = {
+    ...testCore(),
+    deployAppsDomain: "apps.example.com",
+    deployGateSecret: "gate-secret",
     auditLog,
-    acl: createAclStore(createPostgresGrantStore(testDatabaseUrl())),
-    deployDir: mkdtempSync(join(tmpdir(), "subdomain-")),
-  });
-  const app = createApp({
-    deploy,
-    acl: createAclStore(createPostgresGrantStore(testDatabaseUrl())),
-    directory: createPostgresDirectoryStore(testDatabaseUrl()),
-    sessions: createPostgresSessionStore(backings.databaseUrl),
-    identity: createIdentityService(testMap(), { externalMembers: testMap() }),
-  } as unknown as Parameters<typeof createApp>[0]);
-  return app;
-}
-
-function httpGet(
-  port: number,
-  path: string,
-  headers: Record<string, string>,
-): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: string }> {
-  return new Promise((resolve, reject) => {
-    const req = httpRequest({ host: "localhost", port, path, method: "GET", headers }, (res) => {
-      let body = "";
-      res.on("data", (c) => (body += c));
-      res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
-    });
-    req.on("error", reject);
-    req.end();
-  });
+    ...SESSION_DEPS,
+  };
+  const server = signingSecret
+    ? createServer(app, { ...deps, replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()), signingSecret })
+    : createInsecureTestServer(app, deps);
+  server.listen(0);
+  try {
+    await run({ port: (server.address() as AddressInfo).port, host: `${name}.apps.example.com`, app, id });
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+  }
 }
 
 test("subdomain ingress: a capability link grants nothing — reach is the ACL alone", async () => {
@@ -190,33 +160,11 @@ test("subdomain ingress: a capability link grants nothing — reach is the ACL a
   audits.push((e) => {
     if (e.action === "app.reach_denied") denials.push(e);
   });
-  const upstream = createHttpServer((_req, res) => {
+  const ok: RequestListener = (_req, res) => {
     res.writeHead(200, { "content-type": "text/plain" });
     res.end("UPSTREAM OK");
-  });
-  upstream.listen(0);
-  const upstreamPort = (upstream.address() as AddressInfo).port;
-
-  const app = appServingUpstream(upstreamPort);
-  await app.deploy({
-    ownerScopeId: scopeId("personal", "U1"),
-    createdBy: "U1",
-    entrypoint: "x",
-    files: [],
-    name: "mysite",
-  });
-  const server = createInsecureTestServer(app, {
-    ...testCore(),
-    deployAppsDomain: "apps.example.com",
-    deployGateSecret: "gate-secret",
-    auditLog,
-    ...SESSION_DEPS,
-  });
-  server.listen(0);
-  const port = (server.address() as AddressInfo).port;
-  const host = "mysite.apps.example.com";
-
-  try {
+  };
+  await withIngress("mysite", ok, async ({ port, host }) => {
     const anon = await httpGet(port, "/", { Host: host });
     assert.equal(anon.status, 401, "anonymous ⇒ sign-in required");
 
@@ -248,84 +196,36 @@ test("subdomain ingress: a capability link grants nothing — reach is the ACL a
       [["U9", "mysite", "denied", scopeId("personal", "U1")]],
       "one row per person+app+hour, filed under the app's OWNER scope; not_found is never audited",
     );
-  } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    await new Promise<void>((resolve) => upstream.close(() => resolve()));
-  }
+  });
 });
 
 test("subdomain ingress: an upstream 429 opens a shield that stops re-dialing the throttled app", async () => {
   let upstreamHits = 0;
-  const upstream = createHttpServer((_req, res) => {
+  const throttled: RequestListener = (_req, res) => {
     upstreamHits++;
     res.writeHead(429, { "retry-after": "1" });
     res.end();
-  });
-  upstream.listen(0);
-  const upstreamPort = (upstream.address() as AddressInfo).port;
-
-  const app = appServingUpstream(upstreamPort);
-  await app.deploy({
-    ownerScopeId: scopeId("personal", "U1"),
-    createdBy: "U1",
-    entrypoint: "x",
-    files: [],
-    name: "throttled",
-  });
-  const server = createInsecureTestServer(app, {
-    ...testCore(),
-    deployAppsDomain: "apps.example.com",
-    deployGateSecret: "gate-secret",
-    ...SESSION_DEPS,
-  });
-  server.listen(0);
-  const port = (server.address() as AddressInfo).port;
-  const host = "throttled.apps.example.com";
-  const cookie = `portal_session=${mintPortalSession("U1")}`;
-
-  try {
+  };
+  await withIngress("throttled", throttled, async ({ port, host }) => {
+    const cookie = `portal_session=${mintPortalSession("U1")}`;
     const first = await httpGet(port, "/", { Host: host, Cookie: cookie });
     assert.equal(first.status, 429, "the upstream throttle reaches the visitor");
     const second = await httpGet(port, "/", { Host: host, Cookie: cookie });
     assert.equal(second.status, 429, "the shield answers throttled too");
     assert.ok(second.headers["retry-after"], "the shield tells clients when to come back");
     assert.equal(upstreamHits, 1, "a throttled app is not re-dialed while the shield is up");
-  } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    await new Promise<void>((resolve) => upstream.close(() => resolve()));
-  }
+  });
 });
 
 test("subdomain ingress: an app's own 429 (with a body) passes through without arming the shield", async () => {
   let upstreamHits = 0;
-  const upstream = createHttpServer((_req, res) => {
+  const rateLimited: RequestListener = (_req, res) => {
     upstreamHits++;
     res.writeHead(429, { "content-type": "application/json", "retry-after": "60" });
     res.end(JSON.stringify({ error: "slow down" }));
-  });
-  upstream.listen(0);
-  const upstreamPort = (upstream.address() as AddressInfo).port;
-
-  const app = appServingUpstream(upstreamPort);
-  await app.deploy({
-    ownerScopeId: scopeId("personal", "U1"),
-    createdBy: "U1",
-    entrypoint: "x",
-    files: [],
-    name: "ratelimited",
-  });
-  const server = createInsecureTestServer(app, {
-    ...testCore(),
-    deployAppsDomain: "apps.example.com",
-    deployGateSecret: "gate-secret",
-    ...SESSION_DEPS,
-  });
-  server.listen(0);
-  const port = (server.address() as AddressInfo).port;
-  const host = "ratelimited.apps.example.com";
-  const cookie = `portal_session=${mintPortalSession("U1")}`;
-
-  try {
+  };
+  await withIngress("ratelimited", rateLimited, async ({ port, host }) => {
+    const cookie = `portal_session=${mintPortalSession("U1")}`;
     const first = await httpGet(port, "/", { Host: host, Cookie: cookie });
     assert.equal(first.status, 429);
     const second = await httpGet(port, "/", { Host: host, Cookie: cookie });
@@ -336,117 +236,67 @@ test("subdomain ingress: an app's own 429 (with a body) passes through without a
       "the app's own rate-limit response reaches the visitor",
     );
     assert.equal(upstreamHits, 2, "an app-emitted 429 must not suppress the app for other visitors");
-  } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    await new Promise<void>((resolve) => upstream.close(() => resolve()));
-  }
+  });
 });
 
 test("subdomain ingress: a non-apps Host is not gated (normal routing proceeds)", async () => {
-  const app = appServingUpstream(1);
-  const server = createInsecureTestServer(app, {
-    ...testCore(),
-    deployAppsDomain: "apps.example.com",
-    deployGateSecret: "gate-secret",
-  });
-  server.listen(0);
-  const port = (server.address() as AddressInfo).port;
-  try {
-    const r = await httpGet(port, "/nope", { Host: "agent.internal.example.com" });
-    assert.notEqual(r.status, 401, "a normal host must not hit the subdomain gate");
-  } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  }
+  await withIngress(
+    "plain",
+    (_req, res) => res.end(),
+    async ({ port }) => {
+      const r = await httpGet(port, "/nope", { Host: "agent.internal.example.com" });
+      assert.notEqual(r.status, 401, "a normal host must not hit the subdomain gate");
+    },
+  );
 });
 
 test("subdomain ingress: the gateway vouches for the verified viewer with a per-deployment identity header", async () => {
   const seen: Array<Record<string, string | string[] | undefined>> = [];
-  const upstream = createHttpServer((req, res) => {
+  const signingSecret = "s".repeat(64);
+  const capture: RequestListener = (req, res) => {
     seen.push({ ...req.headers });
     res.end("UPSTREAM OK");
-  });
-  upstream.listen(0);
-  const upstreamPort = (upstream.address() as AddressInfo).port;
-
-  const app = appServingUpstream(upstreamPort);
-  const d = await app.deploy({
-    ownerScopeId: scopeId("personal", "U1"),
-    createdBy: "U1",
-    entrypoint: "x",
-    files: [],
-    name: "idsite",
-  });
-  const signingSecret = "s".repeat(64);
-  const server = createServer(app, {
-    ...testCore(),
-    replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
+  };
+  await withIngress(
+    "idsite",
+    capture,
+    async ({ port, host, id }) => {
+      const res = await httpGet(port, "/", {
+        Host: host,
+        Cookie: `portal_session=${mintPortalSession("U1")}`,
+        [PORTAL_IDENTITY_HEADER]: "forged-by-client",
+      });
+      assert.equal(res.status, 200);
+      const tok = seen[0]![PORTAL_IDENTITY_HEADER];
+      assert.equal(typeof tok, "string", "the viewer identity header reaches the app");
+      assert.notEqual(tok, "forged-by-client", "a client-supplied copy never transits the gateway");
+      const claims = await verifyPortalIdentity(String(tok), viewerIdentityKey(signingSecret, id), Date.now());
+      assert.equal(claims?.p, "U1", "the token verifies with the app's own per-deployment key and names the viewer");
+      assert.equal(
+        await verifyPortalIdentity(String(tok), viewerIdentityKey(signingSecret, "other-deployment"), Date.now()),
+        null,
+        "another app's key rejects it — no cross-app reuse",
+      );
+    },
     signingSecret,
-    deployAppsDomain: "apps.example.com",
-    deployGateSecret: "gate-secret",
-    auditLog,
-    ...SESSION_DEPS,
-  });
-  server.listen(0);
-  const port = (server.address() as AddressInfo).port;
-  const host = "idsite.apps.example.com";
-
-  try {
-    const res = await httpGet(port, "/", {
-      Host: host,
-      Cookie: `portal_session=${mintPortalSession("U1")}`,
-      [PORTAL_IDENTITY_HEADER]: "forged-by-client",
-    });
-    assert.equal(res.status, 200);
-    const tok = seen[0]![PORTAL_IDENTITY_HEADER];
-    assert.equal(typeof tok, "string", "the viewer identity header reaches the app");
-    assert.notEqual(tok, "forged-by-client", "a client-supplied copy never transits the gateway");
-    const claims = await verifyPortalIdentity(String(tok), viewerIdentityKey(signingSecret, d.id), Date.now());
-    assert.equal(claims?.p, "U1", "the token verifies with the app's own per-deployment key and names the viewer");
-    assert.equal(
-      await verifyPortalIdentity(String(tok), viewerIdentityKey(signingSecret, "other-deployment"), Date.now()),
-      null,
-      "another app's key rejects it — no cross-app reuse",
-    );
-  } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    await new Promise<void>((resolve) => upstream.close(() => resolve()));
-  }
+  );
 });
 
 test("subdomain ingress: the SameSite=None twin is honoured only for framed requests to embeddable apps", async () => {
-  const upstream = createHttpServer((req, res) => {
+  const echo: RequestListener = (req, res) => {
     if (req.url?.startsWith("/xfo")) res.setHeader("x-frame-options", "DENY");
     res.writeHead(200, { "content-type": "text/plain" });
     res.end(`cookie=${req.headers.cookie ?? ""}`);
-  });
-  upstream.listen(0);
-  const app = appServingUpstream((upstream.address() as AddressInfo).port);
-  const d = await app.deploy({
-    ownerScopeId: scopeId("personal", "U1"),
-    createdBy: "U1",
-    entrypoint: "x",
-    files: [],
-    name: "framed",
-  });
-  const server = createInsecureTestServer(app, {
-    ...testCore(),
-    deployAppsDomain: "apps.example.com",
-    deployGateSecret: "gate-secret",
-    auditLog,
-    ...SESSION_DEPS,
-  });
-  server.listen(0);
-  const port = (server.address() as AddressInfo).port;
-  const host = "framed.apps.example.com";
-  const twin = `portal_session_x=${mintPortalSession("U1")}`;
-  const frameDoc = { "Sec-Fetch-Dest": "iframe", "Sec-Fetch-Site": "cross-site" };
+  };
+  await withIngress("framed", echo, async ({ port, host, app, id }) => {
+    const twin = `portal_session_x=${mintPortalSession("U1")}`;
+    const frameDoc = { "Sec-Fetch-Dest": "iframe", "Sec-Fetch-Site": "cross-site" };
 
-  try {
     const notOptedIn = await httpGet(port, "/", { Host: host, Cookie: twin, ...frameDoc });
     assert.equal(notOptedIn.status, 401, "an app that has not opted in never honours the twin");
     assert.ok(!String(notOptedIn.headers["content-security-policy"] ?? "").includes("frame-ancestors"));
 
-    await app.setAppEmbedAncestors(d.id, ["https://internal.example.com", "https://mail.google.com"]);
+    await app.setAppEmbedAncestors(id, ["https://internal.example.com", "https://mail.google.com"]);
 
     const framed = await httpGet(port, "/", { Host: host, Cookie: twin, ...frameDoc });
     assert.equal(framed.status, 200, "the frame document authenticates with the twin");
@@ -496,8 +346,5 @@ test("subdomain ingress: the SameSite=None twin is honoured only for framed requ
       !String(deferred.headers["content-security-policy"] ?? "").includes("frame-ancestors"),
       "an app's own framing header wins; adding frame-ancestors would make browsers ignore it",
     );
-  } finally {
-    server.close();
-    upstream.close();
-  }
+  });
 });

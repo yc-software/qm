@@ -9,6 +9,7 @@ import type { TurnSession } from "./turn-session.ts";
 export function turnToolRef(dispatched: AgentTurnInput): TurnSession["ref"] {
   return {
     current: dispatched.tools,
+    goal: dispatched.goal,
     documents: dispatched.documents,
     runtimeHandoff: undefined,
     runtimeMutationPending: false,
@@ -26,6 +27,7 @@ export function turnToolRef(dispatched: AgentTurnInput): TurnSession["ref"] {
     scopeLabel: dispatched.scopeLabel,
     orgScopeId: dispatched.orgScopeId,
     toolApprovalGate: dispatched.toolApprovalGate,
+    refreshApprovals: dispatched.refreshApprovals,
     shutdown: dispatched.shutdown,
   };
 }

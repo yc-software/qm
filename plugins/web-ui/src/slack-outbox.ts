@@ -1,41 +1,101 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { Attachment } from "@earendil-works/pi-web-ui";
+import { errMessage } from "../../chassis/src/errors.ts";
 
-export type SlackSending = { id: string; sessionId: string; text: string; speaker: string; speakerId: string };
+export type SlackDraft = { text: string; staged: Attachment[] };
 
-type Outgoing = { id: string; sessionId: string; ts?: string; message: AgentMessage };
+export const slackDraftKey = (sessionId: string): string => `slack-reply:${sessionId}`;
+
+export type SlackPost = {
+  sessionId: string;
+  draft: SlackDraft;
+  text: string;
+  speaker: string;
+  speakerId: string;
+  send: () => Promise<string>;
+};
+
+type Outgoing = {
+  post: SlackPost;
+  onSent: () => void;
+  ts?: string;
+  message: AgentMessage & { sendFailure?: string; reconnectSlack?: boolean };
+};
 
 export class SlackOutbox {
   private entries: Outgoing[] = [];
+  private readonly inOrder = new Map<string, Promise<void>>();
+  private readonly redraw: () => void;
 
-  listen(reply: EventTarget, on: { queued: () => void; sent: () => void; dropped: () => void }): void {
-    reply.addEventListener("slack-sending", (e) => {
-      const { id, sessionId, text, speaker, speakerId } = (e as CustomEvent<SlackSending>).detail;
-      const message = { role: "user", content: text, timestamp: Date.now(), speaker, speakerId } as AgentMessage;
-      this.entries = [...this.entries, { id, sessionId, message }];
-      on.queued();
-    });
-    reply.addEventListener("slack-sent", (e) => {
-      const { id, ts } = (e as CustomEvent<{ id: string; ts: string }>).detail;
-      this.entries = this.entries.map((entry) => (entry.id === id ? { ...entry, ts } : entry));
-      on.sent();
-    });
-    reply.addEventListener("slack-failed", (e) => {
-      const { id } = (e as CustomEvent<{ id: string }>).detail;
-      this.entries = this.entries.filter((entry) => entry.id !== id);
-      on.dropped();
-    });
+  constructor(redraw: () => void) {
+    this.redraw = redraw;
+  }
+
+  post(post: SlackPost, onSent: () => void): void {
+    const { text, speaker, speakerId } = post;
+    const message = { role: "user", content: text, timestamp: Date.now(), speaker, speakerId } as AgentMessage;
+    const entry = { post, onSent, message };
+    this.entries = [...this.entries, entry];
+    this.deliver(entry);
+  }
+
+  private deliver(entry: Outgoing): void {
+    delete entry.message.sendFailure;
+    delete entry.message.reconnectSlack;
+    this.redraw();
+    const earlier = this.inOrder.get(entry.post.sessionId) ?? Promise.resolve();
+    this.inOrder.set(
+      entry.post.sessionId,
+      earlier.then(async () => {
+        if (!this.entries.includes(entry)) return;
+        try {
+          entry.ts = await entry.post.send();
+        } catch (error) {
+          entry.message.sendFailure = errMessage(error, "Slack could not send your message.");
+          if ((error as { reconnectSlack?: boolean }).reconnectSlack) entry.message.reconnectSlack = true;
+          return this.redraw();
+        }
+        entry.onSent();
+      }),
+    );
+  }
+
+  retry(message: AgentMessage): boolean {
+    const entry = this.entries.find((candidate) => candidate.message === message);
+    if (entry) this.deliver(entry);
+    return Boolean(entry);
+  }
+
+  take(message: AgentMessage): SlackDraft | undefined {
+    const entry = this.entries.find((candidate) => candidate.message === message);
+    this.entries = this.entries.filter((candidate) => candidate !== entry);
+    this.redraw();
+    return entry?.post.draft;
   }
 
   confirm(sessionId: string, messages: readonly AgentMessage[]): void {
     const posted = new Set(messages.map((message) => (message as { ts?: string }).ts));
-    this.entries = this.entries.filter((entry) => entry.sessionId !== sessionId || !entry.ts || !posted.has(entry.ts));
+    this.entries = this.entries.filter(
+      (entry) => entry.post.sessionId !== sessionId || !entry.ts || !posted.has(entry.ts),
+    );
   }
 
   pending(sessionId: string): AgentMessage[] {
-    return this.entries.filter((entry) => entry.sessionId === sessionId).map((entry) => entry.message);
+    return this.entries.filter((entry) => entry.post.sessionId === sessionId).map((entry) => entry.message);
   }
 
-  sending(message: AgentMessage): boolean {
+  holds(message: AgentMessage): boolean {
     return this.entries.some((entry) => entry.message === message);
+  }
+
+  sending(): boolean {
+    return this.entries.some((entry) => !entry.ts && !entry.message.sendFailure);
+  }
+
+  takeFailed(): SlackPost[] {
+    const failed = this.entries.filter((entry) => entry.message.sendFailure);
+    this.entries = this.entries.filter((entry) => !failed.includes(entry));
+    if (failed.length) this.redraw();
+    return failed.map((entry) => entry.post);
   }
 }

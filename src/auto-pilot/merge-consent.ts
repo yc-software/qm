@@ -1,0 +1,154 @@
+import type { ChangesAt, ReviewedTarget } from "./merge-gate.ts";
+import { liveBrokerRun, brokerChatRun, originalChatReply } from "./broker-chat-run.ts";
+import { requestEvidence, pullIdentity } from "./merge-context.ts";
+import { pullRef } from "./pull-watch.ts";
+import { settleApproval, type ConsentCheck, type Refusal } from "./merge-submission.ts";
+import { chatJudge, describeMerge } from "./merge-judge.ts";
+import type { AskReviewer } from "./service.ts";
+import type { SessionStore } from "../sessions/session-store.ts";
+import { chatBefore, followUps, unverifiedSender, type ChatSignals } from "./merge-chat.ts";
+import type { Tenant } from "../tenants/context.ts";
+import type { MergeQuestionStore } from "./merge-questions.ts";
+import { delegatedAuthorization } from "../sessions/session-syscalls.ts";
+import type { Run, RunStore } from "../runs/run-store.ts";
+import type { CapabilityClaims } from "../auth/capability-token.ts";
+
+export type { ConsentCheck };
+export const refusalStatus = ({ refusal }: Refusal) => (refusal.error === "consent_used" ? 409 : 403);
+
+export async function chatMergeConsent(
+  tenant: Tenant,
+  deps: {
+    questions: MergeQuestionStore;
+    signals: ChatSignals;
+    questionOnly: boolean;
+    changesAt: ChangesAt | undefined;
+    runs: Pick<RunStore, "get">;
+    sessions: Pick<SessionStore, "get" | "getByThread" | "getItems">;
+    ask?: AskReviewer;
+  },
+  claims: Pick<CapabilityClaims, "actorId" | "chatReplyRunId" | "runId" | "runLeaseToken" | "threadRef" | "exp">,
+  target: ReviewedTarget,
+): Promise<{ consent: ConsentCheck } | Refusal> {
+  const refuse = (reason: string, recorded = false) => ({
+    refusal: {
+      error: recorded ? "merge_consent_required" : "auto_pilot_merge_held",
+      pullRequest: describeMerge(target),
+      reason,
+      message: recorded
+        ? `Explain any change or uncertainty in the reason and ask whether to merge ${pullRef(target)} including routine fixes once reviewed and green. Include its full reference or link. End the turn. On reply, recheck the gates and PUT the latest reviewed head.`
+        : `Leave the PR open: ${reason}.`,
+    },
+  });
+  const liveRun = () => liveBrokerRun(deps.runs, claims);
+  const run = await liveRun();
+  if (!run) return refuse("this turn's run is no longer live");
+  const question = (id: string, threadRef: string) => ({
+    key: `chat-pr-question:${id}`,
+    threadRef,
+    actorId: claims.actorId,
+  });
+  const askAgain = async (reason: string, source = run, disclosure?: string) => {
+    const next = { ...question(source.id, source.sessionId), ...target, ...(disclosure ? { disclosure } : {}) };
+    if (!(await deps.questions.record(tenant, next, deps.questionOnly)))
+      return refuse(
+        `${reason}; do not ask about this PR on this turn. Use mergeStatusFor to list PRs and prepare just one merge question.`,
+      );
+    return refuse(reason, true);
+  };
+  const ask = deps.ask;
+  if (!ask) return refuse("no model is configured to read the reply");
+  if (!claims.chatReplyRunId) return askAgain("this turn does not answer the person's own message");
+  const replyId = claims.chatReplyRunId;
+  const replyFor = (live: Run) => originalChatReply(deps.runs, live, replyId);
+  const validContinuation = (live: Run, original: Run) =>
+    !live.request.approval || (live.request.approval.approved && original.sessionId === live.sessionId);
+  const replied = await replyFor(run);
+  if (!replied) return refuse("the original turn no longer answers the person's own message");
+  if (!validContinuation(run, replied)) return askAgain("the original reply is no longer valid for this continuation");
+  const source = run.sessionId === replied.sessionId ? run : replied;
+  const before = await chatBefore(deps.sessions, replied);
+  if (before.why) return askAgain(before.why, source);
+  if (await unverifiedSender(tenant, deps.signals, before.unnamed))
+    return askAgain("an earlier message has no verified sender", source);
+  const asker = before.questionRunId ? await deps.runs.get(before.questionRunId) : null;
+  const chat = { ...before, askedAt: asker?.createdAt ?? before.everyone[0]!.at };
+  const matches = (id: string) => deps.questions.matches(tenant, question(id, replied.sessionId), replied.createdAt);
+  let questionId = chat.questionRunId;
+  let proposal = questionId ? await matches(questionId) : null;
+  if (proposal === null && chat.questionRunId) {
+    if (asker?.sessionId === replied.sessionId && asker.request.actor.id === claims.actorId) {
+      const parent = await delegatedAuthorization(asker.request, deps);
+      if (parent?.chatReplyRunId && !parent.readOnly) {
+        questionId = parent.chatReplyRunId;
+        proposal = await matches(questionId);
+      }
+    }
+  }
+  if (typeof proposal === "string") return askAgain(proposal, source);
+  const matched = proposal && pullIdentity(proposal) === pullIdentity(target) ? proposal : null;
+  if (deps.questionOnly && matched && run.id !== replied.id)
+    return refuse("a continuation cannot prepare another question for this reply");
+  const delegated = !matched && run.sessionId !== replied.sessionId && !!run.request.delegatingRunId;
+  if (delegated && !(await brokerChatRun(deps, run, replyId)))
+    return refuse("the delegated request does not trace to the person");
+  const direct = matched
+    ? null
+    : await requestEvidence(
+        tenant,
+        deps.questions,
+        chat,
+        questionId,
+        run.id === replied.id || delegated ? undefined : run.createdAt,
+        replied,
+        target,
+      );
+  if (typeof direct === "string") return askAgain(direct, source);
+  const recorded = matched ?? direct!.recorded;
+  const spent = async () => {
+    const state = await deps.questions.spent(tenant, replyId, recorded);
+    if (!state) return;
+    const reason =
+      state === "withdrawn"
+        ? "another message may have withdrawn or changed this approval"
+        : "this reply already approved a merge";
+    if (deps.questionOnly) return askAgain(reason, source, recorded.disclosure);
+    return { refusal: { error: "consent_used", reason, message: `Ask again before merging: ${reason}.` } };
+  };
+  const prior = await spent();
+  if (prior) return prior;
+  const initial = await followUps(tenant, deps, chat, run, replied);
+  if ("why" in initial) return refuse(initial.why);
+  const judge = chatJudge(tenant, deps.questions, ask, target, chat, replied, proposal);
+  const decision = await judge("");
+  if (!decision.consent) return refuse(decision.reason);
+  if (direct && decision.consent === "ask") return askAgain(decision.reason, source);
+  return settleApproval(
+    tenant,
+    { ...deps, ask },
+    {
+      recorded,
+      replied,
+      chat,
+      judge,
+      initial,
+      concerns:
+        decision.consent === "ask" ? [...(recorded.disclosure ? [recorded.disclosure] : []), decision.reason] : [],
+      save: direct?.save,
+      current: async () => {
+        const live = await liveRun();
+        if (!live) return { why: "the turn stopped or its lease changed before submission" };
+        const original = delegated ? ((await brokerChatRun(deps, live, replyId)) ?? null) : await replyFor(live);
+        if (!original) return { why: "the original reply changed" };
+        if (!validContinuation(live, original)) return { why: "the continuation expired before submission" };
+        return { live, original };
+      },
+      refuse,
+      askAgain: (disclosure) => askAgain(disclosure, source, disclosure),
+      spent,
+    },
+    run,
+    target,
+    claims.exp || run.leaseExpiresAt!,
+  );
+}

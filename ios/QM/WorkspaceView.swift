@@ -15,7 +15,7 @@ struct WorkspaceDestination: Identifiable {
   static func available(to identity: Identity) -> [Self] {
     var destinations: [Self] = [
       .init(id: "voice.html", title: "Talk to QM", icon: "waveform"),
-      .init(id: "contexts", title: "Projects", icon: "folder"),
+      .init(id: "contexts", title: "Contexts", icon: "rectangle.3.group"),
       .init(id: "files", title: "Files", icon: "doc.on.doc"),
       .init(id: "crons", title: "Crons", icon: "clock"),
       .init(id: "webhooks", title: "Webhooks", icon: "bolt.horizontal"),
@@ -60,7 +60,7 @@ struct WorkspaceDestinationView: View {
 
   var body: some View {
     switch id {
-    case "contexts": ProjectsView(client: client, identity: identity)
+    case "contexts": ContextsView(client: client, identity: identity)
     case "files": NativeFileLibrary(client: client)
     case "crons": NativeCronsView(client: client, user: identity.user)
     case "webhooks": NativeWebhooksView(client: client, user: identity.user)

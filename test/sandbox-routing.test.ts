@@ -83,9 +83,12 @@ function stubResources(defaults: Record<string, SandboxResource | null>, extra: 
   const byId = new Map<string, SandboxResource>();
   for (const r of [...Object.values(defaults), ...extra]) if (r) byId.set(r.id, r);
   const locks: Array<{ id: string; lock?: "shared" | "exclusive" }> = [];
+  const restarts: SandboxResource[] = [];
   let held = 0;
   const stub = {
     locks,
+    restarts,
+    restartMachine: async (record: SandboxResource) => void restarts.push(record),
     isLocked: () => held > 0,
     resolve: async (scopeId: string) => defaults[scopeId] ?? null,
     defaultBackend: async () => "aws" as const,
@@ -94,7 +97,7 @@ function stubResources(defaults: Record<string, SandboxResource | null>, extra: 
       if (!r) throw new Error(`sandbox ${id} not found`);
       return r;
     },
-    use: async <T>(id: string, action: () => Promise<T>, lock?: "shared" | "exclusive") => {
+    use: async <T>({ id }: { id: string }, action: () => Promise<T>, lock?: "shared" | "exclusive") => {
       locks.push({ id, lock });
       held++;
       try {
@@ -131,6 +134,35 @@ test("provision uses the scope's default resource: backend, backing scope, lock,
   assert.equal(sprites.provisioned[0]!.owner, "sandbox:r1", "owner remapped to the backing scope");
   assert.deepEqual(resources.locks, [{ id: "r1", lock: undefined }]);
   assert.deepEqual(aws.calls, []);
+});
+
+test("a background job started for a run carries the run's tag beside its own env", async () => {
+  const { router, sprites } = build({ [personalScope("a")]: resource("r1", "sprites") });
+  const envs: Array<Record<string, string> | undefined> = [];
+  sprites.startProcess = async (_h, _c, o) => {
+    envs.push(o?.env);
+    return { processId: "p" };
+  };
+  const h = { ...(await router.provision(personalScope("a"))), runId: "run-1" };
+  await router.startProcess!(h, "sleep 9", { env: { A: "1" } });
+  await router.startRegisteredProcess!(h, "sleep 9", async () => {});
+  assert.deepEqual(envs, [{ A: "1", QM_RUN_ID: "run-1" }, { QM_RUN_ID: "run-1" }]);
+});
+
+test("a backend error that echoes the command never carries the handle's env values", async () => {
+  const { router, sprites } = build({ [personalScope("a")]: resource("r1", "sprites") });
+  const echo = async (h: SandboxHandle) => {
+    throw new Error("exec failed", { cause: new Error(`cannot start 'export TOKEN=${h.env!.TOKEN}': too long`) });
+  };
+  Object.assign(sprites, { run: echo, startProcess: echo, teardown: echo });
+  const h = { ...(await router.provision(personalScope("a"))), env: { TOKEN: "fake-token-0123456789" } };
+  const { resourceId: _, ...untracked } = h;
+  const { run, startProcess, teardown } = router;
+  for (const start of [run(h, "x"), startProcess!(h, "x"), run(untracked, "x"), teardown(untracked)])
+    await assert.rejects(start, (e: Error) => {
+      assert.equal(e.message, "exec failed <- Error: cannot start 'export TOKEN=<redacted:TOKEN>': too long");
+      return !`${e.stack} ${e.cause}`.includes("fake-token");
+    });
 });
 
 test("an explicit sandboxId wins over the scope default", async () => {
@@ -341,20 +373,15 @@ test("parking backends lock the computer exclusively only to park it, not to kee
   ]);
 });
 
-test("computer status/restart target the resource's backing scope under its lock", async () => {
+test("computer status targets the resource's backing scope, and restart hands its record to the inventory", async () => {
   const { aws, sprites } = computerBackends();
   const resources = stubResources({ [personalScope("s")]: resource("s", "sprites") });
   const router = createSandboxRouter({ backends: { aws, sprites }, defaultBackend: "aws", resources });
   assert.deepEqual(await router.computerStatus!(personalScope("s")), { machine: "started", guestResponsive: true });
   await router.restartComputer!(personalScope("s"));
-  assert.deepEqual(
-    sprites.calls.filter((c) => c.startsWith("computer") || c.startsWith("restart")),
-    ["computerStatus:sandbox:s", "restartComputer:sandbox:s"],
-  );
-  assert.deepEqual(resources.locks, [
-    { id: "s", lock: undefined },
-    { id: "s", lock: "exclusive" },
-  ]);
+  assert.deepEqual(sprites.calls, ["computerStatus:sandbox:s"]);
+  assert.deepEqual(resources.locks, [{ id: "s", lock: undefined }]);
+  assert.deepEqual(resources.restarts, [await resources.get("s")]);
 });
 
 test("computer status/restart with no default resource refuse with NoDefaultSandboxError", async () => {

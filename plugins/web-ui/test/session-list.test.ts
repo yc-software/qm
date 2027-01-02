@@ -13,11 +13,10 @@ import {
   isAbandonedNewChat,
   bumpActivity,
   chatBrowseStatusMatches,
-  clearWorking,
   groupProjectSessions,
   backgroundLabel,
   conversationBackground,
-  markWorking,
+  setWorking,
   recencyGroup,
   rowIndicators,
   recentProjectSeeds,
@@ -312,25 +311,25 @@ test("a first page replaces a pushed working state with server truth", () => {
   assert.equal(out[0]!.working, undefined, "server row (no working flag) supersedes the pushed state");
 });
 
-test("markWorking stamps the matching row only", () => {
+test("setWorking stamps the matching row only", () => {
   const list = [saved("1", "web:u:x"), saved("2", "web:u:y")];
-  const out = markWorking(list, "web:u:y");
+  const out = setWorking(list, "web:u:y", true);
   assert.equal(out.find((s) => s.threadRef === "web:u:y")!.working, true);
   assert.equal(out.find((s) => s.threadRef === "web:u:x")!.working, undefined, "other rows untouched");
 });
 
-test("markWorking is a no-op when no row matches", () => {
+test("setWorking is a no-op when no row matches", () => {
   const list = [saved("1", "web:u:x")];
-  assert.deepEqual(markWorking(list, "web:u:missing"), list);
+  assert.deepEqual(setWorking(list, "web:u:missing", true), list);
 });
 
-test("clearWorking clears only the matching row", () => {
+test("setWorking false clears only the matching row", () => {
   const list = [
     { ...saved("1", "web:u:x"), working: true },
     { ...saved("2", "web:u:y"), working: true },
   ];
   assert.deepEqual(
-    clearWorking(list, "web:u:x").map((s) => s.working),
+    setWorking(list, "web:u:x", false).map((s) => s.working),
     [false, true],
   );
 });
@@ -366,76 +365,46 @@ test("recencyGroup treats a future timestamp (optimistic bump) as Today", () => 
 });
 
 test("a first page replaces an optimistic working stamp with server truth", () => {
-  const prev = markWorking([saved("1", "web:u:x")], "web:u:x");
+  const prev = setWorking([saved("1", "web:u:x")], "web:u:x", true);
   const out = mergeFirstPage(prev, { sessions: [saved("1", "web:u:x")] }, firstPage);
   assert.equal(out[0]!.working, undefined, "server row (no working flag) supersedes the stamp");
 });
 
-test("project metadata groups only its group scope while ordinary chats stay flat", () => {
-  const project = {
-    scopeId: "group:web-project-p1",
+test("context metadata groups its shared scope while unseeded chats stay flat", () => {
+  const group = {
+    scopeId: "group:G1",
     kind: "group" as const,
     name: "Launch",
     sessionCount: 2,
     lastActivityAt: 30,
-    project: {
-      id: "p1",
-      name: "Launch",
-      ownerId: "alice",
-      memberIds: ["alice"],
-      scopeId: "group:web-project-p1",
-      members: [{ principalId: "alice", displayName: "Alice" }],
-    },
   };
   const sessions = [
-    { ...saved("1", "web:alice:p1-a"), type: "group" as const, scopeId: project.scopeId, lastActivityAt: 30 },
+    { ...saved("1", "web:alice:g1-a"), type: "group" as const, scopeId: group.scopeId, lastActivityAt: 30 },
     { ...saved("2", "web:alice:plain"), lastActivityAt: 20 },
-    { ...saved("3", "web:alice:p1-b"), type: "group" as const, scopeId: project.scopeId, lastActivityAt: 10 },
+    { ...saved("3", "web:alice:g1-b"), type: "group" as const, scopeId: group.scopeId, lastActivityAt: 10 },
   ];
-  const items = groupProjectSessions(sessions, recentProjectSeeds([project]));
+  const items = groupProjectSessions(sessions, recentProjectSeeds([group]));
   assert.equal(items[0]?.kind, "project");
   assert.deepEqual(items[0]?.kind === "project" ? items[0].sessions.map((session) => session.id) : [], ["1", "3"]);
   assert.equal(items[1]?.kind, "session");
 });
 
-test("grouping by activity lists scoped conversations flat, newest first, without empty project rows", () => {
+test("grouping by activity lists scoped conversations flat, newest first, without empty groups", () => {
   const contexts = [
     { scopeId: "channel:C1", kind: "channel" as const, name: "launch", sessionCount: 1, lastActivityAt: 30 },
     { scopeId: "personal:alice", kind: "personal" as const, name: null, sessionCount: 1, lastActivityAt: 20 },
-    {
-      scopeId: "group:web-project-empty",
-      kind: "group" as const,
-      name: "Empty",
-      sessionCount: 0,
-      lastActivityAt: 10,
-      project: {
-        id: "empty",
-        name: "Empty",
-        ownerId: "alice",
-        memberIds: ["alice"],
-        scopeId: "group:web-project-empty",
-        members: [{ principalId: "alice", displayName: "Alice" }],
-      },
-    },
+    { scopeId: "group:G-empty", kind: "group" as const, name: "Empty", sessionCount: 0, lastActivityAt: 10 },
   ];
   const channel = { ...saved("1", "ch:C1:1.0"), type: "channel" as const, scopeId: "channel:C1", lastActivityAt: 30 };
   const plain = { ...saved("2", "web:alice:plain"), scopeId: "personal:alice", lastActivityAt: 20 };
   const byScope = groupProjectSessions([plain, channel], sidebarProjectSeeds(contexts, false));
   assert.deepEqual(
     byScope.map((item) => item.kind),
-    ["project", "project", "project"],
+    ["project", "project"],
   );
   assert.deepEqual(groupProjectSessions([plain, channel], sidebarProjectSeeds(contexts, true)), [
     { kind: "session", session: channel },
     { kind: "session", session: plain },
-  ]);
-});
-
-test("empty projects appear in Recents", () => {
-  const seeds = [{ scopeId: "group:web-project-empty", name: "Empty" }];
-  const items = groupProjectSessions([], seeds);
-  assert.deepEqual(items, [
-    { kind: "project", scopeId: "group:web-project-empty", name: "Empty", groupKind: "project", sessions: [] },
   ]);
 });
 
@@ -463,8 +432,8 @@ test("sorting by activity drops persona groups so persona chats sit in the flat 
   ]);
 });
 
-test("a pending (not-yet-sent) chat in a project scope nests under its project", () => {
-  const seeds = [{ scopeId: "group:web-project-p1", name: "P1" }];
+test("a pending (not-yet-sent) chat in a shared scope nests under its group", () => {
+  const seeds = [{ scopeId: "group:G1", name: "Launch", kind: "group" as const }];
   const fresh = { ...pending("web:alice:new"), type: "group" as const, scopeId: seeds[0]!.scopeId };
   const list = withPendingSession([saved("1", "web:alice:old")], fresh);
   const items = groupProjectSessions(list, seeds);
@@ -494,10 +463,10 @@ test("rowIndicators: server working flag lights the dot", () => {
 });
 
 test("rowIndicators: the mounted pane's live turn lights its own row even before the server flag lands", () => {
-  const ind = rowIndicators(saved("1", "web:u:x"), "web:u:x");
+  const ind = rowIndicators(saved("1", "web:u:x"), new Set(["web:u:x"]));
   assert.equal(ind.working, true);
   assert.equal(
-    rowIndicators(saved("2", "web:u:other"), "web:u:x").working,
+    rowIndicators(saved("2", "web:u:other"), new Set(["web:u:x"])).working,
     false,
     "only the live thread borrows the client signal",
   );

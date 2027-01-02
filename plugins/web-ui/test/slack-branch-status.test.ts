@@ -44,7 +44,7 @@ test("the Slack thread view shows a running subagent's step under QM's ack", asy
     await h.boot();
     const footer = () => document.querySelector(".assistant-row .slack-work .live-work-line");
     for (let i = 0; i < 400 && !footer(); i++) await new Promise((r) => setTimeout(r, 10));
-    assert.equal(footer()?.textContent?.trim(), "Still working: reading the config");
+    assert.equal(footer()?.textContent?.trim(), "Reading the config");
   } finally {
     await h.close();
   }

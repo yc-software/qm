@@ -1,6 +1,7 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { AppWindow, CalendarDays, ListTodo, Pin, PinOff } from "lucide";
-import { api, ApiError, type ProjectIcon } from "./core-bridge";
+import { type ProjectIcon } from "./core-bridge";
+import { api, ApiError } from "./core-fetch";
 import { icon } from "./icons";
 import { onCustomEmojiLoaded, projectIconTpl } from "./project-icon";
 import { tip, hideTooltip } from "./tooltip";
@@ -177,7 +178,9 @@ export function appGlyph(chosen: ProjectIcon | undefined, seed: string | null | 
   return projectIconTpl(chosen, 17) ?? icon(SEED_GLYPHS.get(seed ?? "") ?? AppWindow, 17);
 }
 
-function pinGlyph(pin: AppPinRow): TemplateResult {
+function pinGlyph(pin: AppPinRow, monogram = false): TemplateResult {
+  if (monogram && !pin.app?.icon && !SEED_GLYPHS.has(pin.seed ?? ""))
+    return html`<b class="pin-monogram" aria-hidden="true">${[...pin.title.trim()][0]?.toUpperCase()}</b>`;
   return appGlyph(pin.app?.icon, pin.seed);
 }
 
@@ -267,7 +270,7 @@ function pinReorderHandlers(pin: AppPinRow) {
   };
 }
 
-export function pinnedRows(opts: { activeId: string | null; collapsed: boolean }): TemplateResult {
+export function pinnedRows(opts: { activeId: string | null; collapsed: boolean; botRail?: boolean }): TemplateResult {
   const target = pinsState.reorderTarget;
   return html`${pinsState.pins.map((pin) => {
     const reason = unavailableReason(pin);
@@ -287,7 +290,7 @@ export function pinnedRows(opts: { activeId: string | null; collapsed: boolean }
       @keydown=${reorder.keydown}
       ${tip(reason || (opts.collapsed ? pin.title : ""))}
     >
-      ${pinGlyph(pin)}<span class="pinned-app-name" dir="auto">${pin.title}</span>
+      ${pinGlyph(pin, opts.botRail)}<span class="pinned-app-name" dir="auto">${pin.title}</span>
       ${pinButton(pin.id, pin.title)}
     </a>`;
   })}${pinsState.error ? html`<div class="status pinned-app-error" role="alert">${pinsState.error}</div>` : nothing}`;

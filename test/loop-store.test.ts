@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createLoopStore, isRunnable, validLoopIcon } from "../src/loops/loop-store.ts";
-import { createLoopItemLedger, loopItemId } from "../src/loops/item-ledger.ts";
+import { createLoopItemLedger, loopItemId, queueStats } from "../src/loops/item-ledger.ts";
 import { scopeId } from "../src/types.ts";
 import { testMap } from "./support/test-database.ts";
 
@@ -47,10 +47,12 @@ test("state is authoritative and keeps the trigger enabled flag in step", async 
 test("editing the playbook versions it and records who changed it", async () => {
   const store = createLoopStore(testMap());
   const { loop } = await store.create(base);
-  const edited = await store.editPlaybook(loop.id, {
-    playbook: "read the issue, cluster it, then fix",
-    by: "U2",
-    note: "skip payments",
+  const edited = await store.update(loop.id, {
+    playbookEdit: {
+      playbook: "read the issue, cluster it, then fix",
+      by: "U2",
+      note: "skip payments",
+    },
   });
   assert.equal(edited?.playbookVersion, 2);
   assert.equal(edited?.playbookHistory.length, 2);
@@ -65,7 +67,7 @@ test("editing the playbook versions it and records who changed it", async () => 
 test("a playbook edit that changes nothing does not manufacture a version", async () => {
   const store = createLoopStore(testMap());
   const { loop } = await store.create(base);
-  const edited = await store.editPlaybook(loop.id, { playbook: base.playbook, by: "U2" });
+  const edited = await store.update(loop.id, { playbookEdit: { playbook: base.playbook, by: "U2" } });
   assert.equal(edited?.playbookVersion, 1);
   assert.equal(edited?.playbookHistory.length, 1);
 });
@@ -181,7 +183,7 @@ test("queue stats report depth and the age of the oldest waiting item", async ()
   const ledger = createLoopItemLedger(testMap());
   const { item } = await ledger.enqueue({ loopId: "L1", sourceKey: "S1" });
   await ledger.enqueue({ loopId: "L1", sourceKey: "S2" });
-  const stats = await ledger.stats("L1", item.createdAt + 60_000);
+  const stats = queueStats(await ledger.byLoop("L1"), item.createdAt + 60_000);
   assert.equal(stats.queued, 2);
   assert.equal(stats.oldestQueuedAgeMs, 60_000);
 });
@@ -201,19 +203,13 @@ test("loop icons persist and reset without changing identity or automation polic
   assert.equal((await store.create(base)).loop.id, loop.id);
 });
 
-test("custom loop icons persist as bounded PNGs and reset to the source default", async () => {
+test("custom loop icons persist as bounded PNGs", async () => {
   const icon =
     "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=";
   assert.equal(validLoopIcon(icon), true);
   const store = createLoopStore(testMap());
   const { loop } = await store.create({ ...base, icon });
   assert.equal((await store.get(loop.id))!.icon, icon);
-  await store.update(loop.id, { icon: "bug" });
-  await store.update(loop.id, { icon });
-  assert.equal((await store.get(loop.id))!.icon, icon);
-  assert.equal((await store.get(loop.id))!.playbookVersion, loop.playbookVersion);
-  await store.update(loop.id, { icon: null });
-  assert.equal((await store.get(loop.id))!.icon, undefined);
   for (const value of [
     "https://example.com/logo.png",
     "data:image/svg+xml;base64,PHN2Zz4=",

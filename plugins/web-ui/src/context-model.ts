@@ -17,18 +17,22 @@ import { errMessage } from "../../chassis/src/errors";
 
 const INHERIT = "";
 
-export const contextModelState = {
+const initialState = () => ({
   scope: null as string | null,
   loading: false,
   saving: false,
   pending: null as string | null,
   pendingEffort: null as string | null,
   pendingFast: null as boolean | null,
+  notice: "",
+  noticeKind: "" as "" | "error",
+});
+
+export const contextModelState = {
+  ...initialState(),
   get config(): RuntimeConfig | null {
     return getRuntimeConfig(contextModelState.scope);
   },
-  notice: "",
-  noticeKind: "" as "" | "error",
 };
 
 let picker: ReturnType<typeof createModelPicker<void>> | undefined;
@@ -44,14 +48,7 @@ export function resetContextModel(): void {
   loadSeq += 1;
   unsubscribeRuntime?.();
   unsubscribeRuntime = undefined;
-  contextModelState.scope = null;
-  contextModelState.loading = false;
-  contextModelState.saving = false;
-  contextModelState.pending = null;
-  contextModelState.pendingEffort = null;
-  contextModelState.pendingFast = null;
-  contextModelState.notice = "";
-  contextModelState.noticeKind = "";
+  Object.assign(contextModelState, initialState());
 }
 
 export async function loadContextModel(scopeId: string, onChange: () => void): Promise<void> {
@@ -69,7 +66,7 @@ export async function loadContextModel(scopeId: string, onChange: () => void): P
   if (seq !== loadSeq) return;
   contextModelState.loading = false;
   if (!config) {
-    contextModelState.notice = "Couldn't load this project's model.";
+    contextModelState.notice = "Couldn't load the model.";
     contextModelState.noticeKind = "error";
   }
   redraw();
@@ -200,14 +197,14 @@ export function contextModelSection(scopeId: string): TemplateResult | typeof no
   const active = activeEntry(config);
   const option = options.find((option) => option.value === active.value);
   const stalePin = config.scopeOverride && !options.some((option) => option.value === selectedValue(config));
+  const unoffered = stalePin ? config.scopeOverride : !option && config.effective;
   pickerState.effortLevel = active.effort;
   picker ??= contextPicker(scopeId);
   picker.place();
   return html`
     <section class="context-panel context-model" aria-labelledby="context-model-title">
       <h2 class="context-panel-title" id="context-model-title">Model</h2>
-      ${stalePin ? html`<span class="context-model-status">${labelForRuntime(config, config.scopeOverride!)} (no longer offered)</span>` : nothing}
-      ${!option && !stalePin ? html`<span class="context-model-status">${labelForRuntime(config, config.effective)} (no longer offered)</span>` : nothing}
+      ${unoffered ? html`<span class="context-model-status">${labelForRuntime(config, unoffered)} (no longer offered)</span>` : nothing}
       ${picker.render(undefined, option, contextModelState.saving)}
       ${
         contextModelState.notice

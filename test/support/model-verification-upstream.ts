@@ -44,7 +44,7 @@ export async function verificationUpstream() {
       const text = behavior.empty ? "" : "VERIFIED MODEL REPLY";
       const send = (type: string, data: object) =>
         res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
-      if (req.url?.endsWith("/messages")) {
+      if (req.url?.endsWith("/messages?beta=true")) {
         send("message_start", {
           message: {
             id: "msg_probe",
@@ -61,6 +61,14 @@ export async function verificationUpstream() {
         send("content_block_stop", { index: 0 });
         send("message_delta", { delta: { stop_reason: "end_turn" }, usage: { output_tokens: 3 } });
         send("message_stop", {});
+      } else if (req.url?.endsWith("/chat/completions")) {
+        const chunk = (delta: object, finish_reason: string | null) =>
+          res.write(
+            `data: ${JSON.stringify({ id: "cmpl_probe", object: "chat.completion.chunk", model: body.model, choices: [{ index: 0, delta, finish_reason }] })}\n\n`,
+          );
+        chunk({ role: "assistant", content: text }, null);
+        chunk({}, "stop");
+        res.write("data: [DONE]\n\n");
       } else {
         const item = {
           id: "msg_probe",

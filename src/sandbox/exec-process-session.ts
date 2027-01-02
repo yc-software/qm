@@ -42,6 +42,8 @@ const REAP_SH = [
   `_bootid() { ${BOOT_ID_SH}; }`,
   `_reap() { if [ -s "$1/code" ]; then return 0; fi; b=$(_bootid); o=$(cat "$1/boot" 2>/dev/null || true); if [ -n "$b" ] && [ -n "$o" ] && [ "$b" != "$o" ]; then ${writeCodeSh("$1", REBOOT_RC)}; fi; return 0; }`,
 ].join("\n");
+export const endUnfinishedSessionsSh = (homeDir: string): string =>
+  `for d in ${shq(homeDir)}/.agent-proc/*/; do [ -d "$d" ] || continue; ${writeCodeSh("$d", REBOOT_RC)}; done`;
 const DEFAULT_MAX_BYTES = 64 * 1024;
 const ALLOWED_SIGNALS = new Set(["TERM", "KILL", "INT", "HUP", "QUIT"]);
 const ID_RE = /^[0-9a-f-]{36}$/;
@@ -82,19 +84,15 @@ function redactPipedIntoWithToken(command: string): string {
   return `${upstream.slice(0, producer.index)}echo <redacted>${upstream.slice(upstream.trimEnd().length)}|${consumed}${rest}`;
 }
 
-export function redactCommandSecrets(command: string, env?: Record<string, string>): string {
+export function redactCommand(command: string, env?: Record<string, string>): string {
   const flagsRedacted = createSecretValueMasker(env)(command).replace(
-    /(--?(?:token|password|secret|client[-_]?secret|api[-_]?key)[ =])\S+/gi,
+    /(--?(?:token|password|secret|client[-_]?secret|api[-_]?key)[ =])(?!\$)\S+/gi,
     "$1<redacted>",
   );
   return redactPipedIntoWithToken(flagsRedacted).replace(
     /(export\s+(?=\w*(?:PASS|PASSWORD|SECRET|TOKEN|KEY|IDENTIFIER|CREDENTIAL|PROXY_USER))\w+=')[^']*'/gi,
     "$1<redacted>'",
   );
-}
-
-export function redactCommand(command: string, env?: Record<string, string>): string {
-  return redactCommandSecrets(command, env).slice(0, 500);
 }
 
 export function createExecProcessSessions(io: ExecProcessIo): ExecProcessSessions {

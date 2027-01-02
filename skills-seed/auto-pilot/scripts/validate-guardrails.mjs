@@ -94,6 +94,7 @@ function fileUnder(root, path) {
   }
 }
 
+const keywordsOf = (rule) => [...new Set(rule.keywords.map((keyword) => keyword.trim()))];
 function problem(rule, seen, root, readPaths) {
   if (rule === null || typeof rule !== "object" || Array.isArray(rule)) return "rule is not an object";
   const missing = TEXT_FIELDS.find((field) => !isText(rule[field]));
@@ -119,8 +120,7 @@ function problem(rule, seen, root, readPaths) {
     if (!file) return `derived_from names ${path}, which is not a file in the repository`;
     sources.push(readFileSync(file, "utf8"));
   }
-  const keywords = [...new Set(rule.keywords.map((keyword) => keyword.trim()))];
-  const grounded = keywords.filter((keyword) => sources.some((source) => source.includes(keyword)));
+  const grounded = keywordsOf(rule).filter((keyword) => sources.some((source) => source.includes(keyword)));
   if (grounded.length < 2) return "fewer than two keywords appear in the derived_from files";
   return null;
 }
@@ -137,8 +137,7 @@ export function checkRules({ repo, rules, read, name }) {
     if (isText(rule?.id)) seen.add(rule.id);
     if (reason) return rejected.push({ id, reason });
     const [title, action, never] = ["title", "do", "never"].map((f) => tidy(rule[f].trim()));
-    const keywords = [...new Set(rule.keywords.map((keyword) => keyword.trim()))];
-    const fact = `Auto-pilot guardrail [${name}] ${id} (${rule.severity}): ${sentence(title)} Do: ${sentence(action)} Never: ${sentence(never)} Keywords: ${keywords.join(", ")}`;
+    const fact = `Auto-pilot guardrail [${name}] ${id} (${rule.severity}): ${sentence(title)} Do: ${sentence(action)} Never: ${sentence(never)} Keywords: ${keywordsOf(rule).join(", ")}`;
     accepted.push({ id, fact });
   });
   return { accepted, rejected };

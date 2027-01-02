@@ -59,11 +59,7 @@ final class NativeMutationTests: XCTestCase {
     let save = Task {
       await model.mutate(path: "api/skills/s1", method: "PUT", body: ["body": "Changed"])
     }
-    for _ in 0..<100 {
-      if NativeMutationProtocol.state.withLock({ $0.reloadStarted }) { break }
-      try await Task.sleep(for: .milliseconds(5))
-    }
-    XCTAssertTrue(NativeMutationProtocol.state.withLock { $0.reloadStarted })
+    try await eventually { NativeMutationProtocol.state.withLock { $0.reloadStarted } }
     XCTAssertTrue(model.busy)
     let duplicate = await model.mutate(path: "api/skills/s1", method: "PUT")
     XCTAssertFalse(duplicate)
@@ -80,10 +76,7 @@ final class NativeMutationTests: XCTestCase {
       baseURL: URL(string: "https://mutation.example")!, configuration: configuration)
     let model = KeychainModel(client: client)
     let connect = Task { await model.connect("google") }
-    for _ in 0..<100 {
-      if NativeMutationProtocol.state.withLock({ $0.authorizationStarted }) { break }
-      try await Task.sleep(for: .milliseconds(5))
-    }
+    try await eventually { NativeMutationProtocol.state.withLock { $0.authorizationStarted } }
     model.cancel()
     await connect.value
     XCTAssertNil(model.error)

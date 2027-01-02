@@ -34,6 +34,10 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     session = URLSession(configuration: config)
   }
 
+  var origin: String {
+    baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+  }
+
   var hasSession: Bool { token != nil }
 
   func saveSession(_ value: String) throws {
@@ -41,8 +45,12 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     token = value
   }
 
-  func signOut() {
+  func invalidate() {
     generation = UUID()
+  }
+
+  func signOut() {
+    invalidate()
     token = nil
     vault.delete()
   }
@@ -73,9 +81,7 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     var request = URLRequest(url: url(path, query: query))
     request.setValue("application/json", forHTTPHeaderField: "Accept")
     request.setValue("ios", forHTTPHeaderField: "X-QM-Client")
-    request.setValue(
-      baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")),
-      forHTTPHeaderField: "Origin")
+    request.setValue(origin, forHTTPHeaderField: "Origin")
     if let token { request.setValue("portal_session=\(token)", forHTTPHeaderField: "Cookie") }
     if let body {
       request.httpMethod = "POST"
@@ -204,17 +210,22 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     let (bytes, response) = try await session.bytes(for: request, delegate: redirects)
     defer { bytes.task.cancel() }
     try check(response, generation: current)
-    guard response.expectedContentLength <= maximumBytes else {
-      throw QMError.message("This image is too large for an inline preview.")
-    }
+    let data = try await Self.readImage(
+      bytes, expected: response.expectedContentLength, maximumBytes: maximumBytes)
+    try check(response, generation: current)
+    return data
+  }
+
+  nonisolated private static func readImage(
+    _ bytes: URLSession.AsyncBytes, expected: Int64, maximumBytes: Int
+  ) async throws -> Data {
     var data = Data()
     for try await byte in bytes {
-      guard data.count < maximumBytes else {
+      guard expected <= maximumBytes, data.count < maximumBytes else {
         throw QMError.message("This image is too large for an inline preview.")
       }
       data.append(byte)
     }
-    try check(response, generation: current)
     return data
   }
 

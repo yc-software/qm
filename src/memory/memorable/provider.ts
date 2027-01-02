@@ -10,8 +10,8 @@ export interface MemorableProviderDeps {
   env: NodeJS.ProcessEnv;
   loadItems: (sessionId: string) => Promise<Item[]>;
   mask?: (text: string) => string;
-  injectTimeoutMs?: number;
-  recordTimeoutMs?: number;
+  injectTimeoutMs: number;
+  recordTimeoutMs: number;
   inject?: typeof memorableInject;
   relay?: typeof relayRecord;
 }
@@ -44,13 +44,12 @@ export function createMemorableMemoryProvider(deps: MemorableProviderDeps): Memo
   const inject = deps.inject ?? memorableInject;
   const relay = deps.relay ?? relayRecord;
   const mask = deps.mask ?? ((text: string) => text);
-  const spawnOpts = { env: deps.env };
 
   return {
     async recall(scopeId: ScopeId, context) {
       const task = context?.query?.trim();
       if (!task) return [];
-      const block = await inject(deps.argv, scopeId, task, spawnOpts, deps.injectTimeoutMs);
+      const block = await inject(deps.argv, scopeId, task, deps.env, deps.injectTimeoutMs);
       return block ? [{ text: block }] : [];
     },
 
@@ -61,7 +60,7 @@ export function createMemorableMemoryProvider(deps: MemorableProviderDeps): Memo
         mask,
       );
       if (!capture.workflows.length) return 0;
-      const outcome = await relay(deps.argv, capture, deps.recordTimeoutMs, spawnOpts);
+      const outcome = await relay(deps.argv, capture, deps.recordTimeoutMs, deps.env);
       if (!outcome.ok) throw new Error(`memorable record refused: ${outcome.reason}`);
       return capture.workflows.length;
     },

@@ -66,6 +66,7 @@ const checks: Check[] = [
   { name: "Dead code (knip)", run: npmRun("lint:knip") },
   { name: "Oxlint", run: npmRun("lint:ox") },
   { name: "Tenant ratchet", run: npmRun("lint:tenancy") },
+  { name: "Code indexes", run: () => exec("node", ["scripts/index-check.ts"]) },
 ];
 
 const started = performance.now();

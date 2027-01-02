@@ -1,6 +1,7 @@
 import type { UpgradeTarget } from "../../../plugins/chassis/src/websocket-relay.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { readCookie } from "../../../plugins/portal/src/session.ts";
+import { personalTokenOf } from "../../../plugins/chassis/src/personal-token.ts";
 import { CAPABILITY_HEADER } from "../contract.ts";
 import { compilePath, findRoute } from "../../../plugins/chassis/src/router.ts";
 
@@ -19,7 +20,8 @@ export interface BaseCtx {
   res: ServerResponse;
   app: App;
   deps: ServerDeps;
-  secret: string | undefined;
+  signingKeys: string[] | undefined;
+  capabilityKeys: string[] | undefined;
   auth: SourceAuth | null;
   allowUnsignedSourceAuth: boolean;
   url: URL;
@@ -37,6 +39,7 @@ export interface ApiCtx extends BaseCtx {
   body: unknown;
   capability: CapabilityClaims | null;
   actor?: PortalIdentity | null;
+  recheckBrowserSession?: () => Promise<{ status: 401 | 403 | 503; error: string; message: string } | null>;
 }
 
 export interface KeyedTenant {
@@ -65,6 +68,7 @@ export type Route<C extends BaseCtx = ApiCtx> = {
   internalAudience?: true;
   tenant?: "none" | "optional" | KeyedTenant;
   browser?: true | "embed" | "self";
+  personalToken?: true;
   maxBodyBytes?: number;
   streamBody?: true;
 } & ({ method: string; path: string } | { match: (method: string, pathname: string) => boolean });
@@ -89,7 +93,9 @@ export function withInternalAudience<C extends BaseCtx>(routes: Route<C>[]): Rou
 export async function run<C extends BaseCtx>(route: Route<C>, params: Record<string, string>, ctx: C): Promise<void> {
   ctx.params = params;
   if (route.admin) ctx.adminAccess = route.admin;
-  await withModelRequestContext(ctx.capability ?? {}, () => route.handle(ctx));
+  await withModelRequestContext(ctx.capability ? { modelAccount: "company", ...ctx.capability } : {}, () =>
+    route.handle(ctx),
+  );
 }
 
 export function usesBrowserSession(req: IncomingMessage, route: Pick<Route, "browser"> | undefined): boolean {
@@ -97,6 +103,6 @@ export function usesBrowserSession(req: IncomingMessage, route: Pick<Route, "bro
     route?.browser !== undefined &&
     req.headers[CAPABILITY_HEADER] === undefined &&
     req.headers["x-signature"] === undefined &&
-    readCookie(req.headers.cookie, "portal_session") !== null
+    (personalTokenOf(req.headers.authorization) !== null || readCookie(req.headers.cookie, "portal_session") !== null)
   );
 }

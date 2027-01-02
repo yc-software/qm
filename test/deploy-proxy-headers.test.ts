@@ -1,9 +1,20 @@
 import { test } from "node:test";
 import { TEST_TENANT } from "./support/test-tenant.ts";
 import assert from "node:assert/strict";
-import { createServer as createHttpServer, request as httpRequest } from "node:http";
-import { constants as http2Constants, createServer as createHttp2Server, type ServerHttp2Session } from "node:http2";
-import type { AddressInfo } from "node:net";
+import {
+  createServer as createHttpServer,
+  request as httpRequest,
+  type IncomingMessage,
+  type RequestOptions,
+  type Server as HttpServer,
+} from "node:http";
+import {
+  constants as http2Constants,
+  createServer as createHttp2Server,
+  type Http2Server,
+  type ServerHttp2Session,
+} from "node:http2";
+import type { AddressInfo, Socket } from "node:net";
 import { createInsecureTestServer, createServer } from "../src/api/server.ts";
 import type { App } from "../src/api/app.ts";
 import { createAdminService } from "../src/admin/admin-service.ts";
@@ -20,35 +31,73 @@ function appWith(endpoint: Record<string, unknown>): App {
   } as unknown as App;
 }
 
+type Target = { base: string; port: number };
+
+async function withServers(
+  upstream: HttpServer | Http2Server,
+  serve: (upstreamPort: number) => HttpServer,
+  run: (target: Target) => Promise<void>,
+): Promise<void> {
+  const sockets = new Set<Socket>();
+  upstream.on("connection", (socket: Socket) => sockets.add(socket));
+  upstream.listen(0);
+  const server = serve((upstream.address() as AddressInfo).port);
+  server.listen(0);
+  const port = (server.address() as AddressInfo).port;
+  try {
+    await run({ base: `http://localhost:${port}`, port });
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()).closeAllConnections());
+    sockets.forEach((socket) => socket.destroy());
+    await new Promise<void>((r) => upstream.close(() => r()));
+  }
+}
+
+function withProxy(
+  upstream: HttpServer | Http2Server,
+  endpoint: Record<string, unknown>,
+  run: (target: Target) => Promise<void>,
+  deps: Partial<Parameters<typeof createInsecureTestServer>[1]> = {},
+): Promise<void> {
+  return withServers(
+    upstream,
+    (port) =>
+      createInsecureTestServer(appWith(Object.assign(endpoint, { host: "127.0.0.1", port })), {
+        ...testCore(),
+        ...deps,
+      }),
+    run,
+  );
+}
+
+function rawRequest(port: number, options: RequestOptions, body: string[] = []): Promise<IncomingMessage> {
+  return new Promise((resolve, reject) => {
+    const rq = httpRequest({ host: "localhost", port, path: "/d/some-id/", ...options }, (rs) => {
+      rs.resume();
+      rs.on("end", () => resolve(rs));
+    });
+    rq.on("error", reject);
+    for (const chunk of body) rq.write(chunk);
+    rq.end();
+  });
+}
+
 test("/d/ proxy attaches the endpoint's proxyHeaders — the internal path authenticates to a token-gated app", async () => {
   let seenCookie: string | undefined;
   const upstream = createHttpServer((req, res) => {
     seenCookie = req.headers.cookie;
     res.end("upstream-ok");
   });
-  upstream.listen(0);
-  const upstreamPort = (upstream.address() as AddressInfo).port;
-
-  const server = createInsecureTestServer(
-    appWith({ host: "127.0.0.1", port: upstreamPort, proxyHeaders: { cookie: "dpl_access=tok" } }),
-    testCore(),
-  );
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  try {
+  await withProxy(upstream, { proxyHeaders: { cookie: "dpl_access=tok" } }, async ({ base }) => {
     const res = await fetch(`${base}/d/some-id/`);
     assert.equal(res.status, 200);
     assert.equal(await res.text(), "upstream-ok");
     assert.equal(seenCookie, "dpl_access=tok");
-  } finally {
-    await new Promise<void>((r) => server.close(() => r()));
-    await new Promise<void>((r) => upstream.close(() => r()));
-  }
+  });
 });
 
 test("/d/ proxy multiplexes concurrent requests over one HTTP/2 session", async () => {
   let sessionCount = 0;
-  const sessions = new Set<ServerHttp2Session>();
   const seenAuth = new Set<string>();
   const upstream = createHttp2Server((req, res) => {
     seenAuth.add(String(req.headers["x-aws-proxy-auth"] ?? ""));
@@ -59,51 +108,35 @@ test("/d/ proxy multiplexes concurrent requests over one HTTP/2 session", async 
     }
     setTimeout(() => res.end(req.url), 30);
   });
-  upstream.on("session", (session) => {
-    sessionCount++;
-    sessions.add(session);
-    session.on("close", () => sessions.delete(session));
-  });
-  upstream.listen(0);
-  const upstreamPort = (upstream.address() as AddressInfo).port;
-
-  const server = createInsecureTestServer(
-    appWith({
-      host: "127.0.0.1",
-      port: upstreamPort,
-      httpVersion: "2",
-      proxyHeaders: { "X-aws-proxy-auth": "vm-token" },
-    }),
-    testCore(),
+  upstream.on("session", () => sessionCount++);
+  await withProxy(
+    upstream,
+    { httpVersion: "2", proxyHeaders: { "X-aws-proxy-auth": "vm-token" } },
+    async ({ base }) => {
+      const eventsAbort = new AbortController();
+      const events = await fetch(`${base}/d/some-id/events`, { signal: eventsAbort.signal });
+      const eventsReader = events.body!.getReader();
+      assert.match(Buffer.from((await eventsReader.read()).value!).toString(), /data: ready/);
+      const responses = await Promise.all(
+        Array.from({ length: 16 }, (_, i) => fetch(`${base}/d/some-id/request-${i}`)),
+      );
+      assert.deepEqual(
+        responses.map((response) => response.status),
+        Array(16).fill(200),
+      );
+      assert.deepEqual(
+        await Promise.all(responses.map((response) => response.text())),
+        Array.from({ length: 16 }, (_, i) => `/request-${i}`),
+      );
+      assert.equal(sessionCount, 1);
+      assert.deepEqual([...seenAuth], ["vm-token"]);
+      eventsAbort.abort();
+      await eventsReader.closed.catch(() => undefined);
+      const afterAbort = await fetch(`${base}/d/some-id/after-abort`);
+      assert.equal(await afterAbort.text(), "/after-abort");
+      assert.equal(sessionCount, 1, "aborting one SSE stream keeps the shared session alive");
+    },
   );
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  try {
-    const eventsAbort = new AbortController();
-    const events = await fetch(`${base}/d/some-id/events`, { signal: eventsAbort.signal });
-    const eventsReader = events.body!.getReader();
-    assert.match(Buffer.from((await eventsReader.read()).value!).toString(), /data: ready/);
-    const responses = await Promise.all(Array.from({ length: 16 }, (_, i) => fetch(`${base}/d/some-id/request-${i}`)));
-    assert.deepEqual(
-      responses.map((response) => response.status),
-      Array(16).fill(200),
-    );
-    assert.deepEqual(
-      await Promise.all(responses.map((response) => response.text())),
-      Array.from({ length: 16 }, (_, i) => `/request-${i}`),
-    );
-    assert.equal(sessionCount, 1);
-    assert.deepEqual([...seenAuth], ["vm-token"]);
-    eventsAbort.abort();
-    await eventsReader.closed.catch(() => undefined);
-    const afterAbort = await fetch(`${base}/d/some-id/after-abort`);
-    assert.equal(await afterAbort.text(), "/after-abort");
-    assert.equal(sessionCount, 1, "aborting one SSE stream keeps the shared session alive");
-  } finally {
-    await new Promise<void>((r) => server.close(() => r()).closeAllConnections());
-    for (const session of sessions) session.destroy();
-    await new Promise<void>((r) => upstream.close(() => r()));
-  }
 });
 
 test("/d/ proxy retires a GOAWAY session even while an SSE stream is open", async () => {
@@ -122,16 +155,7 @@ test("/d/ proxy retires a GOAWAY session even while an SSE stream is open", asyn
     }
   });
   upstream.on("session", (session) => sessions.push(session));
-  upstream.listen(0);
-  const upstreamPort = (upstream.address() as AddressInfo).port;
-  const server = createInsecureTestServer(
-    appWith({ host: "127.0.0.1", port: upstreamPort, httpVersion: "2" }),
-    testCore(),
-  );
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-
-  try {
+  await withProxy(upstream, { httpVersion: "2" }, async ({ base }) => {
     const events = await fetch(`${base}/d/some-id/events`);
     const reader = events.body!.getReader();
     assert.match(Buffer.from((await reader.read()).value!).toString(), /data: ready/);
@@ -147,24 +171,15 @@ test("/d/ proxy retires a GOAWAY session even while an SSE stream is open", asyn
     await reader.cancel().catch(() => undefined);
     await new Promise<void>((resolve) => (sessions[0]!.closed ? resolve() : sessions[0]!.once("close", resolve)));
     assert.equal(sessions[0]!.closed, true);
-  } finally {
-    await new Promise<void>((r) => server.close(() => r()));
-    for (const session of sessions) session.destroy();
-    await new Promise<void>((r) => upstream.close(() => r()));
-  }
+  });
 });
 
 test("/d/ proxy retries a GOAWAY-refused GET once but never replays a POST body", async () => {
-  const sessions = new Set<ServerHttp2Session>();
   let getHits = 0;
   let streamHits = 0;
   let postHits = 0;
   let deadHits = 0;
   const upstream = createHttp2Server();
-  upstream.on("session", (session) => {
-    sessions.add(session);
-    session.on("close", () => sessions.delete(session));
-  });
   upstream.on("stream", (stream, headers) => {
     stream.on("error", () => undefined);
     const path = headers[":path"];
@@ -196,48 +211,38 @@ test("/d/ proxy retries a GOAWAY-refused GET once but never replays a POST body"
     stream.respond({ ":status": 200 });
     stream.end("ok");
   });
-  upstream.listen(0);
-  const upstreamPort = (upstream.address() as AddressInfo).port;
-  const server = createInsecureTestServer(appWith({ host: "127.0.0.1", port: upstreamPort, httpVersion: "2" }), {
-    ...testCore(),
-    deployDialTimeoutMs: 30,
-  });
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
+  await withProxy(
+    upstream,
+    { httpVersion: "2" },
+    async ({ base }) => {
+      assert.equal((await fetch(`${base}/d/some-id/warm`)).status, 200);
+      const retried = await fetch(`${base}/d/some-id/retry-get`);
+      assert.equal(retried.status, 200);
+      assert.equal(await retried.text(), "ok");
+      assert.equal(getHits, 2);
 
-  try {
-    assert.equal((await fetch(`${base}/d/some-id/warm`)).status, 200);
-    const retried = await fetch(`${base}/d/some-id/retry-get`);
-    assert.equal(retried.status, 200);
-    assert.equal(await retried.text(), "ok");
-    assert.equal(getHits, 2);
+      const streamed = await fetch(`${base}/d/some-id/retry-stream`);
+      assert.equal(
+        await streamed.text(),
+        "first\nsecond\n",
+        "the failed stream's old timeout cannot terminate the replacement response",
+      );
+      assert.equal(streamHits, 2);
 
-    const streamed = await fetch(`${base}/d/some-id/retry-stream`);
-    assert.equal(
-      await streamed.text(),
-      "first\nsecond\n",
-      "the failed stream's old timeout cannot terminate the replacement response",
-    );
-    assert.equal(streamHits, 2);
+      const mutation = await fetch(`${base}/d/some-id/no-retry-post`, { method: "POST", body: "must-not-replay" });
+      assert.equal(mutation.status, 502);
+      assert.equal(postHits, 1);
 
-    const mutation = await fetch(`${base}/d/some-id/no-retry-post`, { method: "POST", body: "must-not-replay" });
-    assert.equal(mutation.status, 502);
-    assert.equal(postHits, 1);
-
-    const recovered = await fetch(`${base}/d/some-id/dead-session`);
-    assert.equal(recovered.status, 200);
-    assert.equal(deadHits, 2, "a safe request retries once after the shared session dies");
-  } finally {
-    await new Promise<void>((r) => server.close(() => r()));
-    for (const session of sessions) session.destroy();
-    await new Promise<void>((r) => upstream.close(() => r()));
-  }
+      const recovered = await fetch(`${base}/d/some-id/dead-session`);
+      assert.equal(recovered.status, 200);
+      assert.equal(deadHits, 2, "a safe request retries once after the shared session dies");
+    },
+    { deployDialTimeoutMs: 30 },
+  );
 });
 
 test("/d/ proxy keeps the shared HTTP/2 session when one request has invalid headers", async () => {
   let sessionCount = 0;
-  let invalidHeaders = false;
-  const sessions = new Set<ServerHttp2Session>();
   const upstream = createHttp2Server((req, res) => {
     if (req.url === "/events") {
       res.writeHead(200, { "content-type": "text/event-stream" });
@@ -246,105 +251,53 @@ test("/d/ proxy keeps the shared HTTP/2 session when one request has invalid hea
       res.end("ok");
     }
   });
-  upstream.on("session", (session) => {
-    sessionCount++;
-    sessions.add(session);
-    session.on("close", () => sessions.delete(session));
-  });
-  upstream.listen(0);
-  const upstreamPort = (upstream.address() as AddressInfo).port;
-  const app = {
-    tenantFor: async () => TEST_TENANT,
-    reachApp: async () => ({
-      status: "ok",
-      endpoint: {
-        host: "127.0.0.1",
-        port: upstreamPort,
-        httpVersion: "2",
-        ...(invalidHeaders ? { proxyHeaders: { connection: "invalid" } } : {}),
-      },
-    }),
-  } as unknown as App;
-  const server = createInsecureTestServer(app, testCore());
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-
-  try {
+  upstream.on("session", () => sessionCount++);
+  const endpoint: Record<string, unknown> = { httpVersion: "2" };
+  await withProxy(upstream, endpoint, async ({ base }) => {
     const eventsAbort = new AbortController();
     const events = await fetch(`${base}/d/some-id/events`, { signal: eventsAbort.signal });
     const reader = events.body!.getReader();
     assert.match(Buffer.from((await reader.read()).value!).toString(), /data: ready/);
-    invalidHeaders = true;
+    endpoint.proxyHeaders = { connection: "invalid" };
     assert.equal((await fetch(`${base}/d/some-id/invalid`)).status, 502);
-    invalidHeaders = false;
+    delete endpoint.proxyHeaders;
     assert.equal((await fetch(`${base}/d/some-id/healthy`)).status, 200);
     assert.equal(sessionCount, 1, "a request-local construction error does not kill unrelated streams");
     eventsAbort.abort();
     await reader.closed.catch(() => undefined);
-  } finally {
-    await new Promise<void>((r) => server.close(() => r()));
-    for (const session of sessions) session.destroy();
-    await new Promise<void>((r) => upstream.close(() => r()));
-  }
+  });
 });
 
 test("/d/ proxy never retries after an HTTP/2 timeout has committed a 504", async () => {
   let hits = 0;
-  const sessions = new Set<ServerHttp2Session>();
   const upstream = createHttp2Server();
-  upstream.on("session", (session) => {
-    sessions.add(session);
-    session.on("close", () => sessions.delete(session));
-  });
   upstream.on("stream", (stream) => {
     stream.on("error", () => undefined);
     hits++;
     setTimeout(() => stream.session?.destroy(), 40);
   });
-  upstream.listen(0);
-  const upstreamPort = (upstream.address() as AddressInfo).port;
-  const server = createInsecureTestServer(appWith({ host: "127.0.0.1", port: upstreamPort, httpVersion: "2" }), {
-    ...testCore(),
-    deployDialTimeoutMs: 30,
-  });
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-
-  try {
-    const response = await fetch(`${base}/d/some-id/timeout`);
-    assert.equal(response.status, 504);
-    await new Promise((resolve) => setTimeout(resolve, 80));
-    assert.equal(hits, 1);
-  } finally {
-    await new Promise<void>((r) => server.close(() => r()));
-    for (const session of sessions) session.destroy();
-    await new Promise<void>((r) => upstream.close(() => r()));
-  }
+  await withProxy(
+    upstream,
+    { httpVersion: "2" },
+    async ({ base }) => {
+      const response = await fetch(`${base}/d/some-id/timeout`);
+      assert.equal(response.status, 504);
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      assert.equal(hits, 1);
+    },
+    { deployDialTimeoutMs: 30 },
+  );
 });
 
 test("/d/ proxy resets the downstream response when an HTTP/2 body is truncated", async () => {
-  const sessions = new Set<ServerHttp2Session>();
   const upstream = createHttp2Server();
-  upstream.on("session", (session) => {
-    sessions.add(session);
-    session.on("close", () => sessions.delete(session));
-  });
   upstream.on("stream", (stream) => {
     stream.on("error", () => undefined);
     stream.respond({ ":status": 200 });
     stream.write("partial");
     setTimeout(() => stream.destroy(new Error("truncated")), 20);
   });
-  upstream.listen(0);
-  const upstreamPort = (upstream.address() as AddressInfo).port;
-  const server = createInsecureTestServer(
-    appWith({ host: "127.0.0.1", port: upstreamPort, httpVersion: "2" }),
-    testCore(),
-  );
-  server.listen(0);
-  const port = (server.address() as AddressInfo).port;
-
-  try {
+  await withProxy(upstream, { httpVersion: "2" }, async ({ port }) => {
     const outcome = await new Promise<{ body: string; aborted: boolean }>((resolve, reject) => {
       const request = httpRequest({ host: "localhost", port, path: "/d/some-id/truncated" }, (response) => {
         const chunks: Buffer[] = [];
@@ -356,58 +309,21 @@ test("/d/ proxy resets the downstream response when an HTTP/2 body is truncated"
       request.end();
     });
     assert.deepEqual(outcome, { body: "partial", aborted: true });
-  } finally {
-    await new Promise<void>((r) => server.close(() => r()));
-    for (const session of sessions) session.destroy();
-    await new Promise<void>((r) => upstream.close(() => r()));
-  }
+  });
 });
 
 test("/d/ proxy returns 504 instead of hanging when the app accepts but never responds", async () => {
-  const held: import("node:net").Socket[] = [];
-  const upstream = createHttpServer((req) => {
-    held.push(req.socket);
-  });
-  upstream.listen(0);
-  const upstreamPort = (upstream.address() as AddressInfo).port;
-
-  const server = createInsecureTestServer(appWith({ host: "127.0.0.1", port: upstreamPort }), {
-    ...testCore(),
-    deployDialTimeoutMs: 200,
-  });
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  try {
-    const res = await fetch(`${base}/d/some-id/`);
-    assert.equal(res.status, 504);
-    assert.equal(((await res.json()) as { error?: string }).error, "gateway_timeout");
-  } finally {
-    for (const s of held) s.destroy();
-    await new Promise<void>((r) => server.close(() => r()));
-    await new Promise<void>((r) => upstream.close(() => r()));
-  }
-});
-
-test("/d/ proxy sends no extra headers when the endpoint declares none", async () => {
-  let seenCookie: string | undefined;
-  const upstream = createHttpServer((req, res) => {
-    seenCookie = req.headers.cookie;
-    res.end("ok");
-  });
-  upstream.listen(0);
-  const upstreamPort = (upstream.address() as AddressInfo).port;
-
-  const server = createInsecureTestServer(appWith({ host: "127.0.0.1", port: upstreamPort }), testCore());
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  try {
-    const res = await fetch(`${base}/d/some-id/`);
-    assert.equal(res.status, 200);
-    assert.equal(seenCookie, undefined);
-  } finally {
-    await new Promise<void>((r) => server.close(() => r()));
-    await new Promise<void>((r) => upstream.close(() => r()));
-  }
+  const upstream = createHttpServer(() => undefined);
+  await withProxy(
+    upstream,
+    {},
+    async ({ base }) => {
+      const res = await fetch(`${base}/d/some-id/`);
+      assert.equal(res.status, 504);
+      assert.equal(((await res.json()) as { error?: string }).error, "gateway_timeout");
+    },
+    { deployDialTimeoutMs: 200 },
+  );
 });
 
 test("admin app proxy bypasses app ACL after admin auth and audits the visit", async () => {
@@ -416,36 +332,33 @@ test("admin app proxy bypasses app ACL after admin auth and audits the visit", a
     upstreamUrl = req.url ?? "";
     res.end("admin-upstream-ok");
   });
-  upstream.listen(0);
-  const upstreamPort = (upstream.address() as AddressInfo).port;
-
   const auditEvents: Array<{ principalId: string; action: string; resource: string; scopeLabel: string }> = [];
   let bypassAcl: boolean | undefined;
-  const app = {
-    tenantFor: async () => TEST_TENANT,
-    getApp: async (id: string) => (id === "d1" ? { id: "d1", ownerScopeId: personalScope("U1") } : null),
-    reachApp: async (_id: string, _principal: string, opts?: { bypassAcl?: boolean }) => {
-      bypassAcl = opts?.bypassAcl;
-      return opts?.bypassAcl
-        ? { status: "ok", endpoint: { host: "127.0.0.1", port: upstreamPort } }
-        : { status: "denied" };
-    },
-  } as unknown as App;
   const SECRET = "admin-deploy-proxy-secret".repeat(3);
-  const server = createServer(app, {
-    ...testCore(),
-    replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
-    admin: createAdminService(testAdminGrantStore(), { users: testUsers() }),
-    signingSecret: SECRET,
-    auditLog: {
-      record: (_t, e) => auditEvents.push(e),
-      events: async () => auditEvents as any,
-      tail: async () => auditEvents as any,
-    },
-  });
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  try {
+  const serve = (upstreamPort: number) => {
+    const app = {
+      tenantFor: async () => TEST_TENANT,
+      getApp: async (id: string) => (id === "d1" ? { id: "d1", ownerScopeId: personalScope("U1") } : null),
+      reachApp: async (_id: string, _principal: string, opts?: { bypassAcl?: boolean }) => {
+        bypassAcl = opts?.bypassAcl;
+        return opts?.bypassAcl
+          ? { status: "ok", endpoint: { host: "127.0.0.1", port: upstreamPort } }
+          : { status: "denied" };
+      },
+    } as unknown as App;
+    return createServer(app, {
+      ...testCore(),
+      replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
+      admin: createAdminService(testAdminGrantStore(), { users: testUsers() }),
+      signingSecret: SECRET,
+      auditLog: {
+        record: (_t, e) => auditEvents.push(e),
+        events: async () => auditEvents as any,
+        tail: async () => auditEvents as any,
+      },
+    });
+  };
+  await withServers(upstream, serve, async ({ base }) => {
     const path = "/v1/admin/apps/d1/proxy/hello?x=1";
     const actor = "admin-alice@default-org";
     const ts = Math.floor(Date.now() / 1000);
@@ -469,10 +382,7 @@ test("admin app proxy bypasses app ACL after admin auth and audits the visit", a
           e.scopeLabel === personalScope("U1"),
       ),
     );
-  } finally {
-    await new Promise<void>((r) => server.close(() => r()));
-    await new Promise<void>((r) => upstream.close(() => r()));
-  }
+  });
 });
 
 test("/d/ proxy forwards the client's content-type and body with an explicit content-length — never chunked (the MicroVM ingress rejects chunked uploads)", async () => {
@@ -490,13 +400,7 @@ test("/d/ proxy forwards the client's content-type and body with an explicit con
       res.end("ok");
     });
   });
-  upstream.listen(0);
-  const upstreamPort = (upstream.address() as AddressInfo).port;
-
-  const server = createInsecureTestServer(appWith({ host: "127.0.0.1", port: upstreamPort }), testCore());
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  try {
+  await withProxy(upstream, {}, async ({ base }) => {
     const payload = JSON.stringify({ fund: "Fund I", as_of: "2026-03-31" });
     const res = await fetch(`${base}/d/some-id/api/query`, {
       method: "POST",
@@ -508,10 +412,7 @@ test("/d/ proxy forwards the client's content-type and body with an explicit con
     assert.equal(seen.body, payload);
     assert.equal(seen.cl, String(Buffer.byteLength(payload)));
     assert.equal(seen.te, undefined);
-  } finally {
-    await new Promise<void>((r) => server.close(() => r()));
-    await new Promise<void>((r) => upstream.close(() => r()));
-  }
+  });
 });
 
 test("/d/ proxy buffers a chunked client body into an explicit content-length upstream", async () => {
@@ -528,40 +429,17 @@ test("/d/ proxy buffers a chunked client body into an explicit content-length up
       res.end("ok");
     });
   });
-  upstream.listen(0);
-  const upstreamPort = (upstream.address() as AddressInfo).port;
-
-  const server = createInsecureTestServer(appWith({ host: "127.0.0.1", port: upstreamPort }), testCore());
-  server.listen(0);
-  const port = (server.address() as AddressInfo).port;
-  try {
-    const status = await new Promise<number>((resolve, reject) => {
-      const rq = httpRequest(
-        {
-          host: "localhost",
-          port,
-          path: "/d/some-id/api/query",
-          method: "POST",
-          headers: { "content-type": "application/json" },
-        },
-        (rs) => {
-          rs.resume();
-          resolve(rs.statusCode ?? 0);
-        },
-      );
-      rq.on("error", reject);
-      rq.write('{"a":');
-      rq.write("1}");
-      rq.end();
-    });
-    assert.equal(status, 200);
+  await withProxy(upstream, {}, async ({ port }) => {
+    const rs = await rawRequest(
+      port,
+      { path: "/d/some-id/api/query", method: "POST", headers: { "content-type": "application/json" } },
+      ['{"a":', "1}"],
+    );
+    assert.equal(rs.statusCode, 200);
     assert.equal(seen.body, '{"a":1}');
     assert.equal(seen.cl, "7");
     assert.equal(seen.te, undefined);
-  } finally {
-    await new Promise<void>((r) => server.close(() => r()));
-    await new Promise<void>((r) => upstream.close(() => r()));
-  }
+  });
 });
 
 test("/d/ proxy forwards client cookies but scrubs the dpl_access gate token, and endpoint proxyHeaders still win", async () => {
@@ -574,19 +452,10 @@ test("/d/ proxy forwards client cookies but scrubs the dpl_access gate token, an
     seenPortalIdentity = req.headers["x-portal-identity"] as string | undefined;
     res.end("ok");
   });
-  upstream.listen(0);
-  const upstreamPort = (upstream.address() as AddressInfo).port;
-
-  const server = createInsecureTestServer(
-    appWith({ host: "127.0.0.1", port: upstreamPort, proxyHeaders: { "X-aws-proxy-auth": "vm-token" } }),
-    testCore(),
-  );
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  try {
+  await withProxy(upstream, { proxyHeaders: { "X-aws-proxy-auth": "vm-token" } }, async ({ base }) => {
     const res = await fetch(`${base}/d/some-id/`, {
       headers: {
-        cookie: "theme=dark; dpl_access=secret-gate-token; session=abc",
+        cookie: "theme=dark; dpl_access=secret-gate-token; dpl_access = sneaky-gate-token; session=abc",
         "x-aws-proxy-auth": "spoofed",
         "x-portal-identity": "gateway-bearer",
       },
@@ -595,10 +464,7 @@ test("/d/ proxy forwards client cookies but scrubs the dpl_access gate token, an
     assert.equal(seenCookie, "theme=dark; session=abc");
     assert.equal(seenAuth, "vm-token");
     assert.equal(seenPortalIdentity, undefined);
-  } finally {
-    await new Promise<void>((r) => server.close(() => r()));
-    await new Promise<void>((r) => upstream.close(() => r()));
-  }
+  });
 });
 
 test("/d/ proxy strips headers the client names in its own Connection header (dynamic hop-by-hop, RFC 9110)", async () => {
@@ -609,37 +475,14 @@ test("/d/ proxy strips headers the client names in its own Connection header (dy
     seenKeep = req.headers["x-keep"] as string | undefined;
     res.end("ok");
   });
-  upstream.listen(0);
-  const upstreamPort = (upstream.address() as AddressInfo).port;
-
-  const server = createInsecureTestServer(appWith({ host: "127.0.0.1", port: upstreamPort }), testCore());
-  server.listen(0);
-  const port = (server.address() as AddressInfo).port;
-  try {
-    const status = await new Promise<number>((resolve, reject) => {
-      const rq = httpRequest(
-        {
-          host: "localhost",
-          port,
-          path: "/d/some-id/",
-          method: "GET",
-          headers: { connection: "x-hop-secret", "x-hop-secret": "leak", "x-keep": "kept" },
-        },
-        (rs) => {
-          rs.resume();
-          resolve(rs.statusCode ?? 0);
-        },
-      );
-      rq.on("error", reject);
-      rq.end();
+  await withProxy(upstream, {}, async ({ port }) => {
+    const rs = await rawRequest(port, {
+      headers: { connection: "x-hop-secret", "x-hop-secret": "leak", "x-keep": "kept" },
     });
-    assert.equal(status, 200);
+    assert.equal(rs.statusCode, 200);
     assert.equal(seenHop, undefined);
     assert.equal(seenKeep, "kept");
-  } finally {
-    await new Promise<void>((r) => server.close(() => r()));
-    await new Promise<void>((r) => upstream.close(() => r()));
-  }
+  });
 });
 
 test("/d/ proxy strips fixed and Connection-named hop-by-hop response headers", async () => {
@@ -652,50 +495,10 @@ test("/d/ proxy strips fixed and Connection-named hop-by-hop response headers", 
     });
     res.end("ok");
   });
-  upstream.listen(0);
-  const upstreamPort = (upstream.address() as AddressInfo).port;
-
-  const server = createInsecureTestServer(appWith({ host: "127.0.0.1", port: upstreamPort }), testCore());
-  server.listen(0);
-  const port = (server.address() as AddressInfo).port;
-  try {
-    const headers = await new Promise<Record<string, string | string[] | undefined>>((resolve, reject) => {
-      const rq = httpRequest({ host: "localhost", port, path: "/d/some-id/" }, (rs) => {
-        rs.resume();
-        rs.on("end", () => resolve(rs.headers));
-      });
-      rq.on("error", reject);
-      rq.end();
-    });
+  await withProxy(upstream, {}, async ({ port }) => {
+    const { headers } = await rawRequest(port, {});
     assert.equal(headers["x-private"], undefined);
     assert.equal(headers["proxy-authenticate"], undefined);
     assert.equal(headers["x-keep"], "kept");
-  } finally {
-    await new Promise<void>((r) => server.close(() => r()));
-    await new Promise<void>((r) => upstream.close(() => r()));
-  }
-});
-
-test("/d/ proxy scrubs the dpl_access gate cookie even with stray whitespace around '='", async () => {
-  let seenCookie: string | undefined;
-  const upstream = createHttpServer((req, res) => {
-    seenCookie = req.headers.cookie;
-    res.end("ok");
   });
-  upstream.listen(0);
-  const upstreamPort = (upstream.address() as AddressInfo).port;
-
-  const server = createInsecureTestServer(appWith({ host: "127.0.0.1", port: upstreamPort }), testCore());
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  try {
-    const res = await fetch(`${base}/d/some-id/`, {
-      headers: { cookie: "theme=dark; dpl_access = sneaky-gate-token; session=abc" },
-    });
-    assert.equal(res.status, 200);
-    assert.equal(seenCookie, "theme=dark; session=abc");
-  } finally {
-    await new Promise<void>((r) => server.close(() => r()));
-    await new Promise<void>((r) => upstream.close(() => r()));
-  }
 });

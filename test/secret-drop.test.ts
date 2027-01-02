@@ -1,3 +1,11 @@
+import {
+  channelPair,
+  privateRoom,
+  publicRoom,
+  seedMembers,
+  storeChannels,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { describe, it, before, after } from "node:test";
@@ -16,7 +24,7 @@ import { createServer } from "../src/api/server.ts";
 import { KeychainError } from "../src/credentials/keychain.ts";
 import { createSecretDropStore, SECRET_DROP_TTL_MS } from "../src/credentials/secret-drop.ts";
 import { fireDropResolution, type DropResolution } from "../src/triggers/keychain-ask.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore, type IdempotencyRecord } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../src/auth/portal-identity.ts";
@@ -28,7 +36,9 @@ import {
   type CapabilityClaims,
 } from "../src/auth/capability-token.ts";
 import { signedRequestHeaders } from "../plugins/chassis/src/source-auth-sign.ts";
-import { scopeId, type TurnRequest, type TurnResult } from "../src/types.ts";
+import { sharedChatScope } from "../src/sessions/shared-chat.ts";
+import { personalScope, scopeId, type TurnRequest, type TurnResult, type Session } from "../src/types.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { testConfig } from "./support/test-config.ts";
 import { materializeGrant } from "./support/materialize-grant.ts";
 import { testMap, testDatabaseUrl } from "./support/test-database.ts";
@@ -100,11 +110,36 @@ describe("SecretDropStore", () => {
 });
 
 describe("fireDropResolution", () => {
-  const depsWith = (run: (req: TurnRequest) => Promise<TurnResult>) => ({
-    deliveries: createDeliveryStore(),
+  const depsWith = (run: (req: TurnRequest) => Promise<TurnResult>, parentOf?: Session) => ({
+    deliveries: createMemoryDeliveryStore(),
     idempotency: createIdempotencyStore(testMap<IdempotencyRecord>()),
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     run,
+    sessionTree: {
+      getByThread: async (threadRef: string) =>
+        parentOf ? ({ id: "s1", threadRef, parentSessionId: "s0", title: "Wire billing" } as Session) : null,
+      sameScopeAncestors: async () => (parentOf ? [parentOf] : []),
+    },
+  });
+
+  it("a subagent's drop wakes the top of its chain, not the subagent", async () => {
+    const seen: TurnRequest[] = [];
+    const deps = depsWith(async (req) => (seen.push(req), { status: "ok" }), {
+      id: "s0",
+      threadRef: "ch:C1-t",
+    } as Session);
+    const drop = {
+      id: "d",
+      ownerId: "U_A",
+      service: "stripe",
+      purpose: "p",
+      audienceScopeId: scopeId("channel", "C1"),
+      threadRef: "agent:main:subagent:s1",
+      granted: true,
+    };
+    await fireDropResolution(deps, drop);
+    assert.equal(seen[0]!.conversation.threadRef, "ch:C1-t");
+    assert.match(seen[0]!.text, /subagent "Wire billing" made the link; it was not woken/);
   });
 
   it("resumes the channel as the owner with the credential handle, exactly once", async () => {
@@ -154,13 +189,8 @@ describe("fireDropResolution", () => {
   });
 
   it("enqueues a fallback delivery when the resume turn doesn't land (drop is single-use, no sweep)", async () => {
-    const deliveries = createDeliveryStore();
-    const deps = {
-      deliveries,
-      idempotency: createIdempotencyStore(testMap<IdempotencyRecord>()),
-      identity: createIdentityService(testMap(), { externalMembers: testMap() }),
-      run: async () => ({ status: "failed" }) as TurnResult,
-    };
+    const deps = depsWith(async () => ({ status: "failed" }) as TurnResult);
+    const { deliveries } = deps;
     const destination = { type: "slack", target: "C1", audienceScopeId: scopeId("channel", "C1") } as const;
     await fireDropResolution(deps, {
       id: "dropF",
@@ -200,7 +230,7 @@ describe("fireDropResolution", () => {
     assert.match(seen[0]!.text, /kc_alpha/, "the intermediate wake still hands over its own handle");
     assert.match(seen[0]!.text, /`betasvc`.*haven't been filled/, "the wake names the outstanding sibling links");
     assert.match(seen[0]!.text, /keep waiting/);
-    assert.doesNotMatch(seen[0]!.text, /Pick the task back up/, "no resume order while credentials are outstanding");
+    assert.doesNotMatch(seen[0]!.text, /carry on with the work/, "no go-ahead while credentials are outstanding");
     assert.doesNotMatch(seen[0]!.text, /and run the task/, "the grant load command must not carry a run order either");
   });
 });
@@ -245,6 +275,8 @@ describe("/v1/keychain/drops — mint, form, redeem", async () => {
       owner,
     );
   const linkToken = (formPath: string) => new URL(formPath, "http://x").searchParams.get("t");
+  const fires: DropResolution[] = [];
+  let fired: (() => void) | undefined;
   const botCap = async (botId: string) => {
     const conversation = { kind: "channel", threadRef: `ch:C1:${botId}`, channelRef: "C1" } as const;
     await built.app.turn({ surface: "test", actor: { externalId: botId }, conversation, text: "hi", botActor: true });
@@ -254,17 +286,20 @@ describe("/v1/keychain/drops — mint, form, redeem", async () => {
 
   before(async () => {
     built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "secret-drop-")), signingSecret: SECRET }));
-    await built.directory.replaceChannels(
-      [{ channelId: "C1", name: "drops", isPrivate: false }],
-      [
-        { channelId: "C1", principalId: "U_A" },
-        { channelId: "C1", principalId: "U_SPEAKER" },
-      ],
+    await storeChannels(
+      built.directory,
+      [publicRoom("C1", "drops")],
+      [channelPair("C1", "U_A"), channelPair("C1", "U_SPEAKER")],
     );
     server = createServer(built.app, {
       ...testCore(built),
       replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
       signingSecret: SECRET,
+      fireDropResolution: async (drop) => {
+        fires.push(drop);
+        fired?.();
+        return built.fireDropResolution?.(drop);
+      },
     });
     await new Promise<void>((resolve) => server.listen(0, resolve));
     base = `http://localhost:${(server.address() as AddressInfo).port}`;
@@ -416,32 +451,55 @@ describe("/v1/keychain/drops — mint, form, redeem", async () => {
     );
   });
 
-  it("a Project roster change refuses an unredeemed drop on every attempt", async () => {
-    await built.app.upsertDirectory([
-      { principalId: "U_PROJECT_OWNER", displayName: "Owner", type: "internal" },
-      { principalId: "U_PROJECT_MEMBER", displayName: "Member", type: "internal" },
+  it("a shared-chat roster change refuses an unredeemed drop on every attempt", async () => {
+    await seedMembers(built.app, [
+      testMember("U_CHAT_OWNER", "Owner"),
+      testMember("U_CHAT_MEMBER", "Member"),
+      testMember("U_CHAT_EXTRA", "Extra"),
     ]);
-    const project = await built.app.createProject("U_PROJECT_OWNER", "Drop fence");
-    assert.ok(project);
-    const scopeVersion = await built.projects.version(project.scopeId.slice("group:".length));
+    const spawned = await built.app.spawnSession("U_CHAT_OWNER", { scopeId: personalScope("U_CHAT_OWNER") });
+    assert.ok(spawned);
+    assert.equal(
+      (
+        await built.app.addSessionParticipants(
+          testTenant,
+          spawned.session.id,
+          "U_CHAT_OWNER",
+          ["U_CHAT_MEMBER"],
+          ["U_CHAT_MEMBER"],
+        )
+      ).status,
+      "ok",
+    );
+    const chatScope = sharedChatScope(spawned.session.threadRef);
+    const scopeVersion = await built.sharedChats.directory.version(spawned.session.threadRef);
     assert.ok(scopeVersion);
-    const cap = await capFor("U_PROJECT_OWNER", project.scopeId, { scopeVersion });
-    const minted = await post("/v1/keychain/drops", { service: "project-stale", purpose: "test the fence" }, cap);
+    const cap = await capFor("U_CHAT_OWNER", chatScope, { scopeVersion });
+    const minted = await post("/v1/keychain/drops", { service: "chat-stale", purpose: "test the fence" }, cap);
     assert.equal(minted.status, 200);
     const { dropId, formPath } = (await minted.json()) as { dropId: string; formPath: string };
 
-    assert.equal((await built.app.addProjectMember(project.id, "U_PROJECT_OWNER", "U_PROJECT_MEMBER")).status, "ok");
+    assert.equal(
+      (
+        await built.app.addSessionParticipants(
+          testTenant,
+          spawned.session.id,
+          "U_CHAT_OWNER",
+          ["U_CHAT_EXTRA"],
+          ["U_CHAT_EXTRA"],
+        )
+      ).status,
+      "ok",
+    );
     for (let attempt = 0; attempt < 2; attempt++)
       assert.equal(
-        (await redeem(dropId, { secret: "must-not-save" }, "U_PROJECT_OWNER", linkToken(formPath))).status,
+        (await redeem(dropId, { secret: "must-not-save" }, "U_CHAT_OWNER", linkToken(formPath))).status,
         409,
       );
     assert.ok((await built.secretDrops.peek(dropId)).ok);
 
     assert.ok(
-      !(await built.keychain!.listByOwner("U_PROJECT_OWNER")).some(
-        (credential) => credential.service === "project-stale",
-      ),
+      !(await built.keychain!.listByOwner("U_CHAT_OWNER")).some((credential) => credential.service === "chat-stale"),
     );
   });
 
@@ -562,13 +620,19 @@ describe("/v1/keychain/drops — mint, form, redeem", async () => {
     assert.match((JSON.parse(stdout) as { formPath: string }).formPath, /^\/drop\//);
   });
 
-  it("rejects a malformed fields[] at mint", async () => {
-    const bad = await post(
-      "/v1/keychain/drops",
-      { service: "x", purpose: "p", fields: [{ key: "not a valid env key" }] },
-      await capFor("U_A", scopeId("channel", "C1")),
-    );
-    assert.equal(bad.status, 400);
+  it("rejects at mint an env key the keychain would refuse at save", async () => {
+    for (const extra of [
+      { fields: [{ key: "not a valid env key" }] },
+      { fields: [{ key: "AGENT_API_TOKEN" }] },
+      { envKey: "AGENT_API_TOKEN" },
+    ]) {
+      const bad = await post(
+        "/v1/keychain/drops",
+        { service: "x", purpose: "p", ...extra },
+        await capFor("U_A", scopeId("channel", "C1")),
+      );
+      assert.equal(bad.status, 400, JSON.stringify(extra));
+    }
   });
 
   it("redeem rejects a missing secret and an unknown link", async () => {
@@ -708,10 +772,7 @@ describe("/v1/keychain/drops — mint, form, redeem", async () => {
   });
 
   it("a live bot attestation survives mint and private-scope redemption", async () => {
-    await built.directory.replaceChannels(
-      [{ channelId: "C1", name: "drops", isPrivate: true }],
-      [{ channelId: "C1", principalId: "U_A" }],
-    );
+    await storeChannels(built.directory, [privateRoom("C1", "drops")], [channelPair("C1", "U_A")]);
     const minted = await post(
       "/v1/keychain/drops",
       { service: "botsvc", purpose: "bot credential" },
@@ -751,88 +812,43 @@ describe("/v1/keychain/drops — mint, form, redeem", async () => {
     const minted = await post("/v1/keychain/drops", { service: "deploy", purpose: "deploy" }, cap);
     assert.equal(minted.status, 403);
   });
-});
-
-describe("/v1/keychain/drops — sibling-aware resume", () => {
   it("first redeem reports its pending sibling; the last redeem fires clean", async () => {
-    const built = buildApp(
-      testConfig({ dataDir: mkdtempSync(join(tmpdir(), "secret-drop-sib-")), signingSecret: SECRET }),
-    );
-    await built.directory.replaceChannels(
-      [{ channelId: "C1", name: "drops", isPrivate: false }],
-      [{ channelId: "C1", principalId: "U_A" }],
-    );
-    const fires: DropResolution[] = [];
-    let fired: (() => void) | undefined;
-    const server = createServer(built.app, {
-      ...testCore(built),
-      replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
-      signingSecret: SECRET,
-      fireDropResolution: async (drop) => {
-        fires.push(drop);
-        fired?.();
-      },
-    });
-    await new Promise<void>((resolve) => server.listen(0, resolve));
-    const base = `http://localhost:${(server.address() as AddressInfo).port}`;
+    const cap = await capFor("U_A", scopeId("channel", "C1"), { threadRef: "th-siblings" });
+    const mint = async (service: string) => {
+      const r = await post("/v1/keychain/drops", { service, purpose: "the task" }, cap);
+      const { dropId, formPath } = (await r.json()) as { dropId: string; formPath: string };
+      return { dropId, t: linkToken(formPath)! };
+    };
+    const redeemOk = async ({ dropId, t }: { dropId: string; t: string }, secret: string) => {
+      const waited = new Promise<void>((resolve) => {
+        fired = resolve;
+      });
+      assert.equal((await redeem(dropId, { secret }, "U_A", t)).status, 200);
+      await waited;
+    };
+    fires.length = 0;
+
+    const alpha = await mint("alphasvc");
+    const beta = await mint("betasvc");
+
+    await redeemOk(alpha, "sk-alpha");
+    assert.equal(fires.length, 1);
+    assert.deepEqual(fires[0]!.pendingSiblings, ["betasvc"], "the first redeem knows its sibling is still pending");
+
+    await redeemOk(beta, "sk-beta");
+    assert.equal(fires.length, 2);
+    assert.equal(fires[1]!.pendingSiblings, undefined, "the last redeem fires the plain resume");
+
+    const gamma = await mint("gammasvc");
+    await mint("deltasvc");
+    const broken = built.secretDrops!.siblings;
+    built.secretDrops!.siblings = () => Promise.reject(new Error("boom"));
     try {
-      const cap = await mintCapabilityToken(
-        { actorId: "U_A", scopeId: scopeId("channel", "C1"), threadRef: "th1", exp: Date.now() + CAPABILITY_TTL_MS },
-        SECRET,
-      );
-      const mint = async (service: string) => {
-        const r = await fetch(`${base}/v1/keychain/drops`, {
-          method: "POST",
-          headers: { "content-type": "application/json", "x-agent-capability": cap },
-          body: JSON.stringify({ service, purpose: "the task" }),
-        });
-        const { dropId, formPath } = (await r.json()) as { dropId: string; formPath: string };
-        return { dropId, t: new URL(formPath, "http://x").searchParams.get("t")! };
-      };
-      let nonce = 0;
-      const redeem = async ({ dropId, t }: { dropId: string; t: string }, secret: string) => {
-        const waited = new Promise<void>((resolve) => {
-          fired = resolve;
-        });
-        const path = `/v1/keychain/drops/${dropId}?t=${encodeURIComponent(t)}&_n=${nonce++}`;
-        const body = JSON.stringify({ secret });
-        const r = await fetch(`${base}${path}`, {
-          method: "POST",
-          headers: {
-            ...signedRequestHeaders(SECRET, "POST", path, body),
-            [PORTAL_IDENTITY_HEADER]: await mintPortalIdentity({ p: "U_A", exp: Date.now() + 60_000 }, SECRET),
-            "content-type": "application/json",
-          },
-          body,
-        });
-        assert.equal(r.status, 200);
-        await waited;
-      };
-
-      const alpha = await mint("alphasvc");
-      const beta = await mint("betasvc");
-
-      await redeem(alpha, "sk-alpha");
-      assert.equal(fires.length, 1);
-      assert.deepEqual(fires[0]!.pendingSiblings, ["betasvc"], "the first redeem knows its sibling is still pending");
-
-      await redeem(beta, "sk-beta");
-      assert.equal(fires.length, 2);
-      assert.equal(fires[1]!.pendingSiblings, undefined, "the last redeem fires the plain resume");
-
-      const gamma = await mint("gammasvc");
-      await mint("deltasvc");
-      const broken = built.secretDrops!.siblings;
-      built.secretDrops!.siblings = () => Promise.reject(new Error("boom"));
-      try {
-        await redeem(gamma, "sk-gamma");
-      } finally {
-        built.secretDrops!.siblings = broken;
-      }
-      assert.equal(fires.length, 3, "a failed sibling scan must not cancel the wake");
-      assert.equal(fires[2]!.pendingSiblings, undefined, "scan failure degrades to a wake with no sibling note");
+      await redeemOk(gamma, "sk-gamma");
     } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      built.secretDrops!.siblings = broken;
     }
+    assert.equal(fires.length, 3, "a failed sibling scan must not cancel the wake");
+    assert.equal(fires[2]!.pendingSiblings, undefined, "scan failure degrades to a wake with no sibling note");
   });
 });

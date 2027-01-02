@@ -11,7 +11,6 @@ const ACTOR = "U1";
 const CHANNEL = scopeId("channel", "C9");
 const GROUP = scopeId("group", "G9");
 const DM = scopeId("personal", ACTOR);
-const PERSONAL = scopeId("personal", ACTOR);
 
 function freshMemory() {
   return { memory: createPostgresMemoryService(testDatabaseUrl()) };
@@ -23,13 +22,13 @@ const REPLY = "Noted.";
 for (const origin of [CHANNEL, GROUP, DM]) {
   test(`automatic capture writes only to ${origin} and leaves existing notebooks untouched`, async () => {
     const { memory } = freshMemory();
-    await memory.capture(PERSONAL, ["Existing fact"], Date.now());
-    const before = await memory.read(PERSONAL);
+    await memory.capture(DM, ["Existing fact"], Date.now());
+    const before = await memory.read(DM);
     const strategy = createPerTurnStrategy({ agent: createMockAgent(), memory });
     await strategy.onTurnEnd!({ scopeId: origin, input: INPUT, reply: REPLY, actorId: ACTOR });
     assert.match(await memory.read(origin), /task list is ship the launch/);
-    if (origin !== PERSONAL) assert.equal(await memory.read(PERSONAL), before);
-    else assert.equal((await memory.read(PERSONAL)).split("task list is ship the launch").length - 1, 1);
+    if (origin !== DM) assert.equal(await memory.read(DM), before);
+    else assert.equal((await memory.read(DM)).split("task list is ship the launch").length - 1, 1);
   });
 }
 
@@ -44,7 +43,7 @@ test("redirected capture writes only to the resolved target, not the speaker's n
     actorId: ACTOR,
   });
   assert.match(await memory.read(personalScope("U2")), /task list is ship the launch/);
-  assert.equal(await memory.read(PERSONAL), "");
+  assert.equal(await memory.read(DM), "");
   assert.equal(await memory.read(CHANNEL), "");
 });
 
@@ -101,6 +100,6 @@ test("burst debounce: different speakers in one channel keep separate bursts in 
 
   assert.match(await memory.read(CHANNEL), /ship the launch/);
   assert.match(await memory.read(CHANNEL), /write the memo/);
-  assert.equal(await memory.read(PERSONAL), "");
+  assert.equal(await memory.read(DM), "");
   assert.equal(await memory.read(scopeId("personal", "U2")), "");
 });

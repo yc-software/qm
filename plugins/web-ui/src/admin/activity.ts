@@ -1,18 +1,9 @@
 import { html, render } from "lit";
-import { fieldSelect, relTime } from "../ui.ts";
-import {
-  bareCard,
-  empty,
-  pageHeader,
-  pager,
-  skeleton,
-  skeletonCard,
-  skeletonTable,
-  stacked,
-  table,
-  type Header,
-} from "./shared.ts";
-import { VIEW_TITLE, type AdminPage } from "./sections.ts";
+import { relTime } from "../ui.ts";
+import { headSlice } from "../../../chassis/src/text.ts";
+import { bareCard, load, pageHeader, pager, skeletonTable, stacked, table } from "./shared.ts";
+import type { AdminPage } from "./sections.ts";
+import { scopePicker } from "./scope-picker.ts";
 
 type Row = Record<string, any>;
 let directory: Promise<Row[]> | null = null;
@@ -32,37 +23,18 @@ export const scopeName = (id: string) => (id?.startsWith("org:") ? "org" : label
 
 export const orgWide = (page: AdminPage) => page.scope.startsWith("org:");
 
-export function scopeSelect(page: AdminPage, rows: Row[]) {
-  const choices = rows.filter((s) => !s.scopeId.startsWith("org:"));
-  if (!orgWide(page) && !choices.some((s) => s.scopeId === page.scope)) choices.unshift({ scopeId: page.scope });
-  return fieldSelect({
-    ariaLabel: "Filter by scope",
-    value: page.scope,
-    onChange: (value) => page.go(page.href(page.view, { scope: value })),
-    options: html`<option value=${page.orgScope} ?selected=${orgWide(page)}>All scopes</option>
-      ${choices.map(
-        (s) => html`<option value=${s.scopeId} ?selected=${s.scopeId === page.scope}>${scopeName(s.scopeId)}</option>`,
-      )}`,
+export const scopeSelect = (page: AdminPage) =>
+  scopePicker(page, {
+    label: scopeName(page.scope),
+    nameOf: scopeName,
+    go: (scope) => page.go(page.href(page.view, { scope })),
   });
-}
 
 export const when = (ts: number) =>
   html`<span title=${ts ? new Date(ts).toLocaleString() : ""}>${ts ? relTime(ts) : "—"}</span>`;
 
 export const plural = (n: number, one: string, many = one + "s") =>
   `${Number(n || 0).toLocaleString()} ${Number(n || 0) === 1 ? one : many}`;
-
-export async function load(page: AdminPage, path: string, header: Header, placeholder: unknown = skeletonCard()) {
-  const paint = (body: unknown) => render(html`${pageHeader(header)}${body}`, page.host);
-  paint(skeleton(`Loading ${(VIEW_TITLE[page.view] || page.view).toLowerCase()}…`, placeholder));
-  const r = await page.api("GET", path);
-  if (!page.current()) return null;
-  if (r.ok) return r.data ?? {};
-  paint(
-    empty(r.status === 403 ? "You don't administer this scope." : r.data?.message || `Failed to load (${r.status}).`),
-  );
-  return null;
-}
 
 const ERRORS_PAGE = 50;
 const scopeColumn = (all: boolean) => (all ? ["Scope"] : []);
@@ -74,18 +46,19 @@ const HEADERS: Record<string, (all: boolean) => string[]> = {
 const errorsWrap = (all: boolean) => "errors-table " + (all ? "errors-all" : "errors-scoped");
 
 export async function mount(page: AdminPage) {
-  const rows = await scopeRows(page);
-  if (!page.current()) return;
-  const header = { actions: scopeSelect(page, rows) };
   const offset = (Math.max(1, Number(page.params.get("page")) || 1) - 1) * ERRORS_PAGE;
   const scope = "scope=" + encodeURIComponent(page.scope);
   const path =
     page.view === "errors"
       ? `/api/errors?${scope}&limit=${ERRORS_PAGE}&offset=${offset}`
       : `/api/${page.view}?${scope}`;
+  const request = page.api("GET", path);
+  await scopeRows(page);
+  if (!page.current()) return;
+  const header = { actions: scopeSelect(page) };
   const all = orgWide(page);
   const wrapClass = page.view === "errors" ? errorsWrap(all) : undefined;
-  const data = await load(page, path, header, bareCard(skeletonTable(HEADERS[page.view]!(all), 12, { wrapClass })));
+  const data = await load(page, request, header, bareCard(skeletonTable(HEADERS[page.view]!(all), 12, { wrapClass })));
   if (!data) return;
   const [count, body] = ({ errors, audit, egress } as Record<string, typeof errors>)[page.view]!(page, data);
   render(html`${pageHeader({ ...header, count })}${body}`, page.host);
@@ -113,7 +86,7 @@ function errors(page: AdminPage, data: Row): [string, unknown] {
         {
           node: html`<details class="error-message">
             <summary>
-              <span class="error-preview">${text.split("\n")[0].slice(0, 160)}</span
+              <span class="error-preview">${headSlice(text.split("\n")[0], 160)}</span
               ><span class="error-full">${text}</span>
             </summary>
           </details>`,

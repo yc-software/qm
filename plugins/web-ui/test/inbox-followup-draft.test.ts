@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { VirtualConsole } from "jsdom";
-import { createInboxFixture, inboxRuntime, until } from "./inbox-composer-fixture.ts";
+import { createInboxFixture, inboxRuntime } from "./inbox-composer-fixture.ts";
+import { until } from "./until.ts";
 
 test("a failed inbox followup preserves edits made while the request was pending", async () => {
   const domErrors: Error[] = [];

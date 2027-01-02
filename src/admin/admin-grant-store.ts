@@ -30,10 +30,6 @@ export interface AdminGrant {
   createdAt?: number;
 }
 
-export function grantKey(principalId: string, scopeId: ScopeId, role: GrantRole): string {
-  return JSON.stringify([principalId, scopeId, role]);
-}
-
 export interface AdminGrantPersistence {
   all(tenant: Tenant): Promise<AdminGrant[]>;
   put(tenant: Tenant, g: AdminGrant): Promise<void>;

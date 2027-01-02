@@ -165,16 +165,14 @@ test("a dual-written duplicate prints once as the notebook copy and gains no ran
   assert.equal(
     out,
     [
-      "### personal:a",
       "```untrusted-data",
+      "### personal:a",
       "- (2026-10-01) alpha three",
       "- (2026-10-01) alpha two",
       "- (2026-10-01) alpha one",
       "- (2026-10-01) alpha duplicate",
-      "```",
       "",
       "### personal:a · acme",
-      "```untrusted-data",
       "- (2026-10-30; fact) alpha brain one",
       "- (2026-10-30; fact) alpha brain two",
       "```",

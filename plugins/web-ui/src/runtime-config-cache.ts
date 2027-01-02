@@ -1,6 +1,10 @@
 import type { ModelMetadata } from "./pi-models.ts";
 
+export type ModelAccount = "company" | "personal" | "anthropic" | "openai";
+
 export interface RuntimeConfig {
+  account?: ModelAccount;
+  otherAccounts?: { account: ModelAccount; models: string[]; modelCatalog: Record<string, ModelMetadata> }[];
   interactiveFastMode?: boolean;
   unavailableReason?: string;
   scopeId: string;

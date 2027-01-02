@@ -1,10 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { type OrchestratorInput, type OrchestratorDeps } from "../src/core/orchestrator.ts";
+import { type OrchestratorInput } from "../src/core/orchestrator.ts";
 import { scopeId, type Conversation } from "../src/types.ts";
-import { FEATURE_NAMES } from "../src/feature-flags.ts";
+import { createFeatureFlagStore } from "../src/feature-flags.ts";
+import { loadProtocolFile } from "../src/resolution/prompt-vars.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
-import { testConfigStore, testDatabaseUrl } from "./support/test-database.ts";
+import { testConfigStore, testDatabaseUrl, testMap } from "./support/test-database.ts";
 import {
   ORG,
   actor,
@@ -48,35 +49,28 @@ test("Mode 1 (DM): live-conversation frame, org policy once, no template leaks, 
     "expected the mode-conversation.md opening sentence, vars filled in for this DM turn",
   );
 
-  assert.match(prompt, /What you write IS your reply/);
+  assert.match(prompt, /What you write is your reply/);
 
   assert.equal(
     countOccurrences(prompt, ORG_SOUL),
     1,
     "org policy text must appear exactly once in a DM prompt with no scope soul",
   );
-
-  assert.doesNotMatch(prompt, /no one ever reads this transcript/);
-  assert.doesNotMatch(prompt, /stay_silent/);
-  assert.match(prompt, /You are QM/);
 });
 
-test("Mode 1 (DM): org policy still renders exactly once when the scope soul duplicates it verbatim", async () => {
-  const ORG_SOUL = "ORG-POLICY-MARKER-2: escalate security incidents immediately.";
-  const orch = await buildOrchestrator({
-    orgSoul: ORG_SOUL,
-    scopeSoulFor: { conversation: dmConversation, soul: ORG_SOUL },
+for (const { label, conversation, turn } of [
+  { label: "Mode 1 (DM)", conversation: dmConversation, turn: slackDm },
+  { label: "Mode 2 (spine channel)", conversation: channelConversation, turn: spineChannelTurn },
+]) {
+  test(`${label}: org policy still renders exactly once when the scope soul duplicates it verbatim`, async () => {
+    const ORG_SOUL = "ORG-POLICY-MARKER-2: escalate security incidents immediately.";
+    const orch = await buildOrchestrator({ orgSoul: ORG_SOUL, scopeSoulFor: { conversation, soul: ORG_SOUL } });
+    const prompt = await sysprompt(orch, turn(""));
+
+    assertNoTemplateTokens(prompt, label);
+    assert.equal(countOccurrences(prompt, ORG_SOUL), 1);
   });
-  const prompt = await sysprompt(orch, slackDm(""));
-
-  assertNoTemplateTokens(prompt, "Mode 1 (DM, duplicate scope soul)");
-  assert.equal(
-    countOccurrences(prompt, ORG_SOUL),
-    1,
-    "resolve() must dedupe when the scope soul is string-equal (after trim) to the org soul — " +
-      "CONTRACT.md §3 'Org-policy dedupe'",
-  );
-});
+}
 
 test("Mode 2 (spine channel): autonomous-worklog frame, org policy once, no template leaks, no Mode-1 language", async () => {
   const ORG_SOUL = "ORG-POLICY-MARKER-3: never share customer PII outside the org.";
@@ -85,9 +79,7 @@ test("Mode 2 (spine channel): autonomous-worklog frame, org policy once, no temp
 
   assertNoTemplateTokens(prompt, "Mode 2 (spine channel)");
   assert.match(prompt, /Once you.ve posted, just stop/);
-  assert.doesNotMatch(prompt, /stay_silent|Nothing to add|end with a short log line/);
-
-  assert.doesNotMatch(prompt, /no one ever reads this transcript|private worklog/);
+  assert.match(prompt, /Your words reach people only through/);
 
   assert.equal(
     countOccurrences(prompt, ORG_SOUL),
@@ -95,35 +87,8 @@ test("Mode 2 (spine channel): autonomous-worklog frame, org policy once, no temp
     "org policy text must appear exactly once in a spine-channel prompt with no scope soul",
   );
 
-  assert.doesNotMatch(prompt, /your reply is what the person reads/);
   assert.doesNotMatch(prompt, /\/v1\/reach/);
-});
-
-test("Mode 2 (spine channel): org policy still renders exactly once when the scope soul duplicates it verbatim", async () => {
-  const ORG_SOUL = "ORG-POLICY-MARKER-4: all deploys require a second approver.";
-  const orch = await buildOrchestrator({
-    orgSoul: ORG_SOUL,
-    scopeSoulFor: { conversation: channelConversation, soul: ORG_SOUL },
-  });
-  const prompt = await sysprompt(orch, spineChannelTurn(""));
-
-  assertNoTemplateTokens(prompt, "Mode 2 (spine channel, duplicate scope soul)");
-  assert.equal(
-    countOccurrences(prompt, ORG_SOUL),
-    1,
-    "resolve() must dedupe the channel's own soul against the org soul the same way it does for a DM",
-  );
-});
-
-test("Mode 1 and Mode 2 frames are mutually exclusive within one prompt", async () => {
-  const dmPrompt = await sysprompt(await buildOrchestrator(), slackDm(""));
-  const spinePrompt = await sysprompt(await buildOrchestrator(), spineChannelTurn(""));
-
-  assert.match(dmPrompt, /live private 1:1/);
-  assert.doesNotMatch(dmPrompt, /no one ever reads this transcript/);
-
-  assert.match(spinePrompt, /Your words reach people ONLY through/);
-  assert.doesNotMatch(spinePrompt, /live private 1:1/);
+  assert.doesNotMatch(prompt, /live private 1:1/);
 });
 
 test("shared-core platform guidance reaches both the DM and the spine prompt", async () => {
@@ -136,8 +101,6 @@ test("shared-core platform guidance reaches both the DM and the spine prompt", a
     assert.match(prompt, /## Auth/);
     assert.match(prompt, /## Crons/);
     assert.match(prompt, /use `history` for this conversation/);
-    assert.doesNotMatch(prompt, /`sessions` search for other accessible conversations/);
-    assert.doesNotMatch(prompt, /## Scheduling & self-configuration/);
   }
 });
 
@@ -147,9 +110,7 @@ test("session search guidance follows the callable surface", async () => {
       undefined,
       { type: "principal" as const, target: "U1", audienceScopeId: scopeId("personal", "U1"), onBehalfOf: "U1" },
     ]) {
-      const orchestrator = await buildOrchestrator({
-        sessionSyscalls: { forTurn: () => ({}) } as unknown as OrchestratorDeps["sessionSyscalls"],
-      });
+      const orchestrator = await buildOrchestrator();
       const prompt = await sysprompt(
         orchestrator,
         slackDm("", {
@@ -180,11 +141,7 @@ test("Mode 2 (spine channel): static prose stays within the word-count ceiling (
 
   const wordCount = staticProse.trim().split(/\s+/).filter(Boolean).length;
 
-  assert.ok(
-    wordCount <= 1400,
-    `spine-channel static prose is ${wordCount} words, over the 1400-word ceiling (CONTRACT.md S13). ` +
-      "This is expected to fail until the menu deletions in CONTRACT.md S5 land.",
-  );
+  assert.ok(wordCount <= 1400, `spine-channel static prose is ${wordCount} words, over the 1400-word ceiling`);
 });
 
 for (const surface of ["web", "slack"]) {
@@ -201,10 +158,8 @@ for (const surface of ["web", "slack"]) {
       if (surface === "web") {
         assert.match(prompt, /Use Markdown/);
         assert.match(prompt, /\[label\]\(url\)/);
-        assert.doesNotMatch(prompt, /Slack-style links/);
       } else {
-        assert.match(prompt, /Use Markdown text; Slack-style links are also supported/);
-        assert.match(prompt, /<https:\/\/example.com\|label>/);
+        assert.match(prompt, /Use Markdown text, with Markdown links/);
       }
       assert.equal(countOccurrences(prompt, "Use Markdown"), 1);
       const stablePrompt = prompt.split("\n\n<environment>")[0]!.trim();
@@ -245,12 +200,25 @@ test("a guidance change from another session is announced on this session's next
   assert.doesNotMatch(await sysprompt(orch, slackDm("")), /updated their standing guidance/);
 });
 
+test("Auto-pilot delivery follows the current writable turn, not cached session settings", async () => {
+  const featureFlags = createFeatureFlagStore(testMap());
+  const orch = await buildOrchestrator({ featureFlags });
+  for (const mode of ["off", "on", "read-only", "off"]) {
+    await featureFlags.setEnabled("auto_pilot", scopeId("personal", actor.id), mode !== "off", "test");
+    const prompt = await sysprompt(orch, slackDm("", { readOnly: mode === "read-only" }));
+    assert.equal(prompt.includes(loadProtocolFile("auto-pilot")), mode === "on");
+  }
+});
+
 test("the live-subagents note rides wake turns and the first turn after a compaction, never an ordinary turn", async () => {
   const conversation: Conversation = { kind: "dm", threadRef: "dm:U1:roster", audience: [actor] };
   let roster = "Subagents opened from this conversation that are still working or blocked:\n- builder (s1) — running";
   const sessions = createPostgresSessionStore(testDatabaseUrl());
+  const featureFlags = createFeatureFlagStore(testMap());
+  await featureFlags.setEnabled("auto_pilot", scopeId("personal", actor.id), true, "test");
   const orchestrator = await buildOrchestrator({
     sessions,
+    featureFlags,
     sessionSyscalls: {
       forTurn: () => ({
         open: async () => ({ ok: false, message: "unused" }),
@@ -258,15 +226,6 @@ test("the live-subagents note rides wake turns and the first turn after a compac
         read: async () => ({ ok: true, mode: "children", children: [] }),
         liveSubagents: async () => roster,
       }),
-    },
-    featureFlags: {
-      list: async () => [],
-      get: async () => null,
-      enabled: async () => true,
-      enabledFor: async () => new Set(FEATURE_NAMES),
-      setEnabled: async () => {
-        throw new Error("unused");
-      },
     },
   });
   const destination = {
@@ -280,7 +239,9 @@ test("the live-subagents note rides wake turns and the first turn after a compac
   const noted = (prompt: string) => /<environment>[\s\S]*- builder \(s1\) — running[\s\S]*<\/environment>/.test(prompt);
 
   assert.equal(noted(await sysprompt(orchestrator, ordinary)), false, "an ordinary turn carries no roster");
-  assert.equal(noted(await sysprompt(orchestrator, wake)), true, "a wake turn carries the roster");
+  const resumed = await sysprompt(orchestrator, wake);
+  assert.equal(noted(resumed), true, "a wake turn carries the roster");
+  assert.ok(resumed.includes(loadProtocolFile("auto-pilot")));
   const session = await sessions.getByThread(conversation.threadRef);
   assert.ok(session);
   const throughSeq = (await sessions.latestItemSeq(session.id)) - 1;

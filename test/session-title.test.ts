@@ -1,3 +1,4 @@
+import { seedMembers, testMember } from "./support/directory-fixtures.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import "./support/auto-fake-sprites.ts";
 
@@ -15,6 +16,7 @@ import { testConfig } from "./support/test-config.ts";
 import { selectDefaultSandbox } from "./support/default-sandbox.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { personalScope } from "../src/types.ts";
+import { settle } from "./support/settle.ts";
 
 function freshApp() {
   const dataDir = mkdtempSync(join(tmpdir(), "ap-title-"));
@@ -201,10 +203,27 @@ test("regenerateTitle retitles from the visible transcript; a stranger gets null
   const { app } = freshApp();
   const r = await app.turn(dm("Investigate the flaky CI job", "web:U1:t3"));
   const sid = r.sessionId!;
+  await app.updateSession(sid, { actorId: "U1" }, { title: "My previous title" }, testTenant);
   const refreshed = await app.regenerateTitle(sid, "U1");
   assert.equal(refreshed?.title, "Chat: Investigate the flaky CI job");
+  assert.equal((await app.getSessionForViewer(sid, { actorId: "U1" }))?.session.title, refreshed.title);
   assert.equal(await app.regenerateTitle(sid, "intruder"), null);
   assert.equal(await app.regenerateTitle("does-not-exist", "U1"), null);
+
+  await seedMembers(app, [testMember("U1", "One"), testMember("U2", "Two")]);
+  const shared = (await app.spawnSession("U1", { scopeId: personalScope("U1") }))!.session;
+  assert.equal((await app.addSessionParticipants(testTenant, shared.id, "U1", ["U2"], ["U2"])).status, "ok");
+  await app.turn({
+    surface: "web",
+    actor: { externalId: "U1" },
+    conversation: { kind: "group", channelRef: shared.threadRef, threadRef: shared.threadRef },
+    text: "Plan the shared migration rollout",
+  });
+  await app.updateSession(shared.id, { actorId: "U1" }, { title: "Personal override" }, testTenant);
+  const sharedRefreshed = await app.regenerateTitle(shared.id, "U1");
+  assert.equal(sharedRefreshed?.title, "Chat: Plan the shared migration rollout");
+  assert.equal((await app.getSessionForViewer(shared.id, { actorId: "U1" }))?.session.title, sharedRefreshed.title);
+  assert.equal((await app.getSessionForViewer(shared.id, { actorId: "U2" }))?.session.title, sharedRefreshed.title);
 });
 
 test("the title lands even when the turn pauses on approval (early titling off the first message)", async () => {
@@ -264,14 +283,10 @@ test("a first message titled NONE is retitled once from the first exchange", asy
     },
   });
   const callsFor = (text: string) => calls.filter((call) => call.includes(text));
-  const until = async (done: () => boolean | Promise<boolean>) => {
-    while (!(await done())) await new Promise((r) => setTimeout(r, 5));
-  };
-
   const found = await built.app.turn(dm("Plan the board review", "web:U1:retry-found"));
-  await until(async () => (await built.app.getSession(found.sessionId!))?.session.title === "Board review plan");
+  await settle(async () => (await built.app.getSession(found.sessionId!))?.session.title === "Board review plan");
   const none = await built.app.turn(dm("help me plan this out", "web:U1:retry-none"));
-  await until(async () => (await built.app.getSession(none.sessionId!))?.session.title === "Map viewer port plan");
+  await settle(async () => (await built.app.getSession(none.sessionId!))?.session.title === "Map viewer port plan");
 
   assert.equal(callsFor("plan this out").length, 2);
   assert.match(callsFor("plan this out")[1]!, /\n\nAssistant:\n/);

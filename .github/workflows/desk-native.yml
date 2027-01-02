@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "desktop/desk/**"
+      - "desktop/installer/**"
       - ".github/workflows/desk-native.yml"
   workflow_dispatch:
 
@@ -25,4 +26,5 @@ jobs:
       - run: cargo +stable test --manifest-path desktop/desk/Cargo.toml --locked
       - run: cargo +stable build --manifest-path desktop/desk/Cargo.toml --locked --release
       - run: swiftc desktop/desk/tests/manual/focus-witness.swift -o /tmp/desk-focus-witness
+      - run: swiftc -parse-as-library -O -target arm64-apple-macos13 desktop/installer/InstallQM.swift -o /tmp/install-qm
       - run: clang -fobjc-arc -framework ApplicationServices -framework CoreGraphics -framework Foundation desktop/desk/tests/manual/focus-trace.m -o /tmp/desk-focus-trace

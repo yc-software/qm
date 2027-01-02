@@ -1,4 +1,4 @@
-import { isSharedScope, parseScopeId, type ScopeId } from "../types.ts";
+import { isSharedScope, isSystemActor, parseScopeId, type ScopeId } from "../types.ts";
 
 export const PERSONA_ROLES = ["read", "write", "owner"] as const;
 export type PersonaRole = (typeof PERSONA_ROLES)[number];
@@ -8,5 +8,5 @@ export const atLeast = (role: PersonaRole | null | undefined, floor: PersonaRole
   roleRank(role) >= roleRank(floor);
 export const activeHolder = (holder: ScopeId, isActive: (principalId: string) => boolean): boolean => {
   const { kind, ref } = parseScopeId(holder);
-  return !isSharedScope(holder) && (kind !== "personal" || isActive(ref!));
+  return !isSharedScope(holder) && (kind !== "personal" || (!isSystemActor(ref) && isActive(ref!)));
 };

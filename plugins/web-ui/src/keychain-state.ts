@@ -6,7 +6,7 @@ export interface KeychainProvider {
   needsReconnect?: boolean;
   refreshError?: string;
   available?: boolean;
-  hosts?: Array<{ host?: string } | string>;
+  hosts?: Array<{ host: string }>;
 }
 
 export interface KeychainCredential {
@@ -88,17 +88,9 @@ export interface KeychainItem {
   refreshError?: string;
 }
 
-export interface KeychainGrantState {
-  credentialId: string;
-  status: string;
-  expiresAt?: number;
-}
+type KeychainGrantState = Pick<KeychainGrant, "credentialId" | "status" | "expiresAt">;
 
-export interface KeychainCredentialState {
-  id: string;
-  kind?: string;
-  expiresAt?: number;
-}
+type KeychainCredentialState = Pick<KeychainCredential, "id" | "kind" | "expiresAt">;
 
 export function isExpiredCredential(credential: KeychainCredentialState, at = Date.now()): boolean {
   return (
@@ -122,69 +114,17 @@ export function isActiveGrant(
   );
 }
 
-export interface KeychainMutation {
-  token: symbol;
-  epoch: number;
-}
-
 export class KeychainOperations {
-  private latestLoad = 0;
-  private epoch = 0;
-  private mutation: symbol | null = null;
-  private dropEpoch: number | null = null;
+  epoch = 0;
+  load = 0;
+  mutationInFlight = false;
+  dropInFlight = false;
 
   reset(): void {
-    this.latestLoad++;
     this.epoch++;
-    this.mutation = null;
-    this.dropEpoch = null;
-  }
-
-  beginLoad(): number {
-    return ++this.latestLoad;
-  }
-
-  isCurrentLoad(load: number): boolean {
-    return load === this.latestLoad;
-  }
-
-  isCurrentEpoch(epoch: number): boolean {
-    return epoch === this.epoch;
-  }
-
-  captureEpoch(): number {
-    return this.epoch;
-  }
-
-  beginMutation(): KeychainMutation | null {
-    if (this.mutation) return null;
-    const token = Symbol();
-    this.mutation = token;
-    return { token, epoch: this.epoch };
-  }
-
-  finishMutation(operation: KeychainMutation): boolean {
-    if (!this.isCurrentEpoch(operation.epoch) || this.mutation !== operation.token) return false;
-    this.mutation = null;
-    return true;
-  }
-
-  beginDrop(): number | null {
-    if (this.dropEpoch !== null) return null;
-    this.dropEpoch = this.epoch;
-    return this.epoch;
-  }
-
-  finishDrop(epoch: number): void {
-    if (this.isCurrentEpoch(epoch) && this.dropEpoch === epoch) this.dropEpoch = null;
-  }
-
-  get dropInFlight(): boolean {
-    return this.dropEpoch !== null;
-  }
-
-  get mutationInFlight(): boolean {
-    return this.mutation !== null;
+    this.load++;
+    this.mutationInFlight = false;
+    this.dropInFlight = false;
   }
 }
 
@@ -224,14 +164,6 @@ function credentialCode(credential: KeychainCredential): string {
   return more.length ? `${first} +${more.length}` : first;
 }
 
-function providerHosts(provider: KeychainProvider): Set<string> {
-  return new Set(
-    (provider.hosts ?? [])
-      .map((entry) => (typeof entry === "string" ? entry : entry.host))
-      .filter((host): host is string => Boolean(host)),
-  );
-}
-
 const STATE_ORDER: KeychainItemState[] = ["reconnect", "expired", "connected", "stored", "available"];
 
 export function keychainItems(data: KeychainData, at = Date.now()): KeychainItem[] {
@@ -257,7 +189,7 @@ export function keychainItems(data: KeychainData, at = Date.now()): KeychainItem
         expiresAt: ask.expiresAt,
       }));
   const accounts = Object.entries(data.providers).map(([id, provider]): KeychainItem => {
-    const hosts = providerHosts(provider);
+    const hosts = new Set(provider.hosts?.map((entry) => entry.host));
     const linked = data.connectorCredentials.filter((credential) => hosts.has(credential.host));
     const several = new Set(linked.map((credential) => credential.host)).size > 1;
     const ids = new Map(

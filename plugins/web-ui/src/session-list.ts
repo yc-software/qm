@@ -1,23 +1,15 @@
-import {
-  sharedContextLabel,
-  type CoreContext,
-  type CoreProject,
-  type CoreSession,
-  type SessionBackgroundView,
-} from "./core-bridge.ts";
+import { sharedContextLabel, type CoreContext, type CoreSession, type SessionBackgroundView } from "./core-bridge.ts";
 import { descendantsOf } from "./subagent-activity.ts";
 import { goalFloorLabel, goalWorkedLabel } from "./goal-strip.ts";
 import { relTime } from "./ui.ts";
 import { appState, type Me } from "./shell-state.ts";
 
-type ProjectAwareContext = CoreContext & { project?: CoreProject };
-
-type RecentGroupKind = "personal" | "project" | "channel" | "group" | "persona";
+type RecentGroupKind = "personal" | "channel" | "group" | "persona";
 
 export interface RecentProjectSeed {
   scopeId: string;
   name: string | null;
-  kind?: RecentGroupKind;
+  kind: RecentGroupKind;
 }
 
 export type RecentItem =
@@ -37,6 +29,10 @@ export function chatSurfaceOf(s: Pick<CoreSession, "surface">): NonNullable<Me["
 export function surfaceOf(s: Pick<CoreSession, "surface">): "web" | "chat" | "core" {
   if (s.surface === "web") return "web";
   return chatSurfaceOf(s) ? "chat" : "core";
+}
+
+export function isLinkedRootConversation(session: Pick<CoreSession, "surface" | "parentSessionId"> | null): boolean {
+  return session?.surface === "partner-chat" && !session.parentSessionId;
 }
 
 export function repliesAsViewer(s: Pick<CoreSession, "surface">): boolean {
@@ -76,19 +72,16 @@ export function chatBrowseStatusMatches(
   return status === "waiting" ? Boolean(session.awaitingInput) : !session.awaitingInput;
 }
 
-export function recentProjectSeeds(contexts: readonly ProjectAwareContext[]): RecentProjectSeed[] {
+export function recentProjectSeeds(contexts: readonly CoreContext[]): RecentProjectSeed[] {
   return contexts.map((context): RecentProjectSeed => {
-    if (context.project)
-      return { scopeId: context.scopeId, name: context.project.name.trim() || null, kind: "project" };
     if (context.kind === "personal") return { scopeId: context.scopeId, name: "Personal", kind: "personal" };
-    if (context.kind === "group")
-      return { scopeId: context.scopeId, name: sharedContextLabel(context.scopeId, context.name), kind: "group" };
-    return { scopeId: context.scopeId, name: sharedContextLabel(context.scopeId, context.name), kind: "channel" };
+    const kind = context.kind === "group" ? "group" : "channel";
+    return { scopeId: context.scopeId, name: sharedContextLabel(context.scopeId, context.name), kind };
   });
 }
 
 export function sidebarProjectSeeds(
-  contexts: readonly ProjectAwareContext[],
+  contexts: readonly CoreContext[],
   groupByActivity: boolean,
   personaSeeds: readonly RecentProjectSeed[] = [],
 ): RecentProjectSeed[] {
@@ -116,7 +109,7 @@ export function groupProjectSessions(
         kind: "project",
         scopeId: key,
         name: seed.name,
-        groupKind: seed.kind ?? "project",
+        groupKind: seed.kind,
         sessions: [],
       };
       projects.set(key, project);
@@ -126,9 +119,8 @@ export function groupProjectSessions(
   }
   for (const seed of projectSeeds) {
     if (projects.has(seed.scopeId)) continue;
-    const kind = seed.kind ?? "project";
-    if (kind === "channel" || kind === "group") continue;
-    items.push({ kind: "project", scopeId: seed.scopeId, name: seed.name, groupKind: kind, sessions: [] });
+    if (seed.kind === "channel" || seed.kind === "group") continue;
+    items.push({ kind: "project", scopeId: seed.scopeId, name: seed.name, groupKind: seed.kind, sessions: [] });
   }
   return items;
 }
@@ -218,12 +210,8 @@ export function mergeChildren(prev: CoreSession[], rootId: string, children: rea
   );
 }
 
-export function markWorking(list: CoreSession[], threadRef: string): CoreSession[] {
-  return list.map((s) => (s.threadRef === threadRef ? { ...s, working: true } : s));
-}
-
-export function clearWorking(list: CoreSession[], threadRef: string): CoreSession[] {
-  return list.map((s) => (s.threadRef === threadRef ? { ...s, working: false } : s));
+export function setWorking(list: CoreSession[], threadRef: string, working: boolean): CoreSession[] {
+  return list.map((s) => (s.threadRef === threadRef ? { ...s, working } : s));
 }
 
 export type SessionRow = CoreSession & { stateAt?: number };
@@ -289,10 +277,9 @@ export function watchActivityLabel(w: { lastFiredAt?: number }): string {
   return w.lastFiredAt ? `still watching · last check ${relTime(w.lastFiredAt)}` : "still watching";
 }
 
-export function rowIndicators(s: CoreSession, liveThreads: ReadonlySet<string> | string | null): RowIndicators {
-  const live = typeof liveThreads === "string" ? new Set([liveThreads]) : (liveThreads ?? new Set<string>());
+export function rowIndicators(s: CoreSession, liveThreads: ReadonlySet<string> | null): RowIndicators {
   return {
-    working: Boolean(s.working) || (Boolean(s.threadRef) && live.has(s.threadRef)),
+    working: Boolean(s.working) || (Boolean(s.threadRef) && Boolean(liveThreads?.has(s.threadRef))),
     awaiting: Boolean(s.awaitingInput) || (s.subagents?.waiting ?? 0) > 0,
     background: backgroundLabel(s.backgroundJobs ?? 0, s.watches ?? 0, s.crons ?? 0, s.goal),
   };

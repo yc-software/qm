@@ -39,6 +39,7 @@ export function turnDeliveryProvenance(input: {
 }
 
 type ClaimedDelivery = Delivery & { tenantId: string };
+export type DeliveryHead = Delivery & { firstClaim?: boolean };
 
 export interface EnqueueDeliveryInput {
   destination: Destination;
@@ -64,7 +65,7 @@ export interface DeliveryStore {
     type: string,
     target: string,
     ttlMs: number,
-  ): Promise<{ delivery: Delivery; heldUntil?: number } | null>;
+  ): Promise<{ delivery: DeliveryHead; heldUntil?: number } | null>;
   defer(tenant: Tenant, id: string, until: number): Promise<void>;
   pendingHeads(types: readonly string[]): Promise<Array<{ tenantId: string; type: string; target: string }>>;
   fail(id: string, reason: string, at: number): Promise<Delivery | null>;
@@ -72,19 +73,24 @@ export interface DeliveryStore {
   setEditRefByKey(idempotencyKey: string, editRef: string): Promise<void>;
   get(id: string): Promise<Delivery | null>;
   existingKeys(idempotencyKeys: string[]): Promise<Set<string>>;
+  listByKeys(idempotencyKeys: string[]): Promise<Delivery[]>;
   recordRecipientThread(id: string, recipientThreadRef: string, at: number): Promise<void>;
-  listByRecipientThread(recipientThreadRef: string, opts?: { limit?: number }): Promise<Delivery[]>;
-  listBySourceSession(sourceSessionId: string, sourceThreadRef: string, opts?: { limit?: number }): Promise<Delivery[]>;
+  listByRecipientThread(recipientThreadRef: string, opts?: { limit?: number; since?: number }): Promise<Delivery[]>;
+  listBySourceSession(
+    sourceSessionId: string,
+    sourceThreadRef: string,
+    opts?: { limit?: number; idempotencyKey?: { prefix: string; exact?: string } },
+  ): Promise<Delivery[]>;
   onEnqueue(listener: (type: string, target: string, tenantId: string) => void): () => void;
 }
 
-export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore {
+export function createMemoryDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore {
   const maxAgeMs = opts?.maxAgeMs ?? DELIVERY_MAX_AGE_MS;
   const deliveries = new Map<string, Delivery>();
   const byKey = new Map<string, string>();
   const claimedUntil = new Map<string, number>();
   const enqueueListeners = tenantListeners<[string, string, string]>("delivery enqueue");
-  const tenantOf = (): string => currentTenant();
+  const storeTenant = (): string => currentTenant();
 
   const expireOveraged = (now: number): void => {
     for (const d of deliveries.values()) {
@@ -136,7 +142,8 @@ export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore
         claimedUntil.delete(existing.id);
         if (input.shadow) existing.shadow = true;
         else delete existing.shadow;
-        if (!existing.shadow) enqueueListeners.emit(existing.destination.type, existing.destination.target, tenantOf());
+        if (!existing.shadow)
+          enqueueListeners.emit(existing.destination.type, existing.destination.target, storeTenant());
       }
       return existing;
     }
@@ -153,7 +160,7 @@ export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore
     };
     deliveries.set(delivery.id, delivery);
     byKey.set(delivery.idempotencyKey, delivery.id);
-    if (!delivery.shadow) enqueueListeners.emit(delivery.destination.type, delivery.destination.target, tenantOf());
+    if (!delivery.shadow) enqueueListeners.emit(delivery.destination.type, delivery.destination.target, storeTenant());
     return delivery;
   };
 
@@ -178,10 +185,10 @@ export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore
       return claim(type, ttlMs, false);
     },
     async claimDue(type, ttlMs) {
-      return (await claim(type, ttlMs, true)).map((d) => ({ ...d, tenantId: tenantOf() }));
+      return (await claim(type, ttlMs, true)).map((d) => ({ ...d, tenantId: storeTenant() }));
     },
     async undeliveredTenants(type) {
-      return open(type).length ? [{ tenantId: tenantOf(), id: type }] : [];
+      return open(type).length ? [{ tenantId: storeTenant(), id: type }] : [];
     },
     async listShadow(opts) {
       const limit = Math.max(1, opts?.limit ?? 100);
@@ -210,7 +217,7 @@ export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore
       const heldUntil = claimedUntil.get(delivery.id) ?? 0;
       if (heldUntil > now) return { delivery, heldUntil };
       claimedUntil.set(delivery.id, now + ttlMs);
-      return { delivery };
+      return { delivery: { ...delivery, firstClaim: heldUntil === 0 } };
     },
     async defer(_tenant, id, until) {
       if (deliveries.get(id)?.deliveredAt === null) claimedUntil.set(id, until);
@@ -220,7 +227,7 @@ export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore
       for (const {
         destination: { type, target },
       } of types.flatMap(open))
-        heads.set(`${type} ${target}`, { tenantId: tenantOf(), type, target });
+        heads.set(`${type} ${target}`, { tenantId: storeTenant(), type, target });
       return [...heads.values()];
     },
     async fail(id, reason, at) {
@@ -273,6 +280,13 @@ export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore
     async existingKeys(idempotencyKeys) {
       return new Set(idempotencyKeys.filter((key) => byKey.has(key)));
     },
+    async listByKeys(idempotencyKeys) {
+      return idempotencyKeys.flatMap((key) => {
+        const id = byKey.get(key);
+        const delivery = id ? deliveries.get(id) : undefined;
+        return delivery ? [delivery] : [];
+      });
+    },
     async recordRecipientThread(id, recipientThreadRef, at) {
       const d = deliveries.get(id);
       if (!d || d.destination.type !== "principal") return;
@@ -284,20 +298,26 @@ export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore
       }
     },
     async listByRecipientThread(recipientThreadRef, opts) {
-      const limit = Math.max(1, opts?.limit ?? 20);
       return [...deliveries.values()]
         .filter((d) => d.recipientThreadRef === recipientThreadRef && d.destination.type === "principal")
+        .filter((d) => (d.deliveredAt ?? d.createdAt) > (opts?.since ?? 0))
         .sort((a, b) => a.createdAt - b.createdAt)
-        .slice(-limit);
+        .slice(-(opts?.limit ?? 0));
     },
     async listBySourceSession(sourceSessionId, sourceThreadRef, opts) {
-      const limit = Math.max(1, opts?.limit ?? 20);
-      return [...deliveries.values()]
+      const match = [...deliveries.values()]
         .filter(
           (d) => d.provenance?.sourceSessionId === sourceSessionId || d.provenance?.sourceThreadRef === sourceThreadRef,
         )
-        .sort((a, b) => a.createdAt - b.createdAt)
-        .slice(-limit);
+        .sort((a, b) => a.createdAt - b.createdAt);
+      if (opts?.idempotencyKey) {
+        const { prefix, exact } = opts.idempotencyKey;
+        return match.filter(
+          (d) => d.idempotencyKey.startsWith(prefix) || (exact !== undefined && d.idempotencyKey === exact),
+        );
+      }
+      const limit = Math.max(1, opts?.limit ?? 20);
+      return match.slice(-limit);
     },
     onEnqueue(listener) {
       return enqueueListeners.add(listener);

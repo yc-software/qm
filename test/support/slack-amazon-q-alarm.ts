@@ -14,7 +14,7 @@ export const amazonQAlarm = {
           type: "section",
           text: {
             type: "mrkdwn",
-            text: "*<https://console.aws.amazon.com/cloudwatch/home#alarmsV2:alarm/qm-fleet-http-error-rate|:rotating_light: CloudWatch Alarm | qm-fleet-http-error-rate | us-west-2 | Account: 111111111111>*",
+            text: "*<https://console.aws.amazon.com/cloudwatch/home#alarmsV2:alarm/app-http-error-rate|:rotating_light: CloudWatch Alarm | app-http-error-rate | us-west-2 | Account: 111111111111>*",
           },
         },
         { type: "divider" },
@@ -22,7 +22,7 @@ export const amazonQAlarm = {
           type: "section",
           text: {
             type: "mrkdwn",
-            text: "*Latest Update*: :rotating_light: Alarm qm-fleet-http-error-rate is in ALARM state",
+            text: "*Latest Update*: :rotating_light: Alarm app-http-error-rate is in ALARM state",
           },
         },
         {
@@ -49,7 +49,7 @@ export const amazonQAlarm = {
 };
 
 export const amazonQAlarmText = [
-  "*<https://console.aws.amazon.com/cloudwatch/home#alarmsV2:alarm/qm-fleet-http-error-rate|:rotating_light: CloudWatch Alarm | qm-fleet-http-error-rate | us-west-2 | Account: 111111111111>*",
-  "*Latest Update*: :rotating_light: Alarm qm-fleet-http-error-rate is in ALARM state",
+  "*<https://console.aws.amazon.com/cloudwatch/home#alarmsV2:alarm/app-http-error-rate|:rotating_light: CloudWatch Alarm | app-http-error-rate | us-west-2 | Account: 111111111111>*",
+  "*Latest Update*: :rotating_light: Alarm app-http-error-rate is in ALARM state",
   "Threshold Crossed: 2 out of the last 3 datapoints were greater than or equal to the threshold (5.0).",
 ].join("\n");

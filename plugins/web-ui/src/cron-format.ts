@@ -1,9 +1,10 @@
 import { addDays, isSameDay } from "date-fns";
 import { TZDate } from "@date-fns/tz";
+import { nextIntervalSlot } from "../../chassis/src/cron.ts";
 import { relTime } from "./ui.ts";
 
 export interface CronTimingView {
-  schedule: { everyMs?: number; firstFireAt?: number; cron?: string; timezone?: string };
+  schedule: { everyMs?: number; until?: number; firstFireAt?: number; cron?: string; timezone?: string };
   enabled: boolean;
   archived?: boolean;
   createdAt: number;
@@ -11,23 +12,31 @@ export interface CronTimingView {
   nextFireAt?: number;
 }
 
+const INTERVAL_UNITS: Array<[number, string]> = [
+  [604_800_000, "week"],
+  [86_400_000, "day"],
+  [3_600_000, "hour"],
+  [60_000, "minute"],
+];
+
+const wholeUnit = (ms: number) => INTERVAL_UNITS.find(([size]) => ms >= size && ms % size === 0);
+
 function humanizeCronInterval(ms: number): string {
-  const units: Array<[number, string]> = [
-    [604_800_000, "w"],
-    [86_400_000, "d"],
-    [3_600_000, "h"],
-    [60_000, "m"],
-  ];
-  for (const [size, label] of units) {
-    if (ms >= size && ms % size === 0) return `${ms / size}${label}`;
-  }
+  const unit = wholeUnit(ms);
+  if (unit) return `${ms / unit[0]}${unit[1][0]}`;
   if (ms >= 60_000) return `${(ms / 60_000).toFixed(1).replace(/\.0$/, "")}m`;
   return `${Math.round(ms / 1000)}s`;
 }
 
+function intervalEnd({ until }: CronTimingView["schedule"]): string {
+  return until == null ? "" : ` until ${formatCronDateTime(until)}`;
+}
+
 export function cronScheduleSummary(c: Pick<CronTimingView, "schedule">): string {
   if (c.schedule.cron) return `cron ${c.schedule.cron.trim().replace(/\s+/g, " ")}`;
-  return c.schedule.everyMs != null ? `every ${humanizeCronInterval(c.schedule.everyMs)}` : "one-time";
+  return c.schedule.everyMs != null
+    ? `every ${humanizeCronInterval(c.schedule.everyMs)}${intervalEnd(c.schedule)}`
+    : "one-time";
 }
 
 export function cronScheduleDetail(c: CronTimingView): string {
@@ -48,8 +57,7 @@ export function cronNextFire(c: CronTimingView): number | null {
   if (c.nextFireAt != null && Number.isFinite(c.nextFireAt)) return c.nextFireAt;
   if (c.schedule.cron) return null;
   if (c.lastFiredAt == null) return c.schedule.firstFireAt ?? c.createdAt;
-  if (c.schedule.everyMs == null) return null;
-  return c.lastFiredAt + c.schedule.everyMs;
+  return nextIntervalSlot(c.schedule, c.lastFiredAt) ?? null;
 }
 
 export function cronRunSummary(c: CronTimingView, now = Date.now()): string {
@@ -201,16 +209,10 @@ function clockTime(hour: number, minute: number): string {
 }
 
 function everyPhrase(ms: number): string {
-  const units: Array<[number, string]> = [
-    [604_800_000, "week"],
-    [86_400_000, "day"],
-    [3_600_000, "hour"],
-    [60_000, "minute"],
-  ];
-  for (const [size, unit] of units) {
-    if (ms >= size && ms % size === 0) return ms === size ? `Every ${unit}` : `Every ${ms / size} ${unit}s`;
-  }
-  return `Every ${humanizeCronInterval(ms)}`;
+  const unit = wholeUnit(ms);
+  if (!unit) return `Every ${humanizeCronInterval(ms)}`;
+  const [size, name] = unit;
+  return ms === size ? `Every ${name}` : `Every ${ms / size} ${name}s`;
 }
 
 export function describeSchedule(schedule: CronTimingView["schedule"]): string {
@@ -223,7 +225,7 @@ export function describeSchedule(schedule: CronTimingView["schedule"]): string {
     if (preset.kind === "weekdays") return `Weekdays at ${time}`;
     return `Every ${WEEKDAYS[preset.day]} at ${time}`;
   }
-  if (schedule.everyMs != null) return everyPhrase(schedule.everyMs);
+  if (schedule.everyMs != null) return everyPhrase(schedule.everyMs) + intervalEnd(schedule);
   return schedule.firstFireAt != null
     ? `Once, ${formatCronDateTime(schedule.firstFireAt, Date.now(), schedule.timezone)}`
     : "Once";

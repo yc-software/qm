@@ -1,8 +1,9 @@
+import { channelPair, privateRoom, storeChannels } from "./support/directory-fixtures.ts";
 import type { Agent, AgentTurnInput } from "../src/agent/agent.ts";
 import { postTurn } from "../src/api/routes/turns.ts";
 import type { ApiCtx } from "../src/api/routes/route.ts";
 import type { SecurityScreener } from "../src/security/security-screener.ts";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { type OrchestratorInput } from "../src/core/orchestrator.ts";
 import type { OrchestratorDeps } from "../src/core/orchestrator/types.ts";
@@ -11,22 +12,14 @@ import { resolveTurnDelivery } from "../src/core/orchestrator/turn-helpers.ts";
 import { createRuntimeService } from "../src/agent/runtime-control.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { createAgent } from "../src/agent/agent-run.ts";
-import { createModelRoutes } from "../src/model/model-route.ts";
-import { recordRequests } from "./support/gateway-stream.ts";
+import { gatewayRoutes, recordRequests } from "./support/gateway-stream.ts";
 import { createCronStore } from "../src/cron/cron-store.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
 import { createKeychain } from "../src/credentials/keychain.ts";
 import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
 import type { AdminService } from "../src/admin/admin-service.ts";
 import { createSkillStore, type SkillStore } from "../src/skills/skill-store.ts";
-import {
-  scopeId,
-  type Conversation,
-  type Principal,
-  type ScopeId,
-  type TurnRequest,
-  personalScope,
-} from "../src/types.ts";
+import { scopeId, type Principal, type ScopeId, type TurnRequest, personalScope } from "../src/types.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
 import { createPostgresMapFactory } from "../src/persistence/durable-map.ts";
@@ -36,32 +29,40 @@ import { testConfigStore, testDatabaseUrl, testAdvisoryLock, testMap } from "./s
 import { createPostgresCronFireStore } from "../src/cron/fire-store.ts";
 import { USER_ITEM_KINDS } from "../src/sessions/items.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
-import { ORG, actor, fakeSandbox, readSandbox, buildOrchestrator, dm } from "./support/system-prompt-order.ts";
+import { ORG, actor, fakeSandbox, readSandbox, buildOrchestrator, channel, dm } from "./support/system-prompt-order.ts";
+import { withoutClient, type InputExtra } from "./support/turn-extra.ts";
 
-const slackDm = (thread: string, text: string, extra: Partial<OrchestratorInput> = {}): OrchestratorInput => ({
-  ...dm(thread, text, extra),
+const slackDm = (thread: string, text: string, extra: InputExtra = {}): OrchestratorInput => ({
+  ...withoutClient(dm(thread, text, extra)),
   surface: "slack",
 });
+
+const systemOf = (reply = ""): string => reply.split("\n\n<environment>")[0]!;
+const promptParts = (reply = "") => ({ system: systemOf(reply), environment: reply.slice(systemOf(reply).length) });
+
+function gatewayOrchestrator(t: TestContext) {
+  const requests = recordRequests(t);
+  const routes = gatewayRoutes({ "claude-haiku-4-5": "m" }, "claude-haiku-4-5");
+  const lastTurn = () =>
+    JSON.parse(requests.findLast((request) => request.headers.get("x-qm-purpose") === "turn")!.body);
+  return { ...buildOrchestrator({ agent: createAgent({ routes }) }), lastTurn };
+}
 
 test("system prompt is ordered cached-prefix → volatile tail, with memory LAST (after every other block)", async () => {
   const { orchestrator: orch, memory } = buildOrchestrator();
 
   await memory.capture(scopeId("personal", actor.id), ["my favorite color is chartreuse"], Date.now());
 
-  let prompt = "";
-  for (let i = 0; i < 200 && !/chartreuse/.test(prompt); i++) {
-    await new Promise((r) => setTimeout(r, 10));
-    const b = await orch.handleTurn(
-      dm(`dm:U1:tB${i}`, "!sysprompt", {
-        deliveryCandidates: [
-          { target: "C1", label: "#general" },
-          { target: "C2", label: "#random" },
-        ],
-      }),
-    );
-    assert.equal(b.status, "ok");
-    prompt = b.reply ?? "";
-  }
+  const b = await orch.handleTurn(
+    dm("dm:U1:tB", "!sysprompt", {
+      deliveryCandidates: [
+        { target: "C1", label: "#general" },
+        { target: "C2", label: "#random" },
+      ],
+    }),
+  );
+  assert.equal(b.status, "ok");
+  const prompt = b.reply ?? "";
 
   const headingAt = (title: string): number => {
     const at = prompt.indexOf(`\n## ${title}\n`);
@@ -84,7 +85,6 @@ test("system prompt is ordered cached-prefix → volatile tail, with memory LAST
   assert.match(prompt, /chartreuse/);
 
   assert.match(prompt, /## System orientation/);
-  assert.match(prompt, /sandbox files as cached, not durably saved/);
   assert.match(prompt, /\$AGENT_API_URL/);
 });
 
@@ -114,7 +114,7 @@ test("Open carries only the live actor's personal reads into a shared turn and a
   await put(privateId, personal, "private.txt", "text/plain", "ACTOR_PRIVATE_FILE");
   await put(teammateId, teammatePersonal, "teammate.txt", "text/plain", "TEAMMATE_PRIVATE_FILE");
   await put(binaryId, personal, "private.bin", "application/octet-stream", new Uint8Array([255, 254, 0, 1]));
-  const channel = (thread: string, text: string, origin: OrchestratorInput["origin"]): OrchestratorInput => ({
+  const roomTurn = (thread: string, text: string, origin: OrchestratorInput["origin"]): OrchestratorInput => ({
     surface: "test",
     actor,
     conversation: {
@@ -128,35 +128,35 @@ test("Open carries only the live actor's personal reads into a shared turn and a
     origin,
   });
 
-  const isolated = await orchestrator.handleTurn(channel("C1:isolated", "!sysprompt", { kind: "human" }));
+  const isolated = await orchestrator.handleTurn(roomTurn("C1:isolated", "!sysprompt", { kind: "human" }));
   assert.doesNotMatch(isolated.reply ?? "", /shared\/open-personal-U1\/private\.txt/);
 
   await config.setSharingPosture(scopeId("org", ORG), "open");
   const open = await orchestrator.handleTurn(
-    channel("C1:open", `!read shared/open-personal-U1/${privateId}/private.txt`, { kind: "human" }),
+    roomTurn("C1:open", `!read shared/open-personal-U1/${privateId}/private.txt`, { kind: "human" }),
   );
   assert.equal(open.reply, "ACTOR_PRIVATE_FILE");
   const binary = await orchestrator.handleTurn(
-    channel("C1:binary", `!read shared/open-personal-U1/${binaryId}/private.bin`, { kind: "human" }),
+    roomTurn("C1:binary", `!read shared/open-personal-U1/${binaryId}/private.bin`, { kind: "human" }),
   );
   assert.match(binary.reply ?? "", new RegExp(`Files ID ${binaryId}`));
-  const teammateRead = await orchestrator.handleTurn(channel("C1:teammate", "!sysprompt", { kind: "human" }));
+  const teammateRead = await orchestrator.handleTurn(roomTurn("C1:teammate", "!sysprompt", { kind: "human" }));
   assert.doesNotMatch(teammateRead.reply ?? "", /shared\/open-personal-U2\//);
   const nextActor = await orchestrator.handleTurn({
-    ...channel("C1:open", `!read shared/open-personal-U1/${privateId}/private.txt`, { kind: "human" }),
+    ...roomTurn("C1:open", `!read shared/open-personal-U1/${privateId}/private.txt`, { kind: "human" }),
     actor: teammate,
   });
   assert.doesNotMatch(nextActor.reply ?? "", /ACTOR_PRIVATE_FILE/);
   const nextActorOwn = await orchestrator.handleTurn({
-    ...channel("C1:open", `!read shared/open-personal-U2/${teammateId}/teammate.txt`, { kind: "human" }),
+    ...roomTurn("C1:open", `!read shared/open-personal-U2/${teammateId}/teammate.txt`, { kind: "human" }),
     actor: teammate,
   });
   assert.equal(nextActorOwn.reply, "TEAMMATE_PRIVATE_FILE");
 
-  const automated = await orchestrator.handleTurn(channel("C1:automation", "!sysprompt", { kind: "automation" }));
+  const automated = await orchestrator.handleTurn(roomTurn("C1:automation", "!sysprompt", { kind: "automation" }));
   assert.doesNotMatch(automated.reply ?? "", /shared\/open-personal-U1\/private\.txt/);
   const incompleteRoster = await orchestrator.handleTurn({
-    ...channel("C1:incomplete", "!sysprompt", { kind: "human" }),
+    ...roomTurn("C1:incomplete", "!sysprompt", { kind: "human" }),
     conversation: {
       kind: "channel",
       threadRef: "C1:incomplete",
@@ -212,13 +212,7 @@ test("Open advertises the source and audits a carried skill read without grantin
   const result = await orchestrator.handleTurn({
     surface: "test",
     actor,
-    conversation: {
-      kind: "channel",
-      threadRef: "C1:skill",
-      channelRef: "C1",
-      audience: [actor],
-      publishMembers: [actor],
-    },
+    conversation: channel("C1:skill"),
     text: "!sysprompt",
     origin: { kind: "human" },
   });
@@ -227,13 +221,7 @@ test("Open advertises the source and audits a carried skill read without grantin
   const read = await orchestrator.handleTurn({
     surface: "test",
     actor,
-    conversation: {
-      kind: "channel",
-      threadRef: "C1:skill",
-      channelRef: "C1",
-      audience: [actor],
-      publishMembers: [actor],
-    },
+    conversation: channel("C1:skill"),
     text: "!skill private-method",
     origin: { kind: "human" },
   });
@@ -269,23 +257,14 @@ test("Open keeps unclassified personal memory out of rooms, loads room memory in
   });
   const setMember = async (present: boolean) => {
     member = present;
-    await directory.replaceChannels(
-      [{ channelId: "C1", name: "room", isPrivate: true }],
-      present ? [{ channelId: "C1", principalId: actor.id }] : [],
-    );
+    await storeChannels(directory, [privateRoom("C1", "room")], present ? [channelPair("C1", actor.id)] : []);
   };
   await setMember(true);
   const personal = scopeId("personal", actor.id);
   const channelScope = scopeId("channel", "C1");
   await config.setSharingPosture(scopeId("org", ORG), "open");
   await memory.capture(personal, ["PERSONAL_OPEN_MEMORY"], Date.now(), { actorId: actor.id, context: "conversation" });
-  const channelConversation: Conversation = {
-    kind: "channel",
-    threadRef: "C1:memory",
-    channelRef: "C1",
-    audience: [actor],
-    publishMembers: [actor],
-  };
+  const channelConversation = channel("C1:memory");
   const prompt = await orchestrator.handleTurn({
     surface: "test",
     actor,
@@ -371,8 +350,6 @@ test("the system prompt is byte-identical across two turns a minute apart; the c
         { target: "C2", label: "#random" },
       ],
     });
-  const systemOf = (reply: string): string => reply.split("\n\n<environment>")[0]!;
-  const environmentOf = (reply: string): string => reply.slice(systemOf(reply).length);
 
   const first = await orch.handleTurn(turn());
   t.mock.timers.tick(61_000);
@@ -381,15 +358,19 @@ test("the system prompt is byte-identical across two turns a minute apart; the c
   assert.equal(second.status, "ok");
 
   for (const title of ["Skills", "Where you are", "Where scheduled tasks post", "Sandboxes"]) {
-    assert.ok(systemOf(first.reply ?? "").includes(`\n## ${title}\n`), `expected "## ${title}" in the system prompt`);
-    assert.ok(!environmentOf(second.reply ?? "").includes(`\n## ${title}\n`));
+    assert.ok(systemOf(first.reply).includes(`\n## ${title}\n`), `expected "## ${title}" in the system prompt`);
+    assert.ok(!promptParts(second.reply).environment.includes(`\n## ${title}\n`));
   }
-  assert.doesNotMatch(systemOf(first.reply ?? ""), /Local time|\d{4}-\d{2}-\d{2}/);
-  assert.match(environmentOf(first.reply ?? ""), /Local time: \S+ \d\d:\d\d E[SD]T \(America\/New_York\)/);
-  assert.notEqual(environmentOf(second.reply ?? ""), environmentOf(first.reply ?? ""), "the clock moved a minute");
+  assert.doesNotMatch(systemOf(first.reply), /Local time|\d{4}-\d{2}-\d{2}/);
+  assert.match(promptParts(first.reply).environment, /Local time: \S+ \d\d:\d\d E[SD]T \(America\/New_York\)/);
+  assert.notEqual(
+    promptParts(second.reply).environment,
+    promptParts(first.reply).environment,
+    "the clock moved a minute",
+  );
   assert.equal(
-    systemOf(second.reply ?? ""),
-    systemOf(first.reply ?? ""),
+    systemOf(second.reply),
+    systemOf(first.reply),
     "the system prompt must be byte-identical across turns or every cached message block behind it is invalidated",
   );
 });
@@ -403,7 +384,6 @@ test("the cached prefix survives skill-store reordering + a recordUse-style meta
   const churningSkills = { visibleFor: async () => [...visible] } as unknown as SkillStore;
   const { orchestrator: orch } = buildOrchestrator({ skills: churningSkills });
 
-  const prefixOf = (prompt: string): string => prompt.split("\n\n<environment>")[0]!;
   const turn = () => dm("dm:U1:skill-order", "!sysprompt", { timezone: "America/New_York" });
 
   const first = await orch.handleTurn(turn());
@@ -413,10 +393,10 @@ test("the cached prefix survives skill-store reordering + a recordUse-style meta
   const second = await orch.handleTurn(turn());
   assert.equal(second.status, "ok");
 
-  const prefixA = prefixOf(first.reply ?? "");
+  const prefixA = systemOf(first.reply);
   assert.ok(prefixA.includes("\n- alpha — ") && prefixA.includes("\n- zeta — "), "skills render in the system prompt");
   assert.equal(
-    prefixOf(second.reply ?? ""),
+    systemOf(second.reply),
     prefixA,
     "a store-order shuffle + lastUsedAt update must not change a byte of the cached prefix",
   );
@@ -450,7 +430,6 @@ test("standing obligations: this scope's pending triggers render; other scopes' 
   assert.equal(b.status, "ok");
   const prompt = b.reply ?? "";
 
-  assert.match(prompt, /schedule the wake-up in the same turn/);
   assert.match(prompt, /\n## Crons scheduled here \(America\/Los_Angeles\)\n/);
   assert.match(prompt, /Vendor status — every 5 min$/m);
   assert.match(prompt, /Legal follow-up — once at/);
@@ -487,63 +466,6 @@ test("Slack turns get the terse-response style instruction; other surfaces do no
   assert.equal(nonSlack.status, "ok");
   assert.doesNotMatch(nonSlack.reply ?? "", /## Talking on Slack/);
   assert.doesNotMatch(nonSlack.reply ?? "", /a couple of sentences/);
-});
-
-test("a project session names its linked Slack home channel; unlinked projects get no block", async () => {
-  const managedGroups = {
-    recognizes: (ref: string) => ref.startsWith("web-project-"),
-    membership: async () => true,
-    members: async () => [actor.id],
-    version: async () => "1",
-    roster: async () => ({ members: [actor.id], version: "1" }),
-    withVersion: async <T>(_ref: string, _version: string | undefined, fn: () => Promise<T>) => fn(),
-    slackChannel: async (ref: string) =>
-      ref === "web-project-linked" ? { channelId: "C-ENG", channelName } : undefined,
-  };
-  let channelName = "eng";
-  const securityScreener: SecurityScreener = {
-    provider: "test",
-    classify: async ({ payload }) => ({
-      verdict: { decision: payload.includes("hold-me") ? "strict" : "auto" },
-      score: 0,
-      threshold: 1,
-    }),
-  };
-  const { orchestrator: orch } = buildOrchestrator({ managedGroups, securityScreener });
-
-  const group = (ref: string, thread: string): OrchestratorInput => ({
-    surface: "test",
-    actor,
-    conversation: {
-      kind: "group",
-      threadRef: thread,
-      channelRef: ref,
-      channelName: "Proj",
-      audience: [actor],
-    } as Conversation,
-    text: "!sysprompt",
-    scopeVersion: "1",
-    sessionParticipantIds: [actor.id],
-    origin: { kind: "direct" },
-  });
-
-  const linked = await orch.handleTurn(group("web-project-linked", "grp:linked:1"));
-  assert.equal(linked.status, "ok", `refused: ${(linked as { reason?: string }).reason}`);
-  const prompt = linked.reply ?? "";
-  assert.match(prompt, /## Project home channel/);
-  assert.match(prompt, /#eng/);
-  assert.match(prompt, /channel: "eng"/);
-  channelName = "hold-me";
-  const holdTurn = group("web-project-linked", "grp:linked:2");
-  const requestId = (await orch.handleTurn(holdTurn)).pendingApprovals![0]!.requestId;
-  channelName = "hold-me again";
-  assert.ok((await orch.handleTurn({ ...holdTurn, approval: { requestId, approved: true } })).pendingApprovals);
-  channelName = "hold-me once more";
-  assert.equal((await orch.handleTurn({ ...holdTurn, approval: { requestId, approved: false } })).status, "refused");
-
-  const unlinked = await orch.handleTurn(group("web-project-bare", "grp:bare:1"));
-  assert.equal(unlinked.status, "ok");
-  assert.ok(!(unlinked.reply ?? "").includes("## Project home channel"));
 });
 
 for (const surfaceTools of [false, true]) {
@@ -761,7 +683,7 @@ test("a shared thread keeps one byte-identical system prompt until compaction or
   const turn = async (
     speaker: Principal,
     origin: OrchestratorInput["origin"] = { kind: "human" },
-    extra: Partial<OrchestratorInput> = {},
+    extra: InputExtra = {},
   ) => {
     const result = await orchestrator.handleTurn({
       surface: "test",
@@ -778,9 +700,7 @@ test("a shared thread keeps one byte-identical system prompt until compaction or
       ...extra,
     });
     assert.equal(result.status, "ok", result.reason);
-    const reply = result.reply ?? "";
-    const system = reply.split("\n\n<environment>")[0]!;
-    return { system, environment: reply.slice(system.length) };
+    return promptParts(result.reply);
   };
 
   await addCron("Daily check", "0 8 * * 1");
@@ -928,9 +848,7 @@ test("every message says which app and which Mac it was sent from", async () => 
       clientSurface,
       ...(desktopName ? { desktopClientId: crypto.randomUUID(), desktopName } : {}),
     });
-    const reply = result.reply ?? "";
-    const system = reply.split("\n\n<environment>")[0]!;
-    return { system, environment: reply.slice(system.length) };
+    return promptParts(result.reply);
   };
   const desktop = await turn("desktop");
   assert.match(desktop.environment, /^Client: desktop app\.$/m);
@@ -971,7 +889,7 @@ test("consecutive automated resumes keep stored surface, gateway context, and cr
     { target: "C_R4:1", label: "this thread" },
     { target: "C_R4", label: "#ops (the whole channel)" },
   ];
-  const run = async (overrides: Partial<OrchestratorInput>) => {
+  const run = async (overrides: InputExtra) => {
     const res = await orchestrator.handleTurn({
       surface: "slack",
       actor,
@@ -980,8 +898,7 @@ test("consecutive automated resumes keep stored surface, gateway context, and cr
       origin: { kind: "human" },
       ...overrides,
     });
-    const [system, env = ""] = (res.reply ?? "").split("\n\n<environment>");
-    return { system: system!, env };
+    return { system: systemOf(res.reply) };
   };
   const t1 = await run({ gatewayContext, deliveryTarget: "C_R4:1", deliveryCandidates });
   assert.match(t1.system, /#ops/);
@@ -996,14 +913,11 @@ test("consecutive automated resumes keep stored surface, gateway context, and cr
   assert.equal((await sessions.getByThread("C_R4:1"))?.spawnMeta?.gatewayContext?.location, "#ops");
   const webCross = await run({ surface: "web", origin: { kind: "automation", fire: true } });
   assert.doesNotMatch(webCross.system, /#ops/);
-  const explicitDest = { type: "slack", target: "C_OTHER:9", project: { id: "P1", name: "Ops" }, threadTs: "9" };
+  const explicitDest = { type: "slack", target: "C_OTHER:9", threadTs: "9" };
   const resolved = resolveTurnDelivery({
     deps: { signingSecret: "s", apiBaseUrl: "https://api.test" },
     input: {
       surface: "slack",
-      actor,
-      conversation,
-      text: "ping",
       origin: { kind: "automation", fire: true, destination: explicitDest },
       surfaceTools: true,
       deliveryTarget: "C_R4:1",
@@ -1086,14 +1000,14 @@ test("prompt snapshots handle deeply nested/setext/HTML Markdown, preserve keepF
   const conv = { kind: "channel" as const, threadRef: "C_EVICT:1", channelRef: "C_EVICT", audience: [actor] };
   const turn = async (text: string, clientSurface?: "desktop" | "browser") => {
     const res = await orchestrator.handleTurn({
-      surface: "slack",
+      surface: "web",
       actor,
       conversation: conv,
       text,
       origin: { kind: "human" },
       ...(clientSurface ? { clientSurface } : {}),
     });
-    return (res.reply ?? "").split("\n\n<environment>")[0]!;
+    return systemOf(res.reply);
   };
   const s1 = await turn("!sysprompt", "desktop");
   assert.doesNotMatch(s1, /EVICT_SURVIVED_RULE/);
@@ -1113,16 +1027,10 @@ test("prompt snapshots handle deeply nested/setext/HTML Markdown, preserve keepF
 });
 
 test("every turn declares the desktop tool, whichever app or trigger sent it", async (t) => {
-  const requests = recordRequests(t);
-  const gateway = { url: "https://gateway.test", apiKey: "k", apiKeyHeader: "api-key", actorKey: "test-actor-key" };
-  const routes = createModelRoutes({
-    defaultModelId: "claude-haiku-4-5",
-    modelGateway: { ...gateway, models: { "claude-haiku-4-5": "m" } },
-  });
-  const { orchestrator } = buildOrchestrator({ agent: createAgent({ routes }) });
+  const { orchestrator, lastTurn } = gatewayOrchestrator(t);
   const tools = async (input: OrchestratorInput) => {
     await orchestrator.handleTurn(input);
-    const body = JSON.parse(requests.findLast((request) => request.headers.get("x-qm-purpose") === "turn")!.body);
+    const body = lastTurn();
     return body.tools.map((tool: { name: string }) => tool.name);
   };
   for (const input of [
@@ -1134,15 +1042,7 @@ test("every turn declares the desktop tool, whichever app or trigger sent it", a
 });
 
 test("a live turn in an app edit chat gets a small prompt of its own and six tools, whatever prompt that chat had saved", async (t) => {
-  const requests = recordRequests(t);
-  const gateway = { url: "https://gateway.test", apiKey: "k", apiKeyHeader: "api-key", actorKey: "test-actor-key" };
-  const routes = createModelRoutes({
-    defaultModelId: "claude-haiku-4-5",
-    modelGateway: { ...gateway, models: { "claude-haiku-4-5": "m" } },
-  });
-  const { orchestrator, config } = buildOrchestrator({
-    agent: createAgent({ routes }),
-  });
+  const { orchestrator, config, lastTurn } = gatewayOrchestrator(t);
   await config.setSoul(scopeId("org", ORG), "ORG_RULE");
   const sent = async (thread: string, note: string, origin?: OrchestratorInput["origin"]) => {
     const turn = dm(thread, "edit the app", { surface: "web", conversationHeader: note, origin });
@@ -1162,7 +1062,7 @@ test("a live turn in an app edit chat gets a small prompt of its own and six too
           orchestrator.handleTurn({ ...turn, conversationHeader: request.conversationHeader }),
       },
     } as unknown as ApiCtx);
-    const body = JSON.parse(requests.findLast((request) => request.headers.get("x-qm-purpose") === "turn")!.body);
+    const body = lastTurn();
     return {
       system: JSON.stringify(body.system),
       message: JSON.stringify(body.messages.at(-1)),

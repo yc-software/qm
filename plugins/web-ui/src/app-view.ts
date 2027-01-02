@@ -45,10 +45,6 @@ export function appActionView(targetId: string, currentView: string, activeId?: 
   return activeId === targetId ? "target" : "other";
 }
 
-export function appListRefreshCanRedraw(activeId?: string): boolean {
-  return !activeId;
-}
-
 export function appCanManage(d: AppView): boolean {
   return d.permission === "write";
 }
@@ -59,10 +55,6 @@ export function appContextScope(d: AppView): string | undefined {
 
 export function appInScope(d: AppView, scope: string | null): boolean {
   return !scope || d.createdInScope === scope || d.ownerScopeId === scope;
-}
-
-export function appArchiveUndoAvailable(toastApp: AppView): boolean {
-  return toastApp.status === "archived";
 }
 
 export function appAfterRestore(requested: AppView, response?: AppView, refreshed?: AppView): AppView {
@@ -135,15 +127,4 @@ export function filterApps(
         return (a.status ?? "unknown").localeCompare(b.status ?? "unknown") || appTitle(a).localeCompare(appTitle(b));
       return appLatestAt(b) - appLatestAt(a) || appTitle(a).localeCompare(appTitle(b));
     });
-}
-
-export function friendlyPrincipal(principal: string | undefined): string {
-  const local = (principal ?? "").split("@")[0]!.trim();
-  if (!local) return "Unknown owner";
-  if (local.includes(":")) return "Unknown person";
-  return local
-    .split(/[._-]+/)
-    .filter(Boolean)
-    .map((part) => part.charAt(0).toLocaleUpperCase() + part.slice(1))
-    .join(" ");
 }

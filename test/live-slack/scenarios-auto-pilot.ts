@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
 import pg from "pg";
-import { assert, type Scenario } from "./harness.ts";
-import { sleep, type SlackMessage } from "./slack.ts";
-import { buttons, click, waitFor } from "./scenarios-credential-approval.ts";
+import { assert, buttons, click, principalOf, waitFor, type Scenario } from "./harness.ts";
+import type { SlackMessage } from "./slack.ts";
+import { sleep } from "../../src/util/async.ts";
 
 async function withDb<T>(fn: (db: pg.Client) => Promise<T>): Promise<T> {
   const db = new pg.Client({ connectionString: process.env.DATABASE_URL });
@@ -31,7 +31,7 @@ export const autoPilotScenarios: Scenario[] = [
       const env = ctx.env;
       const asker = ctx.actor("alice");
       const stranger = ctx.actor("bob");
-      const principal = (await env.core.resolveDirectory(asker.handle)).members[0]?.principalId ?? asker.userId;
+      const principal = await principalOf(env, asker);
       await env.core.putScopeResource("feature-flags", {
         featureName: "auto_pilot",
         scopeId: `personal:${principal}`,
@@ -109,7 +109,7 @@ export const autoPilotScenarios: Scenario[] = [
     async run(ctx) {
       const env = ctx.env;
       const asker = ctx.actor("alice");
-      const principal = (await env.core.resolveDirectory(asker.handle)).members[0]?.principalId ?? asker.userId;
+      const principal = await principalOf(env, asker);
       await env.core.putScopeResource("feature-flags", {
         featureName: "auto_pilot",
         scopeId: `personal:${principal}`,

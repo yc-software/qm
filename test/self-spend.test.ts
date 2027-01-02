@@ -1,3 +1,13 @@
+import {
+  channelPair,
+  groupPair,
+  privateRoom,
+  publicRoom,
+  seedChannels,
+  seedGroups,
+  seedMembers,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { testTenant } from "./support/test-tenant.ts";
 
@@ -35,20 +45,11 @@ async function start(options: { secret?: string } = {}) {
     : createInsecureTestServer(built.app, testCore(built));
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  await built.app.upsertDirectory([
-    { principalId: "alice", displayName: "Alice", type: "internal" },
-    { principalId: "bob", displayName: "Bob", type: "internal" },
-  ]);
-  await built.app.upsertChannels(
-    [
-      { channelId: "C1", name: "general", isPrivate: false },
-      { channelId: "P1", name: "bobs-room", isPrivate: true },
-      { channelId: "P2", name: "alices-room", isPrivate: true },
-    ],
-    [
-      { channelId: "P1", principalId: "bob" },
-      { channelId: "P2", principalId: "alice" },
-    ],
+  await seedMembers(built.app, [testMember("alice", "Alice"), testMember("bob", "Bob")]);
+  await seedChannels(
+    built.app,
+    [publicRoom("C1", "general"), privateRoom("P1", "bobs-room"), privateRoom("P2", "alices-room")],
+    [channelPair("P1", "bob"), channelPair("P2", "alice")],
   );
   const cron = (owner: string, ownerScopeId: string, extra: Partial<Cron> = {}) =>
     built.app.createCron({
@@ -78,13 +79,8 @@ test("self spend: your personal scope plus the shared scopes you can see, nothin
     await bill(sessions, "ch:C1:t1", "channel", scopeId("channel", "C1"), { costUsd: 3 });
     await bill(sessions, "ch:P1:t1", "channel", scopeId("channel", "P1"), { costUsd: 4 });
     await bill(sessions, "ch:P2:t1", "channel", scopeId("channel", "P2"), { costUsd: 5 });
-    const project = (await s.built.app.createProject("alice", "Launch"))!;
-    await bill(sessions, "web:alice:launch", "group", project.scopeId, { costUsd: 6 });
-    await s.built.app.upsertGroups([
-      { groupId: "G1", principalId: "alice" },
-      { groupId: "G1", principalId: "bob" },
-      { groupId: "G2", principalId: "bob" },
-    ]);
+
+    await seedGroups(s.built.app, [groupPair("G1", "alice"), groupPair("G1", "bob"), groupPair("G2", "bob")]);
     for (const [group, costUsd] of [
       ["G1", 7],
       ["G2", 8],
@@ -106,13 +102,12 @@ test("self spend: your personal scope plus the shared scopes you can see, nothin
       body.scopes.map((e: any) => [e.scopeId, e.displayName, e.costUsd]),
       [
         ["group:G1", "", 7],
-        [project.scopeId, "Launch", 6],
         ["channel:P2", "alices-room", 5],
         ["channel:C1", "general", 3],
       ],
       "a group DM you posted in but have since left is not yours to see",
     );
-    assert.equal(body.org.costUsd, 23);
+    assert.equal(body.org.costUsd, 17);
     assert.deepEqual(
       body.series.flatMap((p: any) => p.people.map((x: any) => x.principalId)),
       ["alice", null],
@@ -156,10 +151,7 @@ test("self spend: your crons are split from the crons others made that you can s
       for (const cron of [yours, yoursInChannel, shared, toYou, bobsOwn, bobsPrivate, bobsGroup])
         await s.built.app.deleteCron(cron.id, { actorId: cron.owner });
     });
-    await s.built.app.upsertGroups([
-      { groupId: "G1", principalId: "alice" },
-      { groupId: "G1", principalId: "bob" },
-    ]);
+    await seedGroups(s.built.app, [groupPair("G1", "alice"), groupPair("G1", "bob")]);
     const fire = (cron: Cron, scope: string, type: "dm" | "channel" | "group", costUsd: number) =>
       bill(sessions, `cron:${cron.id}:fire:abc123`, type, scope, { costUsd });
     await fire(yours, personalScope("alice"), "dm", 0.5);

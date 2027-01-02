@@ -145,7 +145,7 @@ final class NativeWorkPresentationTests: XCTestCase {
       ).last?.status)
   }
 
-  func testCompletedAndFailedActivityKeepDistinctSummaries() async throws {
+  func testCompletedAndFailedActivityKeepDistinctSummaries() throws {
     let items = try JSONDecoder().decode(
       [Item].self,
       from: Data(
@@ -164,45 +164,6 @@ final class NativeWorkPresentationTests: XCTestCase {
       NativeTimelineActivityGroup(section: $0, client: client, user: "test", disclosure: disclosure)
     }
     XCTAssertEqual(groups.map(\.title), ["Searched, ran commands", "Ran commands · 1 failed"])
-    groups[0].expanded.wrappedValue = true
-    let scene = try XCTUnwrap(
-      UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-    let previous = scene.keyWindow
-    let window = UIWindow(windowScene: scene)
-    window.overrideUserInterfaceStyle = .light
-    window.rootViewController = UIHostingController(
-      rootView: NavigationStack {
-        ScrollView {
-          VStack(alignment: .leading, spacing: 20) {
-            Text("I’ll check the available tools and data first.")
-            groups[0]
-            groups[1]
-            Text("The internal directory isn’t available. I’ll check the public project notes.")
-            NativeTimelineActivityGroup(
-              section: .init(id: "thinking", items: [], runID: "next", status: .working),
-              client: client, user: "test", disclosure: disclosure)
-          }
-          .padding(20)
-        }
-        .foregroundStyle(QMTheme.ink)
-        .background(QMTheme.paper)
-        .navigationTitle("Launch plan").navigationBarTitleDisplayMode(.inline)
-      })
-    window.makeKeyAndVisible()
-    defer {
-      window.isHidden = true
-      window.rootViewController = nil
-      previous?.makeKey()
-    }
-    try await Task.sleep(for: .milliseconds(400))
-    window.layoutIfNeeded()
-    let image = UIGraphicsImageRenderer(size: window.bounds.size).image { _ in
-      window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-    }
-    let attachment = XCTAttachment(image: image)
-    attachment.name = "Activity presentation"
-    attachment.lifetime = .keepAlways
-    add(attachment)
   }
 
   func testReadOnlyWorkFeedbackDistinguishesWaitingAndWorking() {

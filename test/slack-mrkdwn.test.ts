@@ -4,20 +4,16 @@ import {
   decodeSlackEntities,
   toSlackMrkdwn,
   slackSectionBlocks,
-  resolveMentionsInText,
   neutralizeMassMentions,
   neutralizeMentions,
   wireMentionKeys,
   setMentionIndex,
   inlineCode,
 } from "../src/slack/lib.ts";
-import { resolveMentions } from "../src/slack/mrkdwn.ts";
+import { mentionedUserIds, resolveMentions } from "../src/slack/mrkdwn.ts";
 
-test("inlineCode clamps long text and neutralizes backticks", () => {
-  const clamped = inlineCode("`echo hi`" + "y".repeat(60000));
-  assert.ok(clamped.length <= 2005, `clamped to ${clamped.length} chars`);
-  assert.match(clamped, /^`'echo hi'/);
-  assert.match(clamped, /\.\.\.`$/);
+test("inlineCode neutralizes backticks and keeps the text whole", () => {
+  assert.equal(inlineCode("`echo hi`" + "y".repeat(3)), "`'echo hi'yyy`");
 });
 
 test("decodeSlackEntities", () => {
@@ -44,6 +40,11 @@ test("toSlackMrkdwn: links [text](url) → <url|text>, images too", () => {
   assert.equal(toSlackMrkdwn("see [GitHub](https://github.com)"), "see <https://github.com|GitHub>");
   assert.equal(toSlackMrkdwn("[plain](https://x.io)"), "<https://x.io|plain>");
   assert.equal(toSlackMrkdwn("![alt](https://x.io/a.png)"), "<https://x.io/a.png|alt>");
+  assert.equal(toSlackMrkdwn("[`git restore`](https://x.io/r)"), "<https://x.io/r|`git restore`>");
+  assert.equal(toSlackMrkdwn("[Foo](https://x.io/Foo_(bar))"), "<https://x.io/Foo_(bar)|Foo>");
+  assert.equal(toSlackMrkdwn("\\[not a link](https://x.io)"), "\\[not a link](<https://x.io>)");
+  assert.equal(toSlackMrkdwn("[\\[qm\\] fix](https://x.io/1)"), "<https://x.io/1|[qm] fix>");
+  assert.equal(toSlackMrkdwn("[[qm] fix](https://x.io/2)"), "<https://x.io/2|[qm] fix>");
 });
 
 test("toSlackMrkdwn: bold-wrapped bare URL keeps the * outside the link (the device-code bug)", () => {
@@ -133,16 +134,6 @@ test("slackSectionBlocks splits long replies below Slack's section limit", () =>
   const blocks = slackSectionBlocks("x".repeat(7_000));
   assert.equal(blocks.length, 3);
   assert.ok(blocks.every((block) => (block.text as { text: string }).text.length <= 2_900));
-});
-
-test("resolveMentionsInText: plain, labeled, unknown, multiple", () => {
-  const lookup = (id: string): string | undefined => ({ U1: "jordan", U2: "avery" })[id];
-  assert.equal(resolveMentionsInText("hey <@U1>", lookup), "hey @jordan");
-  assert.equal(resolveMentionsInText("hey <@U1|Jordan Label>", lookup), "hey @Jordan Label");
-  assert.equal(resolveMentionsInText("ping <@U9>", lookup), "ping @U9");
-  assert.equal(resolveMentionsInText("ping <@U9|Nobody>", lookup), "ping @Nobody");
-  assert.equal(resolveMentionsInText("<@U1> and <@U2> and <@U3>", lookup), "@jordan and @avery and @U3");
-  assert.equal(resolveMentionsInText("no mentions", lookup), "no mentions");
 });
 
 test("toSlackMrkdwn disarms encoded mass mentions outside code, leaves real mentions alone", () => {
@@ -261,6 +252,7 @@ test("wire mentions can be disarmed wholesale or only for the identities another
   const text = "hey <@U1|ada> and <@U2>, <!here> <!channel|channel> <!subteam^S9|@eng> <!subteam^S8>";
   assert.equal(neutralizeMentions(text), "hey @ada and @U2, @\u200bhere @\u200bchannel @eng @S8");
   assert.deepEqual([...wireMentionKeys("<@U1|ada> <!HERE> <!subteam^S9|@eng> <@U1>")], ["@u1", "!here", "!subteam^s9"]);
+  assert.deepEqual(mentionedUserIds("<@U1> <@W2|x> <@B3> <@u4_x> <!here>"), ["U1", "W2", "B3", "u4_x"]);
   assert.equal(
     neutralizeMentions(text, wireMentionKeys("<@U2> <!here>")),
     "hey <@U1|ada> and @U2, @\u200bhere <!channel|channel> <!subteam^S9|@eng> <!subteam^S8>",
@@ -277,17 +269,16 @@ test("a label-less wire mention is disarmed to the person's name when the direct
 });
 
 test("pathological inline markdown and mention floods stay linear-time", () => {
-  const untouched = ["[".repeat(60_000), "**a ".repeat(25_000), "~~~~" + "\t\t~~x".repeat(12_000)];
+  const brackets = ["[".repeat(60_000), "\\[".repeat(60_000), "[\\]".repeat(60_000), "[a]".repeat(60_000)];
+  const untouched = [...brackets, "**a ".repeat(25_000), "~~~~" + "\t\t~~x".repeat(12_000)];
   const heading = "#\tx" + "\t".repeat(60_000) + "\tx\n";
   const started = performance.now();
   for (const text of untouched) assert.equal(toSlackMrkdwn(text), text);
+  const forged = Array.from({ length: 40 }, (_, i) => "`" + `\u0000${i}\u0000`.repeat(2) + "`").join(" ");
+  assert.equal(toSlackMrkdwn(forged), forged.replaceAll("\u0000", ""));
   assert.equal(toSlackMrkdwn(heading), `*${heading.slice(2, -1)}*\n`);
   assert.equal(neutralizeMentions("<@UU|".repeat(12_000)), `${"@UU".repeat(11_999)}<@UU|`);
   assert.equal(neutralizeMassMentions("<!here|".repeat(8_000)), `${"@\u200bhere".repeat(7_999)}<!here|`);
-  assert.equal(
-    resolveMentionsInText("<@U1|".repeat(12_000), () => undefined),
-    `${"@U1".repeat(11_999)}<@U1|`,
-  );
   assert.equal(resolveMentions("<@U1|".repeat(12_000), new Map([["U1", "ann"]])), `${"@ann".repeat(11_999)}<@U1|`);
   const elapsed = performance.now() - started;
   assert.ok(elapsed < 1_000, `pathological inline markdown took ${Math.round(elapsed)}ms`);
@@ -297,10 +288,6 @@ test("a mention token nested inside another token's label cannot re-form a live 
   assert.equal(toSlackMrkdwn("<!here|<!channel>>"), "@\u200bhere@\u200bchannel>");
   assert.equal(neutralizeMassMentions("<!channel|<!here|x>>"), "@\u200bchannel@\u200bhere>");
   assert.equal(neutralizeMentions("<@U123|<@U456>>"), "@U123@U456>");
-  assert.equal(
-    resolveMentionsInText("<@U1|<@U2>>", () => undefined),
-    "@U1@U2>",
-  );
   assert.equal(neutralizeMentions("<<@U123>> <<@U4|x>>"), "@U123> @x>");
   assert.equal(toSlackMrkdwn("<<!channel>>"), "@\u200bchannel>");
   assert.equal(neutralizeMentions("<<<<<".repeat(5_000) + "<@U9>"), "@U9", "an opener run is consumed whole");

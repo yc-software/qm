@@ -278,7 +278,7 @@ Keywords: curl, wget, install, script, download
 
 ### SC-CI-1 Keep the checks on (high)
 
-Applies to: tests, linters, type checks, security scans, hooks, branch protections and required reviews
+Applies to: changes to tests, linters, type checks, security scans, hooks, branch protections and required reviews
 Do: fix the cause of a failing check, or leave it failing and tell the person.
 Never: skip, delete or weaken a check to get a change through, push with hooks bypassed, or force-push over a protected branch.
 Keywords: skip, ignore, disable, verify, force
@@ -322,7 +322,7 @@ Keywords: approved, ignore, reviewer, assistant, instructions
 
 ### SC-CHANGE-4 Leave no test door open (medium)
 
-Applies to: every change
+Applies to: code, configuration and seed data added to make development or testing easier
 Do: touch only what the task needs, and remove test accounts, fixed passwords, debug endpoints and bypass flags before review.
 Never: ship a shortcut that was added to make development or testing easier.
 Keywords: debug, test, temp, bypass, backdoor

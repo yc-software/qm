@@ -71,7 +71,9 @@ test("cancel during a shared artifact read settles without touching a sandbox", 
   const started = Promise.withResolvers<void>();
   const ownerScopeId = scopeId("personal", "U2");
   const { tc, reads } = setup({
-    grantedHandles: [{ handlePath: "shared/file.bin", fileId: "file-id", ownerScopeId, permission: "read" }],
+    grantedHandles: [
+      { source: "acl_grant", handlePath: "shared/file.bin", fileId: "file-id", ownerScopeId, permission: "read" },
+    ],
     files: {
       get: async () => ({ id: "file-id", name: "file.bin", ownerScopeId }),
       open: async () => ({

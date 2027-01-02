@@ -1,16 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { rmSync, writeFileSync } from "node:fs";
 import { countTokens } from "../src/util/tokens.ts";
 import { createAgent, stableCwd } from "../src/agent/agent-run.ts";
 import { createModelRoutes } from "../src/model/model-route.ts";
 import type { AgentTurnInput } from "../src/agent/agent.ts";
-
-function countTempDirs(prefix: string): number {
-  return readdirSync(tmpdir()).filter((name) => name.startsWith(prefix)).length;
-}
+import { countTempDirs } from "./support/temp-dirs.ts";
+import { sse, textReplyEvents } from "./support/gateway-stream.ts";
 
 function recordingTurn(
   systemPrompt: string,
@@ -30,31 +26,21 @@ function recordingTurn(
   };
 }
 
-async function runIgnoringPromptError(agent: ReturnType<typeof createAgent>, turn: AgentTurnInput): Promise<void> {
-  try {
-    await agent.runTurn(turn);
-  } catch {
-    return;
-  }
-}
-
 test("every turn composes the freshly resolved system prompt", async () => {
   const agent = createAgent();
   const recorded: Array<{ model: string; inputTokens: number; entryCount: number }> = [];
   const first = "BASE\n\n## What you remember\nA";
   const second = "BASE\n\n## What you remember\nBBBBBBBBBBBBBBBBBBBB";
 
-  await runIgnoringPromptError(agent, recordingTurn(first, recorded, "fresh-prompt"));
-  await runIgnoringPromptError(agent, recordingTurn(second, recorded, "fresh-prompt"));
+  await assert.rejects(agent.runTurn(recordingTurn(first, recorded, "fresh-prompt")), /No API key found for anthropic/);
+  await assert.rejects(
+    agent.runTurn(recordingTurn(second, recorded, "fresh-prompt")),
+    /No API key found for anthropic/,
+  );
 
   const prompt = "── Wednesday, December 31, 1969 ──\nhi";
   assert.equal(recorded[0]!.inputTokens, countTokens(first) + countTokens(prompt));
   assert.equal(recorded[1]!.inputTokens, countTokens(second) + countTokens(prompt));
-});
-
-test("the cwd pi appends to the system prompt is one constant path per agent", () => {
-  assert.equal(stableCwd("pi"), join(tmpdir(), "pi-cwd"));
-  assert.equal(stableCwd("pi"), stableCwd("pi"));
 });
 
 test("each turn removes its agent directory and reuses one constant cwd", async () => {
@@ -62,8 +48,8 @@ test("each turn removes its agent directory and reuses one constant cwd", async 
   const agent = createAgent({ tempDirPrefix: prefix });
   const recorded: Array<{ model: string; inputTokens: number; entryCount: number }> = [];
 
-  await runIgnoringPromptError(agent, recordingTurn("BASE", recorded, "cleanup"));
-  await runIgnoringPromptError(agent, recordingTurn("BASE", recorded, "cleanup-2"));
+  await assert.rejects(agent.runTurn(recordingTurn("BASE", recorded, "cleanup")), /No API key found for anthropic/);
+  await assert.rejects(agent.runTurn(recordingTurn("BASE", recorded, "cleanup-2")), /No API key found for anthropic/);
 
   assert.equal(countTempDirs(`${prefix}-agent-`), 0);
   assert.equal(countTempDirs(`${prefix}-cwd`), 1);
@@ -76,38 +62,13 @@ test("a squatted shared cwd falls back to a per-turn cwd that is removed afterwa
   const agent = createAgent({ tempDirPrefix: prefix });
   const recorded: Array<{ model: string; inputTokens: number; entryCount: number }> = [];
 
-  await runIgnoringPromptError(agent, recordingTurn("BASE", recorded, "squat"));
+  await assert.rejects(agent.runTurn(recordingTurn("BASE", recorded, "squat")), /No API key found for anthropic/);
 
   assert.equal(recorded.length, 1, "the turn still reached the model call");
   assert.equal(countTempDirs(`${prefix}-cwd-`), 0);
   assert.equal(countTempDirs(`${prefix}-agent-`), 0);
   rmSync(stableCwd(prefix), { force: true });
 });
-
-function ackStream(text: string): Response {
-  const events = [
-    {
-      type: "message_start",
-      message: {
-        id: "m",
-        type: "message",
-        role: "assistant",
-        model: "x",
-        content: [],
-        usage: { input_tokens: 1, output_tokens: 1 },
-      },
-    },
-    { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-    { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
-    { type: "content_block_stop", index: 0 },
-    { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
-    { type: "message_stop" },
-  ];
-  return new Response(events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(""), {
-    status: 200,
-    headers: { "content-type": "text/event-stream" },
-  });
-}
 
 async function ackRequest(input: string | URL | Request, init?: RequestInit) {
   const url = String(input instanceof Request ? input.url : input);
@@ -197,7 +158,7 @@ test("prior-turn bootstrap reaches the model before the first prompt", async () 
     { role: "user", name: "Jordan", text: "tell me more" },
   ];
   try {
-    await runIgnoringPromptError(agent, turn);
+    await assert.rejects(agent.runTurn(turn), /stop/);
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -218,7 +179,7 @@ test("ack emoji on a Claude subscription token signs the call as a subscription 
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const { headers, body } = await ackRequest(input, init);
     seen.push({ headers, system: body.system });
-    return ackStream('{"emoji":"eyes"}');
+    return sse(textReplyEvents("eyes"));
   }) as typeof globalThis.fetch;
   try {
     assert.equal(await agent.pickAckEmoji?.("ship it", ["eyes"]), "eyes");

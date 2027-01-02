@@ -17,7 +17,8 @@ import { isUserItem, storedItem } from "../src/sessions/items.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { createAppFiles } from "../src/tools/app-files.ts";
 import { createToolContext } from "../src/tools/primitives.ts";
-import { createDeployStore, deployCurrentGitRef } from "../src/deploy/deploy-store.ts";
+import { createDeployStore } from "../src/deploy/deploy-store.ts";
+import { deployCurrentGitRef } from "../src/deploy/deploy-git-store.ts";
 import { createDeployService } from "../src/deploy/deploy-service.ts";
 import type { DeployEndpoint, DeployProvider } from "../src/deploy/deploy-provider.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
@@ -48,7 +49,7 @@ function harness(opts: { liveEdits?: boolean } = {}) {
     apply: async () => {
       throw new Error("git-backed versions are reconciled");
     },
-    reconcile: async (_d, version) => {
+    applyBundle: async (_d, version) => {
       placed.push(version.commit);
       return ENDPOINT;
     },
@@ -506,6 +507,7 @@ test("app source budgets file headings, fences and skipped paths along with cont
 
 test("an app chat with auto-pilot on keeps the review tool its publish gate needs", () => {
   const store = { get: async () => null, put: async () => undefined, update: async () => null };
-  const offered = harness().chat("notes", OWNER, 4096, { store, ask: async () => undefined }).offered;
+  const none = async () => undefined;
+  const offered = harness().chat("notes", OWNER, 4096, { store, ask: none, credentialHost: none }).offered;
   assert.ok(offered.includes("apps") && offered.includes("auto_pilot"));
 });

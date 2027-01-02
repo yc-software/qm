@@ -23,6 +23,7 @@ test("Slack conversations show directory Slack photos on messages and in the hea
     listSessions: [session],
     api: (path) => {
       const url = new URL(path, "http://localhost");
+      if (url.pathname.endsWith("/slack/reply-status")) return Response.json({ connected: true, user: "Tester" });
       if (url.pathname !== "/api/directory/resolve") return undefined;
       const id = url.searchParams.get("q")!;
       lookups.push(id);
@@ -39,6 +40,7 @@ test("Slack conversations show directory Slack photos on messages and in the hea
         body: { name: "Regan", speakerId: "regan@example.com" },
       }),
       item("UserMessage", { seq: 3, createdAt: 3, text: "again", body: { name: "Eve", speakerId: "eve@example.com" } }),
+      item("Retraction", { seq: 4, createdAt: 4, body: { action: "edited", ts: "1.0", text: "hi!", name: "Eve" } }),
     ],
   });
   try {
@@ -51,9 +53,9 @@ test("Slack conversations show directory Slack photos on messages and in the hea
       [...document.querySelectorAll(".chat-participants img")].map((i) => i.getAttribute("src")),
       [photos["eve@example.com"], photos["regan@example.com"]],
     );
-    assert.ok(document.querySelector(".chat-participant-names")?.textContent?.includes(","));
+    assert.equal(document.querySelector(".chat-participant-names")?.textContent, "Eve, Regan");
     assert.equal(document.querySelector(".chat-subtitle"), null);
-    assert.deepEqual(lookups.sort(), ["eve@example.com", "regan@example.com", "tester"], "one lookup per person");
+    assert.deepEqual(lookups.sort(), ["eve@example.com", "regan@example.com"], "one lookup per person");
   } finally {
     await h.close();
   }

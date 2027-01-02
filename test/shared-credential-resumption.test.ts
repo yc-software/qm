@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createCronStore } from "../src/cron/cron-store.ts";
 import { createKeychain, KeychainError, ASK_TTL_MS } from "../src/credentials/keychain.ts";
 import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { fireAskResolution, type AskResolutionDeps } from "../src/triggers/keychain-ask.ts";
@@ -54,7 +54,7 @@ async function fixture(scope: ScopeId = "channel:C_SHARED") {
   });
   const state: { members: Principal[] } = { members: [{ id: "U_REQUESTER", type: "internal" }] };
   const requests: TurnRequest[] = [];
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const deps: AskResolutionDeps = {
     deliveries,
     idempotency: createIdempotencyStore(testMap()),
@@ -62,6 +62,7 @@ async function fixture(scope: ScopeId = "channel:C_SHARED") {
     currentScopeMembers: async () => state.members,
     getCron: (id) => crons.get(id),
     getGrant: (id) => k.getGrant(id),
+    sessionTree: { getByThread: async () => null, sameScopeAncestors: async () => [] },
     run: async (request) => {
       requests.push(request);
       return request.surface === "cron" ? { status: "silent" } : { status: "ok", reply: "dummy result" };
@@ -95,7 +96,7 @@ async function fixture(scope: ScopeId = "channel:C_SHARED") {
   return { k, clock, credential, crons, cron, state, requests, deliveries, deps, ...approved };
 }
 
-for (const scope of ["channel:C_SHARED", "group:G_SHARED", "group:web-project-shared"] as const) {
+for (const scope of ["channel:C_SHARED", "group:G_SHARED", "group:web:U_OWNER:shared"] as const) {
   test(`scope approval resumes another person's credential for a conversation-owned job in ${scope}`, async () => {
     const f = await fixture(scope);
 
@@ -132,7 +133,7 @@ for (const scope of ["channel:C_SHARED", "group:G_SHARED", "group:web-project-sh
   });
 }
 
-for (const scope of ["channel:C_SHARED", "group:G_SHARED", "group:web-project-shared"] as const) {
+for (const scope of ["channel:C_SHARED", "group:G_SHARED", "group:web:U_OWNER:shared"] as const) {
   test(`shared asks in ${scope} deduplicate by job across actors and stop asking for a job the owner turned down`, async () => {
     let now = 1_000_000;
     const k = keychain(() => now++);

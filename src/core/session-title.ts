@@ -6,7 +6,7 @@ import type { SessionStateBus } from "../runs/session-state-bus.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { ScopeId } from "../types.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
-import { headSlice } from "../util/text.ts";
+import { headSlice } from "../../plugins/chassis/src/text.ts";
 import { stripTurnBoilerplate } from "./orchestrator/turn-helpers.ts";
 import { TitleRejected } from "./turn-error.ts";
 
@@ -19,8 +19,8 @@ function fallbackSessionTitle(text: string): string | undefined {
 export function createSessionTitles(deps: {
   sessions: SessionStore;
   agent: Agent;
-  sessionStateBus?: SessionStateBus;
-  errors?: ErrorLog;
+  sessionStateBus: SessionStateBus;
+  errors: ErrorLog;
 }) {
   async function generateAndStore(
     sessionId: string,
@@ -55,7 +55,7 @@ export function createSessionTitles(deps: {
   }
 
   const announce = async (session: { id: string; threadRef: string }) =>
-    deps.sessionStateBus?.emit({
+    deps.sessionStateBus.emit({
       threadRef: session.threadRef,
       sessionId: session.id,
       participants: await deps.sessions.participantsOf(session.id),
@@ -79,7 +79,7 @@ export function createSessionTitles(deps: {
         if (title) await announce(session);
         return title;
       })
-      .finally(() => deps.errors?.flush())
+      .finally(() => deps.errors.flush())
       .catch(swallowAs("session title", undefined));
     return { written, generated };
   }

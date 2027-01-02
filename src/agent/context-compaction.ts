@@ -9,7 +9,8 @@ import {
   proseText,
   stepMessage,
 } from "../sessions/items.ts";
-import { headSlice, tailSlice } from "../util/text.ts";
+import { tailSlice } from "../util/text.ts";
+import { headSlice } from "../../plugins/chassis/src/text.ts";
 import { countTokens } from "../util/tokens.ts";
 import { replayableDocumentMetas } from "../core/documents.ts";
 
@@ -25,8 +26,13 @@ function headTailSlice(s: string, maxChars: number, tailChars: number): string {
   return headSlice(s, maxChars - tailChars - notice.length) + notice + tailSlice(s, tailChars);
 }
 
-export const INTERRUPTED_TOOL_RESULT =
-  "[system] This call was interrupted; its outcome wasn't recorded. Check what happened before retrying.";
+const UNRECORDED_OUTCOME = "its outcome wasn't recorded. Check what happened before retrying.";
+
+export const INTERRUPTED_TOOL_RESULT = `[system] This call was interrupted; ${UNRECORDED_OUTCOME}`;
+
+export function stoppedToolResult(reason: string): string {
+  return `[system] Turn stopped ${reason} while this call was running; ${UNRECORDED_OUTCOME}`;
+}
 
 const STOP_CAUSES = {
   parked: "A pause to let a person's turn run first",
@@ -41,9 +47,7 @@ export function unrecordedToolResult(stop: RunStop | undefined): string {
     stop?.kind === "error" && stop.code
       ? `${STOP_CAUSES.provider} (${stop.code}${stop.status !== undefined ? `, HTTP ${stop.status}` : ""})`
       : stop && STOP_CAUSES[stop.kind];
-  return by
-    ? `[system] ${by} interrupted this call; its outcome wasn't recorded. Check what happened before retrying.`
-    : INTERRUPTED_TOOL_RESULT;
+  return by ? `[system] ${by} interrupted this call; ${UNRECORDED_OUTCOME}` : INTERRUPTED_TOOL_RESULT;
 }
 
 export function contextSummaryHeader(throughSeq: number, writtenAt: number): string {
@@ -72,7 +76,12 @@ export function forModelContext(items: Item[]): Item[] {
   const latest = replayable.findLast((e) => contextSummary(e));
   if (!latest) return replayable;
   const throughSeq = contextSummary(latest)!.throughSeq;
-  return [latest, ...replayable.filter((e) => !contextSummary(e) && e.seq > throughSeq)];
+  return [
+    latest,
+    ...replayable.filter(
+      (e) => !contextSummary(e) && e.seq > throughSeq && (e.kind !== "Reasoning" || e.seq > latest.seq),
+    ),
+  ];
 }
 
 export function forSearchView(items: Item[]): Item[] {
@@ -155,7 +164,14 @@ export function compactTranscript(history: Item[]): string {
     if (text) push(`${label}: ${text}${files.length ? ` (files: ${files.join(", ")})` : ""}`);
     else if (ov && ovFiles.length) push(`${label}: (shared file) (files: ${ovFiles.join(", ")})`);
     else if (!ov) {
-      const fields = { ...itemFields(item), memoryRecall: undefined, memoryRecallOutcomes: undefined };
+      const fields = {
+        ...itemFields(item),
+        memoryRecall: undefined,
+        memoryRecallOutcomes: undefined,
+        screenedLabels: undefined,
+        environmentLabels: undefined,
+        rosterSnapshot: undefined,
+      };
       push(`${label}:${item.isError === true ? " [isError]" : ""} ${JSON.stringify(fields)}`);
     }
     if (item.kind === "ToolCall" && item.callId && !recorded.has(item.callId))

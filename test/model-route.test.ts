@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createAgent } from "../src/agent/agent-run.ts";
-import { createModelRoutes } from "../src/model/model-route.ts";
-import { auxiliaryModelFor } from "../src/model/pi-models.ts";
+import { createModelRoutes, resolveConfiguredModelId } from "../src/model/model-route.ts";
+import { DEFAULT_AGENT_MODEL_ID, auxiliaryModelFor, getRequiredModel } from "../src/model/pi-models.ts";
 import { TITLE_GENERATION_PROMPT } from "../src/agent/session-title-prompt.ts";
 import type { AgentTurnInput, CompactInput } from "../src/agent/agent.ts";
 import type { Item, NewItem } from "../src/sessions/items.ts";
@@ -155,6 +155,7 @@ test("compaction summarizes on the session's own provider while the shared gatew
       assert.match(text, /summary of the work/);
       assert.deepEqual(calls, []);
       assert.deepEqual(direct, ["claude-opus-5-5"]);
+      assert.equal((await createModelRoutes().route("custom/direct/claude-opus-5-5")).source, "Direct");
     },
   );
 });
@@ -176,6 +177,39 @@ test("an out-of-budget summary moves to the configured fallback on another accou
         calls.map((call) => call.host),
         ["gateway.example", "api.anthropic.com"],
       );
+    },
+  );
+});
+
+test("an own-key workspace sends turns, fallbacks, titles and suggestions only to its own key, whatever model they name", async () => {
+  const routes = createModelRoutes({
+    defaultModelId: "gpt-6-astra",
+    modelGateway: {
+      ...GATEWAY,
+      models: {
+        ...GATEWAY.models,
+        "claude-sonnet-5-5": "anthropic/claude-sonnet-5-5",
+        "claude-opus-5-5": "anthropic/claude-opus-5-5",
+      },
+    },
+    resolveProviderKeys: async () => ({ openai: "sk-own" }),
+    ownProviders: async () => new Set(["openai"]),
+    resolveFallbackRuntime: () => ({ modelId: "claude-opus-5-5" }),
+  });
+  const agent = createAgent({ routes });
+  const pinned = createAgent({ routes, titleModelId: "claude-sonnet-5-5" });
+  let ownKey = errorReply(400, "invalid_request_error", "stop");
+  await withFetch(
+    (url) => (url.includes("gateway.example") ? budgetRejection() : ownKey.clone()),
+    async (calls) => {
+      await turn(agent, "claude-sonnet-5-5").catch(() => undefined);
+      await agent.generateTitle!("a transcript").catch(() => undefined);
+      await agent.suggestNextPrompt!("system", "input").catch(() => undefined);
+      await pinned.generateTitle!("a transcript").catch(() => undefined);
+      ownKey = errorReply(401, "authentication_error", "revoked");
+      await turn(agent, "gpt-6-astra").catch(() => undefined);
+      assert.deepEqual(new Set(calls.map((call) => call.host)), new Set(["api.openai.com"]));
+      assert.ok(calls.length >= 5);
     },
   );
 });
@@ -227,7 +261,7 @@ test("a person with a ChatGPT login falls back to an OpenAI model through that l
         (e: unknown) => e,
       );
       assert.ok(error instanceof ProviderTurnError);
-      assert.match(error.message, /the fallback codex\/gpt-6-astra \(billed to the person's own account\)/);
+      assert.match(error.message, /the fallback codex\/gpt-6-astra \(billed to: Personal ChatGPT subscription\)/);
       assert.deepEqual(calls[0], { host: "api.anthropic.com", model: "claude-sonnet-5" });
       assert.ok(calls.slice(1).length > 0);
       assert.ok(calls.slice(1).every((call) => call.host === "chatgpt.com"));
@@ -253,9 +287,10 @@ test("a summary that fails everywhere names each route it tried and why", async 
         (e: unknown) => e,
       );
       assert.ok(error instanceof ProviderTurnError);
-      assert.equal(error.code, "auth");
-      assert.match(error.message, /shared model gateway.*Budget has been exceeded/s);
-      assert.match(error.message, /fallback .*organization's own provider key or subscription\).*key revoked/s);
+      assert.equal(error.code, "model_budget");
+      assert.equal(error.ownKeyFailure?.code, "auth");
+      assert.match(error.message, /Shared gateway.*Budget has been exceeded/s);
+      assert.match(error.message, /fallback .*Company Anthropic key\).*key revoked/s);
     },
   );
 });
@@ -296,7 +331,7 @@ test("a fallback that fails keeps the original refusal and says what happened to
       );
       assert.ok(error instanceof ProviderTurnError);
       assert.equal(error.code, "refusal");
-      assert.match(error.message, /fallback .*shared model gateway.*Budget has been exceeded/s);
+      assert.match(error.message, /fallback .*Shared gateway.*Budget has been exceeded/s);
       assert.deepEqual(
         calls.map((call) => call.host),
         ["api.anthropic.com", "gateway.example"],
@@ -326,17 +361,30 @@ test("helper calls run on the org's utility model and titles on Sonnet, not the 
   );
 });
 
-test("helper calls in a person's turn run on that person's account while the shared gateway is out of budget", async () => {
+test("helper calls made for a person run on that person's account while the shared gateway is out of budget", async () => {
+  let lookups = 0;
   const agent = createAgent({
-    routes: createModelRoutes({ defaultModelId: "gpt-6-astra", modelGateway: GATEWAY }),
+    routes: createModelRoutes({
+      defaultModelId: "gpt-6-astra",
+      modelGateway: GATEWAY,
+      personalKeysFor: async (actorId, account) =>
+        ++lookups && actorId === "U1" && account !== "company" ? { anthropic: "sk-personal" } : undefined,
+    }),
   });
   await withFetch(
     (url) => (url.includes("gateway.example") ? budgetRejection() : errorReply(400, "invalid_request_error", "stop")),
     async (calls) => {
-      await withModelRequestContext({ personalKeys: { anthropic: "sk-personal" } }, async () => {
+      await withModelRequestContext({ actorId: "U1" }, async () => {
         await agent.oneShot!("system", "remember this").catch(() => undefined);
         await agent.generateTitle!("a transcript").catch(() => undefined);
       });
+      assert.equal(lookups, 1);
+      const personal = calls.length;
+      await withModelRequestContext({ actorId: "U1", modelAccount: "company" }, () =>
+        agent.generateTitle!("a transcript").catch(() => undefined),
+      );
+      assert.ok(calls.slice(personal).every((call) => call.host !== "api.anthropic.com"));
+      const judged = calls.length;
       await withModelRequestContext({ personalKeys: { "openai-codex": CHATGPT_LOGIN } }, () =>
         agent.judge!("system", "verdict?").catch(() => undefined),
       );
@@ -344,8 +392,8 @@ test("helper calls in a person's turn run on that person's account while the sha
         { host: "api.anthropic.com", model: "claude-haiku-5-5" },
         { host: "api.anthropic.com", model: "claude-sonnet-5-5" },
       ]);
-      assert.ok(calls.slice(2).length > 0);
-      assert.ok(calls.slice(2).every((call) => call.host === "chatgpt.com"));
+      assert.ok(calls.slice(judged).length > 0);
+      assert.ok(calls.slice(judged).every((call) => call.host === "chatgpt.com"));
     },
   );
 });
@@ -365,6 +413,9 @@ test("the runtime listing says which account each model bills", async () => {
   const personal = await runtimeConfigBody({ deps }, orgScope(), async () => null);
   assert.equal(personal.modelCatalog["claude-sonnet-5"]?.billing, "personal_account");
   assert.equal(personal.modelCatalog["gpt-6-astra"]?.billing, "personal_account");
+  const modelRoutes = { companyPayers: () => Promise.reject(new Error("key unreadable")) };
+  const unnamed = await runtimeConfigBody({ deps: { ...deps, modelRoutes } }, orgScope());
+  assert.deepEqual(unnamed.modelCatalog, listed.modelCatalog);
 });
 
 test("the runtime listing bills an OpenAI model to company ChatGPT access even when a gateway also serves it", async () => {
@@ -426,5 +477,20 @@ test("titles run the title prompt on Sonnet", async () => {
   assert.deepEqual(
     bodies.map((body) => JSON.stringify(body.system).includes(JSON.stringify(TITLE_GENERATION_PROMPT).slice(1, -1))),
     [true],
+  );
+});
+
+test("resolveConfiguredModelId: known ids pass through, unknown ids fall back to the default", () => {
+  assert.equal(resolveConfiguredModelId("claude-opus-4-8"), "claude-opus-4-8");
+  assert.equal(resolveConfiguredModelId(undefined), DEFAULT_AGENT_MODEL_ID);
+  assert.equal(resolveConfiguredModelId("claude-dropped-by-pi-ai"), DEFAULT_AGENT_MODEL_ID);
+  assert.equal(resolveConfiguredModelId("claude-dropped-by-pi-ai", "claude-opus-4-8"), "claude-opus-4-8");
+});
+
+test("resolveConfiguredModelId: an unresolvable default is rejected too, so auxiliaries never chase a dead id", () => {
+  assert.equal(resolveConfiguredModelId(undefined, "anthropic/claude-sonnet-4-5"), DEFAULT_AGENT_MODEL_ID);
+  assert.equal(resolveConfiguredModelId("also-not-real", "anthropic/claude-sonnet-4-5"), DEFAULT_AGENT_MODEL_ID);
+  assert.doesNotThrow(() =>
+    getRequiredModel(auxiliaryModelFor(resolveConfiguredModelId(undefined, "anthropic/claude-sonnet-4-5"))),
   );
 });

@@ -5,7 +5,7 @@ import { samePerson } from "../directory/person.ts";
 import type { ScopedConfigStore } from "../resolution/config-store.ts";
 import type { CurrentScopeMembers, IsCurrentSharedScopeMember } from "../resolution/scope-membership.ts";
 import { MemoryFactsMissing, parseFactId, renderFacts, type MemoryFact, type MemoryProvenance } from "./facts.ts";
-import { queryFacts, type MemoryService } from "./memory-service.ts";
+import { queryFacts, type MemoryService, type NotebookHint } from "./memory-service.ts";
 import { swallow, swallowAs } from "../util/errors.ts";
 import { onTeam, type TurnTeam } from "../teams/teams.ts";
 
@@ -68,7 +68,8 @@ export function memoryDisclosurePolicy(input: MemoryDisclosure) {
   }
   function sourceAllowed(source: ScopeId): Promise<boolean> {
     return once(`source:${source}`, async () => {
-      if (input.memberRooms && isSharedScope(source)) return (await (memberRooms ??= input.memberRooms())).has(source);
+      if (input.memberRooms && (isSharedScope(source) || (parseScopeId(source).kind === "persona" && !native(source))))
+        return (await (memberRooms ??= input.memberRooms())).has(source);
       if (!(await entitled(input.actor, source))) return false;
       if (
         source === input.targetScope ||
@@ -123,8 +124,11 @@ interface BoundSourceEvidence {
 
 const readEvidence = new AsyncLocalStorage<Map<MemoryDisclosure, BoundSourceEvidence>>();
 
-export function withBoundSourceEvidence<T>(read: () => Promise<T>): Promise<T> {
-  const evidence = new Map<MemoryDisclosure, BoundSourceEvidence>();
+export const boundSourceEvidence = () => new Map<MemoryDisclosure, BoundSourceEvidence>();
+
+export function withBoundSourceEvidence<T>(read: () => Promise<T>, shared = readEvidence.getStore()): Promise<T> {
+  if (shared) return readEvidence.run(shared, read);
+  const evidence = boundSourceEvidence();
   return readEvidence.run(evidence, read).finally(() => evidence.clear());
 }
 
@@ -160,6 +164,9 @@ async function mayReadBoundSource(access: MemoryDisclosure, scope: ScopeId): Pro
   return !!team && readers.every((id) => onTeam(team, id));
 }
 
+export const boundSourceReadable = (access: MemoryDisclosure, scope: ScopeId): Promise<boolean> =>
+  mayReadBoundSource(access, scope).catch(swallowAs("memory disclosure: shared source readership", false));
+
 export function disclosedMemory(memory: MemoryService, access: MemoryDisclosure): MemoryService {
   if (memory.withDisclosure) {
     const view = memory.withDisclosure(access);
@@ -169,13 +176,12 @@ export function disclosedMemory(memory: MemoryService, access: MemoryDisclosure)
   if (!listed) {
     const narrow = (scope: ScopeId) => memoryDisclosurePolicy(access).narrow(scope);
     const withheld = async (scope: ScopeId, sourceId?: string) => {
-      const allowed = sourceId
-        ? mayReadBoundSource(access, scope).catch(swallowAs("memory disclosure: shared source readership", false))
-        : narrow(scope);
+      const allowed = sourceId ? boundSourceReadable(access, scope) : narrow(scope);
       if (!(await allowed)) throw new MemoryRecallWithheld(scope);
     };
     return {
       ...memory,
+      ...(memory.snapshot ? { snapshot: async () => disclosedMemory(await memory.snapshot!(), access) } : {}),
       recall: async (scope, context) => {
         await withheld(scope, context?.sourceId);
         return memory.recall(scope, context);
@@ -188,11 +194,11 @@ export function disclosedMemory(memory: MemoryService, access: MemoryDisclosure)
     };
   }
   let shared: { policy: ReturnType<typeof memoryDisclosurePolicy>; readers: number } | undefined;
-  async function visible(scope: ScopeId): Promise<MemoryFact[]> {
+  async function visible(scope: ScopeId, hint?: NotebookHint): Promise<MemoryFact[]> {
     const slot = (shared ??= { policy: memoryDisclosurePolicy(access), readers: 0 });
     slot.readers++;
     try {
-      const facts = await listed!(scope);
+      const facts = await listed!(scope, hint);
       const allowed = await Promise.all(facts.map((fact) => slot.policy.allows(scope, fact)));
       return facts.filter((_, index) => allowed[index]);
     } finally {
@@ -207,6 +213,7 @@ export function disclosedMemory(memory: MemoryService, access: MemoryDisclosure)
   }
   return {
     ...memory,
+    ...(memory.snapshot ? { snapshot: async () => disclosedMemory(await memory.snapshot!(), access) } : {}),
     facts: visible,
     async edit(scope, edits, by, context) {
       await editable(

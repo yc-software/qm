@@ -1,3 +1,4 @@
+import { seedMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -142,16 +143,8 @@ test("a 1:1 names the authenticated human in the prompt so the agent never asks 
   const { app, sessions } = freshApp();
   const res = await app.turn(dm("hi", { actor: { externalId: "ada@acme.com", displayName: "Ada Lovelace" } }));
   assert.equal(res.status, "ok", res.reason);
-  const sys = (await sessions.listLlmRequests(res.sessionId!)).at(-1)! as any;
-  assert.match(sys.promptEnvelope.system, /live private 1:1 with Ada Lovelace \(ada@acme\.com\)/);
-});
-
-test("a channel turn gets no 1:1 identity block", async () => {
-  const { app, sessions } = freshApp();
-  const res = await app.turn(channel("hi", { actor: { externalId: "U1", displayName: "Ada" } }));
-  assert.equal(res.status, "ok", res.reason);
-  const sys = (await sessions.listLlmRequests(res.sessionId!)).at(-1)! as any;
-  assert.doesNotMatch(sys.promptEnvelope.system, /## Who you're talking to/);
+  const { system } = (await sessions.listLlmRequests(res.sessionId!)).at(-1)!.promptEnvelope as { system: string };
+  assert.ok(system.includes("Ada Lovelace") && system.includes("ada@acme.com"));
 });
 
 test("a silent cron source run stays out of normal human chat history", async () => {
@@ -184,12 +177,9 @@ test("a silent cron source run stays out of normal human chat history", async ()
   );
 });
 
-test("a cron-delivered digest lands as a delivery event with origin, not recipient transcript history", async () => {
+test("a cron-delivered digest lands as a delivery event with origin and joins the DM history on the next turn", async () => {
   const built = freshApp();
-  await built.app.upsertDirectory([
-    { principalId: "U-carol", displayName: "Carol", type: "internal" },
-    { principalId: "U-alice", displayName: "Alice", type: "internal" },
-  ]);
+  await seedMembers(built.app, [testMember("U-carol", "Carol"), testMember("U-alice", "Alice")]);
   const cron = await built.app.createCron({
     schedule: { firstFireAt: Date.now() },
     action: "deploy digest ready",
@@ -232,19 +222,29 @@ test("a cron-delivered digest lands as a delivery event with origin, not recipie
     "cron source session does not show as a human conversation for the sender",
   );
 
-  await built.app.turn({
-    surface: "test",
-    actor: { externalId: "U-alice" },
-    conversation: { kind: "dm", threadRef: "dm:D-alice" },
-    text: "what was that digest?",
+  const reach = await built.deliveries.enqueue({
+    destination: { type: "principal", target: "U-alice", onBehalfOf: "U-alice" },
+    text: `${"Checked the calendar. ".repeat(20)}Keep it or cancel?`,
+    idempotencyKey: "reach-1",
   });
-  const reqs = await built.sessions.listLlmRequests(recipient!.id);
-  const latest = reqs.at(-1) as any;
-  const footer = latest.promptEnvelope.messages.at(-1).content;
-  assert.match(footer, /Delivered here since the user's last message/);
-  assert.match(footer, /\[cron id=\S+ session=\S+ fire=\S+\] from U-carol: /);
-  assert.match(footer, /…$/m);
-  assert.doesNotMatch(footer, /deploy digest ready/);
+  await built.app.recordPrincipalDelivery(reach.id, "dm:D-alice");
+  const say = (text: string) =>
+    built.app.turn({
+      surface: "test",
+      actor: { externalId: "U-alice" },
+      conversation: { kind: "dm", threadRef: "dm:D-alice" },
+      text,
+    });
+  await say("cancel it");
+  await say("thanks");
+  const users = (await built.sessions.getItems(recipient!.id)).filter((item) => item.kind === "UserMessage");
+  assert.deepEqual(
+    users.map((item) => item.text),
+    [events[0]!.text, reach.text, "cancel it", "thanks"],
+  );
+  assert.match(String(users[0]!.body.name), /^posted here from cron id=\S+ session=\S+ for U-carol$/);
+  assert.equal(users[1]!.body.name, "posted here from another conversation");
+  assert.ok(users.slice(0, 2).every((item) => item.body.overheard && item.body.sourceRole === "agent"));
 });
 
 async function turnPastRetryDelay(

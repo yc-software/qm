@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import { createServer, type IncomingHttpHeaders } from "node:http";
-import type { AddressInfo } from "node:net";
 import { afterEach, test } from "node:test";
 import { Type } from "typebox";
 import type { Api, AssistantMessage, Context, Model } from "@earendil-works/pi-ai";
@@ -8,6 +6,7 @@ import { resolveModel } from "../src/model/pi-models.ts";
 import { setCustomProviders } from "../src/model/custom-providers.ts";
 import { buildModelRuntime } from "../src/model/model-runtime.ts";
 import { configurePublicFetch } from "../src/util/network.ts";
+import { verificationUpstream } from "./support/model-verification-upstream.ts";
 
 const BINDING_BETA = "thinking-binding-controls-2026-08-01";
 const DROP_BLOCK = { prefix_mismatch_behavior: "drop_block" };
@@ -16,47 +15,6 @@ afterEach(() => {
   setCustomProviders([]);
   configurePublicFetch(new Set());
 });
-
-type Seen = { headers: IncomingHttpHeaders; body: Record<string, unknown> };
-
-async function fakeAnthropic(): Promise<{ url: string; seen: Seen[]; close: () => void }> {
-  const seen: Seen[] = [];
-  const server = createServer((req, res) => {
-    let raw = "";
-    req.on("data", (chunk) => (raw += chunk));
-    req.on("end", () => {
-      seen.push({ headers: req.headers, body: JSON.parse(raw) as Record<string, unknown> });
-      const event = (name: string, data: object) =>
-        `event: ${name}\ndata: ${JSON.stringify({ type: name, ...data })}\n\n`;
-      res.writeHead(200, { "content-type": "text/event-stream" });
-      res.write(
-        event("message_start", {
-          message: {
-            id: "msg_1",
-            type: "message",
-            role: "assistant",
-            content: [],
-            model: "m",
-            stop_reason: null,
-            usage: { input_tokens: 1, output_tokens: 0 },
-          },
-        }),
-      );
-      res.write(event("content_block_start", { index: 0, content_block: { type: "text", text: "" } }));
-      res.write(event("content_block_delta", { index: 0, delta: { type: "text_delta", text: "OK" } }));
-      res.write(event("content_block_stop", { index: 0 }));
-      res.write(event("message_delta", { delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } }));
-      res.write(event("message_stop", {}));
-      res.end();
-    });
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return {
-    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
-    seen,
-    close: () => server.close(),
-  };
-}
 
 function register(baseUrl: string, models: Array<{ id: string; reasoning?: boolean }>, protocol = "anthropic"): void {
   configurePublicFetch(new Set([new URL(baseUrl).origin]), () => false);
@@ -106,15 +64,15 @@ async function send(model: Model<Api>, reasoning?: "high"): Promise<void> {
 }
 
 test("a custom anthropic model of a known adaptive model sends thinking binding even with reasoning off and caches only system and tools for an hour", async () => {
-  const upstream = await fakeAnthropic();
+  const upstream = await verificationUpstream();
   try {
     register(upstream.url, [{ id: "claude-opus-5-5" }]);
     const model = resolveModel("custom/direct/claude-opus-5-5") as Model<Api>;
     await send(model);
-    const [call] = upstream.seen;
+    const [call] = upstream.requests;
     assert.ok(call);
     assert.equal(call.body.model, "claude-opus-5-5");
-    assert.ok(String(call.headers["anthropic-beta"]).split(",").includes(BINDING_BETA));
+    assert.ok(String(call.beta).split(",").includes(BINDING_BETA));
     assert.deepEqual(call.body.thinking, { type: "adaptive", display: "summarized", block_binding: DROP_BLOCK });
     const replayed = (call.body.messages as Array<{ content: unknown }>)[1]!.content as Array<{ type: string }>;
     assert.equal(replayed[0]!.type, "thinking");
@@ -126,34 +84,34 @@ test("a custom anthropic model of a known adaptive model sends thinking binding 
       type: "ephemeral",
     });
   } finally {
-    upstream.close();
+    await upstream.close();
   }
 });
 
 test("reasoning on a custom anthropic model of a known adaptive model uses adaptive thinking with binding", async () => {
-  const upstream = await fakeAnthropic();
+  const upstream = await verificationUpstream();
   try {
     register(upstream.url, [{ id: "claude-opus-5-5", reasoning: true }]);
     await send(resolveModel("custom/direct/claude-opus-5-5") as Model<Api>, "high");
-    const thinking = upstream.seen[0]!.body.thinking as Record<string, unknown>;
+    const thinking = upstream.requests[0]!.body.thinking as Record<string, unknown>;
     assert.equal(thinking.type, "adaptive");
     assert.deepEqual(thinking.block_binding, DROP_BLOCK);
     assert.equal(thinking.budget_tokens, undefined);
   } finally {
-    upstream.close();
+    await upstream.close();
   }
 });
 
 test("a custom anthropic model with an unrecognized id keeps the plain request", async () => {
-  const upstream = await fakeAnthropic();
+  const upstream = await verificationUpstream();
   try {
     register(upstream.url, [{ id: "compat-large" }]);
     await send(resolveModel("custom/direct/compat-large") as Model<Api>);
-    const [call] = upstream.seen;
-    assert.equal(call!.headers["anthropic-beta"]?.includes(BINDING_BETA) ?? false, false);
+    const [call] = upstream.requests;
+    assert.equal(call!.beta?.includes(BINDING_BETA) ?? false, false);
     assert.equal(call!.body.thinking, undefined);
   } finally {
-    upstream.close();
+    await upstream.close();
   }
 });
 
@@ -166,7 +124,7 @@ test("only anthropic-protocol custom models take on a known model's thinking tra
 });
 
 test("a custom model whose provider is gone fails as unavailable instead of sending its id upstream", async () => {
-  const upstream = await fakeAnthropic();
+  const upstream = await verificationUpstream();
   try {
     register(upstream.url, [{ id: "claude-opus-5-5" }]);
     const model = resolveModel("custom/direct/claude-opus-5-5") as Model<Api>;
@@ -176,8 +134,8 @@ test("a custom model whose provider is gone fails as unavailable instead of send
     assert.equal(reply.stopReason, "error");
     assert.match(String(reply.errorMessage), /Model is unavailable: custom\/direct\/claude-opus-5-5/);
     assert.equal((reply as { providerError?: { type?: string } }).providerError?.type, "model_unavailable");
-    assert.equal(upstream.seen.length, 0);
+    assert.equal(upstream.requests.length, 0);
   } finally {
-    upstream.close();
+    await upstream.close();
   }
 });

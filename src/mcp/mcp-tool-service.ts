@@ -1,7 +1,7 @@
 import type { ConnectorTokenStore } from "../credentials/keychain.ts";
 import { recordAuditInBinding, type AuditLog } from "../audit/audit-log.ts";
 import { errMessage, reportFailureAs } from "../util/errors.ts";
-import { snippet } from "../util/text.ts";
+import { snippet } from "../../plugins/chassis/src/text.ts";
 import { setPublicOAuthClientSource, setPublicOAuthClients, type PublicOAuthClient } from "../connectors/oauth.ts";
 import { LRUCache } from "lru-cache";
 import { onTenantLoad, perTenant } from "../tenants/cache.ts";
@@ -47,10 +47,7 @@ function modelInputSchema(schema: Record<string, unknown>): Record<string, unkno
   return { ...schema, properties: kept };
 }
 
-function mcpToolNeedsApproval(
-  server: Pick<McpServer, "approval">,
-  annotations: { readOnlyHint?: boolean; destructiveHint?: boolean } | undefined,
-): boolean {
+function mcpToolNeedsApproval(server: Pick<McpServer, "approval">, annotations: McpRemoteTool["annotations"]): boolean {
   const policy = server.approval ?? "annotations";
   if (policy !== "annotations") return policy === "all";
   return annotations?.destructiveHint === true && annotations.readOnlyHint !== true;
@@ -107,6 +104,7 @@ export interface McpToolDescriptor {
   signIn?: true;
   catalog?: true;
   brain?: string;
+  shared?: { scope: ScopeId; sourceId: string; endpoint: string };
 }
 
 interface McpAppConnection extends ConnectorApp {
@@ -140,7 +138,6 @@ export interface McpToolService {
 
 class SignInRequired extends Error {}
 
-type RemoteTool = NonNullable<McpServer["tools"]>[number];
 type SharedListing = { listing?: McpListing; error?: unknown };
 
 function shared(server: McpServer): boolean {
@@ -196,9 +193,16 @@ function catalogDescriptor(server: McpServer): McpToolDescriptor {
   };
 }
 
+export function calledTool(
+  def: Pick<McpToolDescriptor, "catalog" | "remoteName">,
+  args: Record<string, unknown>,
+): string {
+  if (!def.catalog) return def.remoteName;
+  return typeof args.tool === "string" ? args.tool : String(args.operation);
+}
+
 function callResource(def: McpToolDescriptor, args: Record<string, unknown>): string {
-  if (!def.catalog) return `${def.serverId}/${def.remoteName}`;
-  return `${def.serverId}/${typeof args.tool === "string" ? args.tool : String(args.operation)}`;
+  return `${def.serverId}/${calledTool(def, args)}`;
 }
 
 function servesTurn(
@@ -207,6 +211,10 @@ function servesTurn(
   audienceScopeId?: ScopeId,
   turn: AttestingTurn = {},
 ): boolean {
+  if (turn.source) {
+    const scoped = server.id === turn.source.connector && server.auth === "organization";
+    if (!scoped || !server.attestActor || server.attestAudience !== "guests") return false;
+  }
   if (server.attestActor) return attestsInAudience(server.attestAudience, principalId, audienceScopeId, turn);
   return turn.botActor !== true || server.credentialScope !== "per-user";
 }
@@ -226,14 +234,21 @@ function headersFor(
   server: McpServer,
   principalId: string | undefined,
   approval?: string,
-  messageId?: string,
+  turn: AttestingTurn = {},
 ): Record<string, string> {
   if (!server.attestActor || server.credentialScope === "per-user") return {};
   const actor = attestedPerson(principalId, `MCP server ${server.id}`);
   return {
     ...attestedActorHeaders(actor),
     ...(approval ? { "x-qm-approval": approval } : {}),
-    ...(messageId ? { "x-qm-message-id": messageId } : {}),
+    ...(turn.messageId ? { "x-qm-message-id": turn.messageId } : {}),
+    ...(turn.source
+      ? {
+          "x-qm-source-account": turn.source.account,
+          "x-qm-source-chat": turn.source.chatId,
+          "x-qm-source-message": turn.source.messageId,
+        }
+      : {}),
   };
 }
 
@@ -244,7 +259,7 @@ export function toolSummary(description: string, maxChars: number): string {
   return whole.length <= maxChars ? whole : `${snippet(whole, maxChars)} ${TRUNCATED_MARK}`;
 }
 
-function catalogSearch(server: McpServer, tools: RemoteTool[], query: string): string {
+function catalogSearch(server: McpServer, tools: McpRemoteTool[], query: string): string {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   const hits = tools.filter((t) => {
     const text = `${t.name} ${t.description}`.toLowerCase();
@@ -390,7 +405,7 @@ export function createMcpToolService(opts: {
     });
   }
 
-  async function catalogTools(server: McpServer, principalId?: string): Promise<RemoteTool[]> {
+  async function catalogTools(server: McpServer, principalId?: string): Promise<McpRemoteTool[]> {
     return (await catalogListing(server, principalId, { allowStale: false }))?.tools ?? [];
   }
 
@@ -434,7 +449,11 @@ export function createMcpToolService(opts: {
     return listing;
   }
 
-  async function catalogEntry(server: McpServer, principalId: string | undefined, name: unknown): Promise<RemoteTool> {
+  async function catalogEntry(
+    server: McpServer,
+    principalId: string | undefined,
+    name: unknown,
+  ): Promise<McpRemoteTool> {
     if (typeof name !== "string" || !name) throw new Error("tool is required");
     const entry = (await catalogTools(server, principalId)).find((t) => t.name === name);
     if (!entry) throw new Error(`Unknown ${server.name} tool: ${name}. Search for it first.`);
@@ -446,7 +465,7 @@ export function createMcpToolService(opts: {
     args: Record<string, unknown>,
     principalId: string | undefined,
     approval: string | undefined,
-    messageId: string | undefined,
+    turn: AttestingTurn | undefined,
   ): Promise<string> {
     if (args.operation === "search") {
       const query = typeof args.query === "string" ? args.query : "";
@@ -470,7 +489,7 @@ export function createMcpToolService(opts: {
     const result = await client.callTool(
       entry.name,
       input as Record<string, unknown>,
-      headersFor(server, principalId, approval, messageId),
+      headersFor(server, principalId, approval, turn),
     );
     record("call", `${server.id}/${entry.name}`, approval ? "ok approved" : "ok", principalId);
     return answered(server, client, result, principalId);
@@ -500,7 +519,7 @@ export function createMcpToolService(opts: {
     state.snapshot = uniqueTools([...state.snapshot.filter((t) => t.serverId !== server.id), ...tools]);
   }
 
-  async function storeCallerTools(server: McpServer, client: McpClient): Promise<RemoteTool[]> {
+  async function storeCallerTools(server: McpServer, client: McpClient): Promise<McpRemoteTool[]> {
     const { tools, about, instructions } = await client.listTools();
     await opts.servers.merge(server.id, { tools, about, instructions });
     return tools;
@@ -677,7 +696,7 @@ export function createMcpToolService(opts: {
       if (!server || !server.enabled) throw new Error(`MCP server ${def.serverId} is not available`);
       try {
         refuseOutsideAudience(server, principalId, audienceScopeId, turn);
-        if (def.catalog) return await callCatalog(server, args, principalId, approval, turn?.messageId);
+        if (def.catalog) return await callCatalog(server, args, principalId, approval, turn);
         const client = await callerClient(server, principalId);
         if (def.signIn) {
           const tools = await storeCallerTools(server, client);
@@ -685,11 +704,7 @@ export function createMcpToolService(opts: {
           record("call", `${def.serverId}/sign_in`, `ok tools=${tools.length}`, principalId);
           return `Signed in to ${server.name}. Tools now available on server "${server.id}": ${tools.map((t) => t.name).join(", ")}`;
         }
-        const result = await client.callTool(
-          def.remoteName,
-          args,
-          headersFor(server, principalId, approval, turn?.messageId),
-        );
+        const result = await client.callTool(def.remoteName, args, headersFor(server, principalId, approval, turn));
         record("call", `${def.serverId}/${def.remoteName}`, approval ? "ok approved" : "ok", principalId);
         return await answered(server, client, result, principalId, onToolsChanged);
       } catch (e) {

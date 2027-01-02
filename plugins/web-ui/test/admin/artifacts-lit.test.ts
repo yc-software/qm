@@ -18,6 +18,7 @@ test("memory index links notebooks and the editor adds and edits facts", async (
     "GET /memory": { facts },
     "POST /memory": ({ body }) => ({ facts: [...facts, { id: "f2", text: body.facts[0] }] }),
     "PATCH /memory": ({ body }) => ({ facts: body.facts }),
+    "DELETE /memory": Response.json({ message: "Read-only scope." }, { status: 403 }),
   });
   await f.settle();
   assert.equal(
@@ -37,6 +38,9 @@ test("memory index links notebooks and the editor adds and edits facts", async (
   assert.deepEqual(f.requests.at(-1)!.body, { facts: [{ id: "f1", text: "edited" }] });
   assert.equal(f.requests.at(-1)!.url.search, "?scope=personal%3Aalice");
   assert.equal(f.host.querySelector(".memory-facts span")!.textContent, "edited");
+  button(f.host, "Forget").click();
+  await f.settle();
+  assert.equal(f.host.querySelector("[role=status]")!.textContent, "Read-only scope.");
   f.close();
 });
 
@@ -69,11 +73,23 @@ test("files filter by search and upload with the hash and name in the query", as
   f.close();
 });
 
+test("a cron link to a deleted cron says it is gone", async () => {
+  const f = await mountPage("/settings/crons?scope=personal:alice&cron=gone", {
+    ...scopes,
+    "/crons/gone": Response.json({ error: "not_found", message: "Cron gone not found." }, { status: 404 }),
+  });
+  await f.settle();
+  assert.equal(f.host.querySelector(".pane-title")?.textContent, "Cron");
+  assert.match(f.host.textContent!, /Cron gone not found\./);
+  f.close();
+});
+
 test("cron list opens a detail page whose destination edit sends the API payload", async () => {
   const cron = { id: "job", title: "Daily", ownerScopeId: "personal:alice", schedule: { cron: "0 9 * * *" } };
   const f = await mountPage("/settings/crons", {
     ...scopes,
     "/crons": { crons: [cron] },
+    "/crons/job": { cron: { ...cron, action: "A long prompt with all its details" } },
     "/sessions": { sessions: [{ id: "s1", createdAt: 1, turns: 2, delivered: 0 }], total: 1 },
     "PUT /crons/job/destination": {},
   });
@@ -82,6 +98,9 @@ test("cron list opens a detail page whose destination edit sends the API payload
   await f.settle();
   assert.equal(f.location(), "/settings/crons?scope=org%3Aacme&cron=job");
   assert.equal(f.host.querySelector(".pane-title")!.textContent, "Daily");
+  assert.match(f.host.textContent!, /A long prompt with all its details/);
+  assert.equal(f.requests.filter((r) => r.path === "/crons").length, 1);
+  assert.equal(f.requests.filter((r) => r.path === "/crons/job").length, 1);
   assert.equal(
     f.host.querySelector(".dense-row.dim")!.getAttribute("href"),
     "/settings/history?scope=org%3Aacme&session=s1",
@@ -129,7 +148,7 @@ test("skills remove, show detail, register packs and import selected pack skills
   const f = await mountPage("/settings/skills", {
     ...scopes,
     "GET /skills": { skills: [skill] },
-    "GET /skills/k1": { body: { ...skill, version: 2, body: "Do it", requiredCapabilities: ["net"] } },
+    "GET /skills/k1": { ...skill, version: 2, body: "Do it", requiredCapabilities: ["net"] },
     "DELETE /skills/k1": {},
     "GET /skill-packs": { packs: [{ id: "p", url: "https://github.com/o/r.git", trustTier: "internal" }] },
     "POST /skill-packs": {},

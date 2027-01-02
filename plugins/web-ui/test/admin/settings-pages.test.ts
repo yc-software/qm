@@ -108,8 +108,9 @@ test("saving branding merges the saved theme and reloads only when no other draf
       },
     });
     await admin.settle();
+    click(admin, "#soul-edit");
     type(admin, "#branding-accent", "#123456");
-    if (otherDraft) type(admin, "#card-soul textarea", "Unsaved SOUL");
+    if (otherDraft) type(admin, "#instructions textarea", "Unsaved SOUL");
     click(admin, '[data-save="branding"]');
     await admin.settle();
     assert.equal(saves.length, 1);
@@ -118,7 +119,7 @@ test("saving branding merges the saved theme and reloads only when no other draf
     assert.equal(saves[0].iconUrl, "https://example.com/icon.png");
     assert.equal(admin.document.querySelector<HTMLButtonElement>('[data-save="branding"]')!.disabled, true);
     assert.equal(
-      admin.document.querySelector<HTMLTextAreaElement>("#card-soul textarea")!.value,
+      admin.document.querySelector<HTMLTextAreaElement>("#instructions textarea")!.value,
       otherDraft ? "Unsaved SOUL" : "Original SOUL",
     );
     assert.equal(
@@ -137,19 +138,19 @@ test("a SOUL conflict loads the latest revision and keeps the draft", async () =
     "PUT /scopes/org:acme/soul": ({ body }) => {
       assert.equal(body.expectedVersion, 3);
       version = 4;
-      return { status: 409, body: { message: "conflict" } };
+      return Response.json({ message: "conflict" }, { status: 409 });
     },
   });
   await admin.settle();
   click(admin, "#soul-edit");
   type(admin, "#soul", "My draft");
-  click(admin, '[data-save="soul"]');
+  click(admin, '[data-save="instructions"]');
   await admin.settle();
   assert.equal(admin.document.querySelector<HTMLTextAreaElement>("#soul")!.value, "My draft");
   assert.equal(admin.document.getElementById("soul-ver")!.textContent, "Saved version 4");
   assert.equal(
-    admin.document.getElementById("st-soul")!.textContent,
-    "SOUL changed; latest revision loaded and your draft was preserved.",
+    admin.document.querySelector("#instructions [role=status]")!.textContent,
+    "Instructions: SOUL changed; latest revision loaded and your draft was preserved.",
   );
   admin.close();
 });
@@ -161,29 +162,29 @@ test("the app handle saves only a well-formed handle and shows the server's refu
     "PUT /scopes/org:acme/app-handle": ({ body }) => {
       saves.push(plain(body));
       return body.handle === "taken1"
-        ? { status: 409, body: { message: "another workspace already uses that handle" } }
+        ? Response.json({ message: "another workspace already uses that handle" }, { status: 409 })
         : { ok: true };
     },
   });
   await admin.settle();
   assert.equal(admin.document.querySelector<HTMLInputElement>("#app-handle")!.value, "nitroduck");
   type(admin, "#app-handle", "nitro-duck-");
-  click(admin, '[data-save="app-handle"]');
+  click(admin, '[data-save="published-apps"]');
   await admin.settle();
   assert.equal(
-    admin.document.getElementById("st-app-handle")!.textContent,
-    "Use 2–61 lowercase letters, digits or hyphens, not starting or ending with a hyphen.",
+    admin.document.querySelector("#published-apps [role=status]")!.textContent,
+    "App handle: Use 2–61 lowercase letters, digits or hyphens, not starting or ending with a hyphen.",
   );
   assert.deepEqual(saves, []);
   type(admin, "#app-handle", "taken1");
-  click(admin, '[data-save="app-handle"]');
+  click(admin, '[data-save="published-apps"]');
   await admin.settle();
   assert.equal(
-    admin.document.getElementById("st-app-handle")!.textContent,
-    "another workspace already uses that handle",
+    admin.document.querySelector("#published-apps [role=status]")!.textContent,
+    "App handle: another workspace already uses that handle",
   );
   type(admin, "#app-handle", " nitro-duck2 ");
-  click(admin, '[data-save="app-handle"]');
+  click(admin, '[data-save="published-apps"]');
   await admin.settle();
   assert.deepEqual(saves, [{ handle: "taken1" }, { handle: "nitro-duck2" }]);
   admin.close();
@@ -194,15 +195,29 @@ test("feature flags search people by name, enable on pick and list who has it", 
   const admin = await mountPage("/settings/customize", {
     "/scopes/org:acme": {
       featureFlags: [
-        { featureName: "alpha", label: "Alpha", enabledScopes: ["personal:bo"] },
+        { featureName: "alpha", label: "Alpha", teamTarget: "members", enabledScopes: ["personal:bo"] },
         { featureName: "solo", label: "Solo", personalOnly: true, enabledScopes: [] },
       ],
     },
+    "/users": ({ url }) =>
+      url.searchParams.get("view") === "team-picker"
+        ? Response.json({ message: "Team lookup unavailable" }, { status: 503 })
+        : {
+            users: [
+              { scopeId: "personal:ann", label: "Ann" },
+              { scopeId: "personal:bo", label: "Bo" },
+              ...Array.from({ length: 10 }, (_, i) => ({
+                scopeId: `personal:pat${i}`,
+                principalId: `pat${i}@example.test`,
+                label: "Pat",
+              })),
+            ],
+          },
+    "/api/scope-labels": { labels: { "personal:bo": "personal:bo" }, names: { "personal:bo": "Bo" } },
     "/scopes": {
       scopes: [
-        { scopeId: "personal:ann", label: "Ann" },
-        { scopeId: "personal:bo", label: "Bo" },
         { scopeId: "channel:c1", label: "#annex" },
+        { scopeId: "persona:ops", label: "Ops bot" },
       ],
     },
     "PUT /scopes/org:acme/feature-flags": ({ body }) => (saves.push(body), { ok: true }),
@@ -211,12 +226,25 @@ test("feature flags search people by name, enable on pick and list who has it", 
   const names = (selector: string) => [...admin.document.querySelectorAll(selector)].map((n) => n.textContent?.trim());
   const card = "#card-feature-flags";
   assert.deepEqual(names("#feature-flag-list .scope-chip"), ["Bo"]);
+  assert.equal(
+    admin.requests.some(({ path }) => path === "/scopes" || path === "/users"),
+    false,
+  );
+  type(admin, "#feature-flag-search", "ops");
+  await admin.settle();
+  assert.deepEqual(names(card + " .project-member-name"), ["Ops bot"]);
   type(admin, "#feature-flag-search", "AN");
   assert.deepEqual(names(card + " .project-member-name"), ["Ann", "#annex"]);
-  type(admin, "#feature-flag-name", "solo", "change");
+  assert.deepEqual(names(card + ' [role="alert"]'), ["Team lookup unavailable"]);
+  click(admin, '[data-flag="solo"]');
+  assert.deepEqual(names(card + ' [role="alert"]'), []);
   type(admin, "#feature-flag-search", "an");
   assert.deepEqual(names(card + " .project-member-name"), ["Ann"]);
-  type(admin, "#feature-flag-name", "alpha", "change");
+  type(admin, "#feature-flag-search", "org-wide");
+  assert.deepEqual(names(card + " .project-member-name"), ["org-wide"]);
+  type(admin, "#feature-flag-search", "pat");
+  assert.equal(names(card + " .project-member-result").length, 10);
+  click(admin, '[data-flag="alpha"]');
   type(admin, "#feature-flag-search", "annex");
   click(admin, card + " .project-member-result");
   await admin.settle();
@@ -230,6 +258,73 @@ test("feature flags search people by name, enable on pick and list who has it", 
   admin.close();
 });
 
+test("an org owner sees no feature flags card", async () => {
+  const owner = await mountPage(
+    "/settings/customize",
+    { "/scopes/org:acme": { featureFlags: [{ featureName: "solo", label: "Solo", enabledScopes: [] }] } },
+    { fullAdmin: false },
+  );
+  await owner.settle();
+  assert.equal(owner.document.querySelector("#card-feature-flags"), null);
+  owner.close();
+});
+
+test("an org admin can target a roster member or an eligible team", async () => {
+  const saves: unknown[] = [];
+  const admin = await mountPage(
+    "/settings/customize",
+    {
+      "/scopes/org:acme": {
+        featureFlags: [
+          { featureName: "solo", label: "Solo", personalOnly: true },
+          { featureName: "pilot", label: "Pilot", personalOnly: true, teamTarget: "members" },
+          { featureName: "team_scopes", label: "Team scopes", orgOnly: true },
+        ],
+      },
+      "/users": ({ url }) =>
+        url.searchParams.get("view") === "picker"
+          ? { users: [{ scopeId: "personal:u1", principalId: "ann@example.com", label: "Ann" }] }
+          : { teams: [{ scopeId: "team:design", label: "Design team" }] },
+      "PUT /scopes/org:acme/feature-flags": ({ body }) => (saves.push(body), { ok: true }),
+    },
+    { fullAdmin: true },
+  );
+  await admin.settle();
+  assert.equal(
+    admin.requests.some(({ path }) => path === "/scopes" || path === "/users"),
+    false,
+  );
+  type(admin, "#feature-flag-search", "example.com");
+  await admin.settle();
+  assert.equal(
+    admin.requests.some(({ path, url }) => path === "/scopes" || url.searchParams.get("view") === "team-picker"),
+    false,
+  );
+  assert.equal(admin.document.querySelectorAll("#card-feature-flags .project-member-result").length, 1);
+  click(admin, "#card-feature-flags .project-member-result");
+  await admin.settle();
+  assert.deepEqual(plain(saves), [{ featureName: "solo", scopeId: "personal:u1", on: true }]);
+  assert.equal(admin.document.querySelector("#feature-flag-list .scope-chip span")?.textContent, "Ann");
+  type(admin, "#feature-flag-search", "Design team");
+  assert.equal(admin.document.querySelector("#card-feature-flags .project-member-result"), null);
+  click(admin, '[data-flag="pilot"]');
+  type(admin, "#feature-flag-search", "Design team");
+  await admin.settle();
+  click(admin, "#card-feature-flags .project-member-result");
+  await admin.settle();
+  assert.deepEqual(plain(saves).at(-1), { featureName: "pilot", scopeId: "team:design", on: true });
+  click(admin, '[data-flag="team_scopes"]');
+  assert.equal(admin.document.querySelector("#feature-flag-search"), null);
+  click(admin, "#card-feature-flags .feature-flag-editor > button");
+  await admin.settle();
+  assert.deepEqual(plain(saves).at(-1), { featureName: "team_scopes", scopeId: "org:acme", on: true });
+  click(admin, '[data-flag="pilot"]');
+  type(admin, "#feature-flag-search", "Design team");
+  await admin.settle();
+  assert.equal(admin.requests.filter(({ url }) => url.searchParams.get("view") === "team-picker").length, 2);
+  admin.close();
+});
+
 test("credentials show loading, then a visible retry when the read fails", async () => {
   const read = withResolvers<unknown>();
   const admin = await mountPage("/settings/credentials", {
@@ -240,7 +335,7 @@ test("credentials show loading, then a visible retry when the read fails", async
   assert.equal(admin.document.querySelector("#sc-list [role=status]")!.textContent, "Loading credentials…");
   assert.equal(admin.document.querySelector<HTMLButtonElement>("#sc-add")!.disabled, true);
   assert.equal(admin.document.getElementById("keychain-user-count")!.textContent, "2");
-  read.resolve({ status: 500, body: { message: "boom" } });
+  read.resolve(Response.json({ message: "boom" }, { status: 500 }));
   await admin.settle();
   assert.match(admin.document.getElementById("sc-list")!.textContent!, /Could not load credentials\./);
   const reads = admin.requests.filter((r) => r.path === "/scopes/org%3Aacme").length;
@@ -267,7 +362,7 @@ test("credential usage fills in when it arrives, survives failure, and ignores r
     if (outcome === "view") await visit(admin, "/settings/models");
     usage.resolve(
       outcome === "failed"
-        ? { status: 500, body: {} }
+        ? Response.json({}, { status: 500 })
         : { summaries: [{ slug: "example", usageCount: 7, usageSince: Date.UTC(2026, 10, 12, 12) }] },
     );
     await admin.settle();
@@ -396,7 +491,7 @@ test("the models view saves runtime rows chosen in the composer picker", async (
     budget.dispatchEvent(new admin.window.Event("input"));
   };
   const saveAll = async () => {
-    doc.getElementById("runtimes-save")!.click();
+    for (const save of doc.querySelectorAll<HTMLButtonElement>(".settings-section-save")) save.click();
     await admin.settle(10);
   };
 

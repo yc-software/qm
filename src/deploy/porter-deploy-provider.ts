@@ -188,7 +188,7 @@ export function createPorterDeployProvider(opts: PorterDeployProviderOptions): D
     const host = status.host || domainOf(d);
     if (!host) {
       throw new Error(
-        `porter deploy ${d.id}: the cluster named no host for the app — its sandbox ingress has no root domain, so set PORTER_DEPLOY_APPS_DOMAIN to a domain whose wildcard resolves to that ingress (docs/porter.md)`,
+        `porter deploy ${d.id}: the cluster named no host for the app — its sandbox ingress has no root domain, so set PORTER_DEPLOY_APPS_DOMAIN to a domain whose wildcard resolves to that ingress`,
       );
     }
     return { host };

@@ -60,6 +60,13 @@ test("the mounted conversation recovers a saved answer after a local polling tim
       assert.match(h.mainText(), /Timed out waiting for the agent/);
     });
 
+    await t.test("another run's saved answer does not erase this run's timeout", async () => {
+      items.push({ ...user, seq: 3, turnId: "other-run" }, { ...answer, seq: 4 });
+      await refresh();
+      assert.equal((agent.state.messages.at(-1) as AssistantWork)?.stopReason, "error");
+      items.splice(1);
+    });
+
     await t.test("a late delivery replaces the timeout with the saved answer", async () => {
       items.push(answer);
       await refresh();
@@ -104,14 +111,6 @@ test("the mounted conversation recovers a saved answer after a local polling tim
       runStatusCode = 200;
       await refresh();
       assert.equal((agent.state.messages.at(-1) as AssistantWork).stopReason, "stop");
-    });
-
-    await t.test("another run's saved answer does not erase this run's timeout", async () => {
-      reset();
-      items.splice(0, items.length, { ...user, turnId: "other-run" }, answer);
-      await refresh();
-      assert.equal((agent.state.messages.at(-1) as AssistantWork)?.stopReason, "error");
-      items.splice(0, items.length, user, answer);
     });
 
     await t.test("genuine failures and user cancellation remain visible", async () => {

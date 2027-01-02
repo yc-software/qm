@@ -189,7 +189,7 @@ test("a registered surface supplies its own label, prompt hints and mention synt
   const spine = await capture("acme", "spine");
   assert.match(
     spine.prompt,
-    /in a channel conversation via Acme\. Your words reach people ONLY through the `acme` tool/,
+    /in a channel conversation via Acme\. Your words reach people only through the `acme` tool/,
   );
   assert.ok(spine.prompt.includes("no poll.\n\nAcme posts can run long.\n\n"));
   assert.ok(spine.prompt.includes("\n\nLinks render as plain Markdown.\n\n"));

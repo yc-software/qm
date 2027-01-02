@@ -5,27 +5,11 @@ import type { ApiCtx } from "../src/api/routes/route.ts";
 import { createPostgresChannelPolicyStore } from "../src/surface-cache/channel-policy-store.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { testTenant } from "./support/test-tenant.ts";
+import { fakeRes } from "./support/route-response.ts";
 import { personalScope } from "../src/types.ts";
 
-function fakeRes() {
-  const out = { status: 0, body: undefined as unknown };
-  return {
-    res: {
-      getHeader() {},
-      writeHead(status: number) {
-        out.status = status;
-        return this;
-      },
-      end(data?: string) {
-        out.body = data ? JSON.parse(data) : undefined;
-      },
-    } as unknown as ApiCtx["res"],
-    out,
-  };
-}
-
 function makeCtx(over: {
-  scope?: string;
+  scope: string;
   url?: string;
   body?: unknown;
   contexts?: string[];
@@ -34,31 +18,33 @@ function makeCtx(over: {
   ctx: ApiCtx;
   out: { status: number; body: unknown };
   store: ReturnType<typeof createPostgresChannelPolicyStore>;
+  audits: Array<{ action: string }>;
 } {
   const { res, out } = fakeRes();
   const store = over.store ?? createPostgresChannelPolicyStore(testDatabaseUrl());
-  const audits: unknown[] = [];
+  const audits: Array<{ action: string }> = [];
   const ctx = {
     res,
     tenant: testTenant,
     url: new URL(over.url ?? "http://x/"),
     body: over.body,
-    params: { scope: over.scope ?? decodeURIComponent(new URL(over.url ?? "http://x/").pathname.split("/")[3] ?? "") },
+    params: { scope: over.scope },
     app: {
       listContexts: async () => (over.contexts ?? []).map((scopeId) => ({ scopeId })),
     },
     deps: {
       channelPolicy: store,
       surfaceCache: { bots: async () => [{ id: "B09SEEN", name: "Seen" }] },
-      auditLog: { record: (_t: unknown, e: unknown) => audits.push(e) },
+      auditLog: { record: (_t: unknown, e: { action: string }) => audits.push(e) },
     },
   } as unknown as ApiCtx;
-  return { ctx, out, store };
+  return { ctx, out, store, audits };
 }
 
 test("context policy read requires membership and a Slack-backed scope", async () => {
   const member = makeCtx({
     url: "http://x/v1/contexts/channel:C1/ambient-policy?principalId=alice",
+    scope: "channel:C1",
     contexts: ["channel:C1"],
   });
   await member.store.set("C1", "flag launches", { setBy: "someone", bots: { B01NOISY: { name: "Noisy Bot" } } });
@@ -71,12 +57,17 @@ test("context policy read requires membership and a Slack-backed scope", async (
     { id: "B09SEEN", name: "Seen" },
   ]);
 
-  const outsider = makeCtx({ url: "http://x/v1/contexts/channel:C1/ambient-policy?principalId=mallory", contexts: [] });
+  const outsider = makeCtx({
+    url: "http://x/v1/contexts/channel:C1/ambient-policy?principalId=mallory",
+    scope: "channel:C1",
+    contexts: [],
+  });
   await getContextPolicy(outsider.ctx);
   assert.equal(outsider.out.status, 403);
 
   const personal = makeCtx({
     url: "http://x/v1/contexts/personal:alice/ambient-policy?principalId=alice",
+    scope: personalScope("alice"),
     contexts: [personalScope("alice")],
   });
   await getContextPolicy(personal.ctx);
@@ -84,7 +75,7 @@ test("context policy read requires membership and a Slack-backed scope", async (
 });
 
 test("context policy write validates trigger bots, persists, and audits", async () => {
-  const { ctx, out, store } = makeCtx({
+  const { ctx, out, store, audits } = makeCtx({
     contexts: ["channel:C2"],
     scope: "channel:C2",
     body: {
@@ -99,6 +90,10 @@ test("context policy write validates trigger bots, persists, and audits", async 
   assert.equal(stored?.orders, "watch for deploy failures");
   assert.deepEqual(stored?.bots, { B0123456789: { name: "Deploy Bot" } });
   assert.equal(stored?.setBy, "alice");
+  assert.deepEqual(
+    audits.map((a) => a.action),
+    ["surface.policy.set"],
+  );
   assert.deepEqual((out.body as { policy: { otherBots: unknown } }).policy.otherBots, [
     { id: "B09SEEN", name: "Seen" },
   ]);
@@ -138,6 +133,7 @@ test("ambientEnabled round-trips through the member route and rejects non-boolea
 
   const read = makeCtx({
     url: "http://x/v1/contexts/channel:C5/ambient-policy?principalId=alice",
+    scope: "channel:C5",
     contexts: ["channel:C5"],
     store,
   });

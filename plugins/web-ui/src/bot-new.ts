@@ -3,7 +3,8 @@ import { live } from "lit/directives/live.js";
 import { Bot, Building2, Hash, Lock, Plus, Search, Users, X } from "lucide";
 import { errMessage, swallow, swallowAs } from "../../chassis/src/errors";
 import { SLACK_CONVERSATIONS_CREATE_NAME_MAX, slackChannelSlug } from "../../chassis/src/slack-channel-slug";
-import { api, type ProjectIcon } from "./core-bridge";
+import { type ProjectIcon } from "./core-bridge";
+import { api } from "./core-fetch";
 import { icon } from "./icons";
 import { listBackLink } from "./list-page";
 import { openProjectIconPicker, projectIconTpl } from "./project-icon";
@@ -106,6 +107,10 @@ async function suggestBot(state: NewBotState, redraw: () => void): Promise<void>
   }
 }
 
+function orgGrantLabel(): string {
+  return `Everyone at ${orgName()}`;
+}
+
 function accessSectionTpl(state: NewBotState, search: PeopleSearch, redraw: () => void): TemplateResult {
   const selfName = appState.me?.displayName || appState.me?.user || "You";
   const orgScope = orgScopeId();
@@ -201,9 +206,9 @@ function accessSectionTpl(state: NewBotState, search: PeopleSearch, redraw: () =
                     class="new-bot-quick-chip"
                     type="button"
                     ?disabled=${state.saving}
-                    @click=${() => addGrant({ scopeId: orgScope, label: `Everyone at ${orgName()}`, role: "read" })}
+                    @click=${() => addGrant({ scopeId: orgScope, label: orgGrantLabel(), role: "read" })}
                   >
-                    ${icon(Building2, 13)}<span dir="auto">Everyone at ${orgName()}</span>${icon(Plus, 12)}
+                    ${icon(Building2, 13)}<span dir="auto">${orgGrantLabel()}</span>${icon(Plus, 12)}
                   </button>`
                 : nothing
             }
@@ -552,10 +557,11 @@ export function showNewPersonaForm(
         searchInternalPeople(term),
       ]);
       const teamMatches = matchedTeams.map(teamToMatch);
-      const orgLabel = `Everyone at ${orgName()}`;
+      const orgLabel = orgGrantLabel();
+      const orgScope = orgScopeId();
       const orgMatch: DirectoryMatch[] =
-        !granted.has(orgScopeId()) && (orgLabel.toLowerCase().includes(lower) || "everyone".includes(lower))
-          ? [{ principalId: orgScopeId(), scopeId: orgScopeId(), displayName: orgLabel, type: "org" }]
+        orgLabel.toLowerCase().includes(lower) || "everyone".includes(lower)
+          ? [{ principalId: orgScope, scopeId: orgScope, displayName: orgLabel, type: "org" }]
           : [];
       return [...teamMatches, ...people, ...orgMatch].filter((match) => !granted.has(match.scopeId));
     },

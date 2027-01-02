@@ -1,6 +1,7 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { ArrowUp, ArrowUpRight, ChevronDown, Clock, Copy, Layers, Paperclip, Rocket, Users } from "lucide";
 import { icon } from "./icons";
+import { DEFAULT_GREETING } from "./shell-state";
 import { slackMark } from "./slack-mark";
 import { brandMark } from "./ui";
 
@@ -10,7 +11,7 @@ export const DEMO = {
   tool: {
     channel: "fundraising",
     ask: "make me a CRM to track our fundraise",
-    reply: "On it. Pulling investors from your inbox and the YC investor database.",
+    reply: "On it. Pulling investors from your inbox and your investor database.",
     card: { icon: "📊", title: "Seed round CRM", sub: "42 investors" },
   },
   ritual: {
@@ -133,7 +134,7 @@ function swap(before: TemplateResult | string, after: TemplateResult | string, a
 
 function slackMessage(who: Who, time: string, body: TemplateResult, at?: number): TemplateResult {
   return html`<div class="sl-msg ${timed({ at })}" style=${timing({ at })}>
-    ${avatar(who, 30)}
+    ${avatar(who, 34)}
     <div class="sl-b">
       <div class="sl-h">
         <b>${nameOf(who)}</b>${who === "qm" ? html`<i class="sl-app">APP</i>` : nothing}<time>${time}</time>
@@ -219,7 +220,7 @@ export function webFrame(frame: WebFrame = {}): TemplateResult {
         ${
           frame.chat
             ? html`<div class="wb-chat">${frame.chat}</div>`
-            : html`<div class="wb-idle real"><b>Ahoy, what are we after?</b></div>`
+            : html`<div class="wb-idle real"><b>${DEFAULT_GREETING}</b></div>`
         }
         <div class="wb-presence">${frame.presence ?? nothing}</div>
         <div class="wb-comp">

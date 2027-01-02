@@ -65,22 +65,25 @@ test("apps links resolve to the Apps view", () => {
   assert.deepEqual(parseDeepLink("", "/", "?view=apps"), { view: "apps", session: null, item: null });
 });
 
-test("project paths open the contexts view with a resolvable project identifier", () => {
-  assert.deepEqual(parseDeepLink("", "/projects/alice", ""), {
+test("contexts paths parse directly without legacy project remapping", () => {
+  assert.deepEqual(parseDeepLink("", "/contexts/alice", ""), { view: "contexts", session: null, item: "alice" });
+  assert.deepEqual(parseDeepLink("/web-ui/", "/web-ui/contexts", "?scope=channel:C0123"), {
     view: "contexts",
     session: null,
-    item: "alice",
+    item: null,
   });
-  assert.deepEqual(parseDeepLink("/web-ui/", "/web-ui/projects/channel/C0123", ""), {
+  assert.deepEqual(parseDeepLink("", "/contexts", "?scope=group:web-project-p1"), {
     view: "contexts",
     session: null,
-    item: "channel:C0123",
+    item: null,
   });
-  assert.deepEqual(parseDeepLink("", "/projects/group/G9ABC", ""), {
-    view: "contexts",
+  assert.deepEqual(parseDeepLink("", "/projects", ""), { view: "projects", session: null, item: null });
+  assert.deepEqual(parseDeepLink("", "/projects/web-project-p1", ""), {
+    view: "projects",
     session: null,
-    item: "group:G9ABC",
+    item: "web-project-p1",
   });
+  assert.deepEqual(parseDeepLink("", "/", "?view=projects"), { view: "projects", session: null, item: null });
 });
 
 test("bot paths open the personas view, and personas links are written as bot paths", () => {

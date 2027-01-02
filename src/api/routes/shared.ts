@@ -1,5 +1,5 @@
 import { orgId as configOrgId, orgScope as configOrgScope } from "../../config.ts";
-import type { AdminRole } from "../../admin/admin-grant-store.ts";
+import { adminRoleRank, type AdminRole } from "../../admin/admin-grant-store.ts";
 import { parseScopeId, scopeId, type Principal } from "../../types.ts";
 import type { CapabilityClaims } from "../../auth/capability-token.ts";
 import type { AuditEvent } from "../../audit/audit-log.ts";
@@ -39,7 +39,7 @@ export function personalCapability(ctx: Pick<ApiCtx, "capability" | "actor">): C
 }
 
 export function audit(
-  ctx: Pick<ApiCtx, "deps" | "tenant" | "actor">,
+  ctx: Pick<ApiCtx, "tenant" | "actor"> & { deps: Pick<ServerDeps, "auditLog"> },
   e: Omit<AuditEvent, "at" | "impersonatedBy">,
 ): void {
   const impersonatedBy = ctx.actor?.imp;
@@ -96,6 +96,20 @@ export async function activeAdminStatus(
   return adminStatusFromGrants(await deps.admin.listGrants(tenant), id);
 }
 
+export async function activeAdminOutranks(deps: ServerDeps, tenant: Tenant, principalId: string): Promise<boolean> {
+  const grants = await deps.admin.listGrants(tenant);
+  await deps.identity.refresh();
+  const rank = (id: string) => {
+    const status = adminStatusFromGrants(grants, id);
+    return adminRoleRank(status.role) * 2 + (status.developer ? 1 : 0);
+  };
+  const own = rank(canonicalPerson(principalId));
+  return grants.some((grant) => {
+    const id = canonicalPerson(grant.principalId);
+    return rank(id) > own && deps.identity.classify(id).type === "internal";
+  });
+}
+
 export async function adminStanding(
   deps: ServerDeps,
   tenant: Tenant,
@@ -117,6 +131,10 @@ export interface AuthorizedAdmin extends Principal {
 export async function isOrgAdmin(ctx: Pick<ApiCtx, "deps" | "tenant">, principalId: string): Promise<boolean> {
   const standing = await adminStanding(ctx.deps, tenantOf(ctx), principalId);
   return standing === "org_admin" || standing === "owner";
+}
+
+export function requireOrgAdmin(ctx: ApiCtx): Promise<AuthorizedAdmin | null> {
+  return authorizeAdmin(ctx, orgScope(ctx.deps));
 }
 
 export async function authorizeAdmin(
@@ -157,7 +175,7 @@ export async function authorizeAdmin(
   return { ...actor, role: standing };
 }
 
-export async function activePrincipal(deps: ServerDeps, principalId: string): Promise<boolean> {
+export async function activePrincipal(deps: Pick<ServerDeps, "identity">, principalId: string): Promise<boolean> {
   await deps.identity.refresh();
   return deps.identity.classify(principalId).type === "internal";
 }

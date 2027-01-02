@@ -8,7 +8,7 @@ import { createSemanticMemoryService, memoryRecallQuery, RECALL_LIMIT } from "..
 import { createRoutedMemoryService } from "../src/memory/provider-router.ts";
 import { createRegistryMemoryService } from "../src/memory/registry-memory.ts";
 import { disclosedMemory } from "../src/memory/disclosure.ts";
-import { factHash } from "../src/memory/facts.ts";
+import { hashId } from "../src/util/crypto.ts";
 import { readMemoryNotebook, type MemoryService, type RoomNotesInput } from "../src/memory/memory-service.ts";
 import { storedItem, type NewItem } from "../src/sessions/items.ts";
 import { withTenant } from "../src/tenants/context.ts";
@@ -174,10 +174,10 @@ test("pg + semantic roomNotes: FTS, disclosure, priorIds, readScope, tenant, ret
   const [myF, aF, bF] = await Promise.all([base.facts!(me), base.facts!(rA), base.facts!(rB)]);
   const model = `rm-${tag}`;
   await index.put([
-    { scope: me, model, factId: myF[0]!.id, hash: factHash(myF[0]!.text), vector: [1, 0] },
-    { scope: rA, model, factId: aF[0]!.id, hash: factHash(aF[0]!.text), vector: [1, 0] },
-    { scope: rA, model, factId: aF[1]!.id, hash: factHash(aF[1]!.text), vector: [0, 1] },
-    { scope: rB, model, factId: bF[0]!.id, hash: factHash(bF[0]!.text), vector: [1, 0] },
+    { scope: me, model, factId: myF[0]!.id, hash: hashId([myF[0]!.text], 64), vector: [1, 0] },
+    { scope: rA, model, factId: aF[0]!.id, hash: hashId([aF[0]!.text], 64), vector: [1, 0] },
+    { scope: rA, model, factId: aF[1]!.id, hash: hashId([aF[1]!.text], 64), vector: [0, 1] },
+    { scope: rB, model, factId: bF[0]!.id, hash: hashId([bF[0]!.text], 64), vector: [1, 0] },
   ]);
   await base.edit!(rB, [{ id: bF[0]!.id, text: "edited unrelated wording" }]);
   let resolves = 0;

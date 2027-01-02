@@ -47,8 +47,8 @@ describeTwoTenants("slack deliveries run as pg-boss jobs per conversation across
     (core: number, log: Array<[string, string, number]>, work?: (d: Delivery) => Promise<void>): DeliveryLane =>
     async (d) => {
       await work?.(d);
-      log.push([d.text, currentTenant(), core]);
       await cores[core]!.ack(d.id, Date.now());
+      log.push([d.text, currentTenant(), core]);
     };
 
   const stopAll = (): void => {
@@ -113,44 +113,92 @@ describeTwoTenants("slack deliveries run as pg-boss jobs per conversation across
   it("retries a conversation on another core when the core delivering it goes away", async () => {
     const log: Array<[string, string, number]> = [];
     let claimedAt = 0;
-    serve(0, a, async () => {
+    const claims: Array<boolean | undefined> = [];
+    serve(0, a, async (row) => {
+      claims.push(row.firstClaim);
       claimedAt = Date.now();
       await new Promise<void>(() => {});
     });
     await enqueue(a, "C3:1.0", "orphaned");
     await settle(async () => claimedAt > 0);
     stopAll();
-    serve(1, a, acking(1, log));
+    serve(1, a, async (row) => {
+      claims.push(row.firstClaim);
+      await acking(1, log)(row);
+    });
     await settle(async () => log.length === 1);
     stopAll();
+    assert.deepEqual(claims, [true, false]);
     assert.deepEqual(log, [["orphaned", a, 1]]);
   });
 
-  it("keeps a conversation's replies in order while another conversation proceeds", async () => {
+  it("keeps a conversation's replies in order while another core handles another conversation", async () => {
+    await db.owner.q("UPDATE pgboss.queue SET notify = false WHERE name = 'slack-delivery'");
     const log: Array<[string, string, number]> = [];
     const open = new Set<string>();
     let overlapped = false;
-    for (const core of [0, 1])
-      serve(
-        core,
-        a,
-        acking(core, log, async (d) => {
-          if (open.has(d.destination.target)) overlapped = true;
-          open.add(d.destination.target);
-          await new Promise((resolve) => setTimeout(resolve, 50));
-          open.delete(d.destination.target);
-        }),
-      );
-    for (const text of ["one", "two", "three"]) await enqueue(a, "C4:1.0", text);
+    const held = Array.from({ length: 10 }, () => Promise.withResolvers<void>());
+    const release = Promise.withResolvers<void>();
+    const probe = Promise.withResolvers<void>();
+    const elsewhere = Promise.withResolvers<number>();
+    const lane =
+      (core: number): DeliveryLane =>
+      async (d) => {
+        await acking(core, log, async (row) => {
+          if (open.has(row.destination.target)) overlapped = true;
+          open.add(row.destination.target);
+          if (row.text.startsWith("hold-")) {
+            held[Number(row.text.slice(5))]!.resolve();
+            await release.promise;
+          }
+          open.delete(row.destination.target);
+        })(d);
+        if (d.text === "probe") probe.resolve();
+        if (d.text === "elsewhere") elsewhere.resolve(core);
+      };
+    serve(0, a, lane(0));
+    for (let i = 0; i < 10; i++) await enqueue(a, `C4:${i}`, `hold-${i}`);
+    await Promise.all(held.map((h) => h.promise));
+    serve(1, a, lane(1));
+    await enqueue(a, "C5:probe", "probe");
+    await probe.promise;
+    const startedAt = Date.now();
+    await enqueue(a, "C4:0", "c4-next");
     await enqueue(a, "C5:1.0", "elsewhere");
-    await settle(async () => log.length === 4);
+    const otherCore = await elsewhere.promise;
+    const elapsed = Date.now() - startedAt;
+    release.resolve();
+    await settle(async () => log.length === 13);
     stopAll();
+    assert.equal(otherCore, 1);
+    assert.ok(elapsed < 5_000, `idle core waited ${elapsed}ms for poll`);
     assert.equal(overlapped, false);
-    assert.deepEqual(
-      log.map(([text]) => text).filter((text) => text !== "elsewhere"),
-      ["one", "two", "three"],
+    assert.ok(log.findIndex(([text]) => text === "elsewhere") < log.findIndex(([text]) => text === "hold-0"));
+    assert.ok(log.findIndex(([text]) => text === "hold-0") < log.findIndex(([text]) => text === "c4-next"));
+  });
+
+  it("drains queued conversations promptly after saturated workers finish", async () => {
+    const log: Array<[string, string, number]> = [];
+    const held = Array.from({ length: 10 }, () => Promise.withResolvers<void>());
+    const release = Promise.withResolvers<void>();
+    serve(
+      0,
+      a,
+      acking(0, log, async (d) => {
+        if (!d.text.startsWith("burst-hold-")) return;
+        held[Number(d.text.slice(11))]!.resolve();
+        await release.promise;
+      }),
     );
-    assert.ok(log.findIndex(([text]) => text === "elsewhere") < 2);
+    for (let i = 0; i < 10; i++) await enqueue(a, `CBH:${i}`, `burst-hold-${i}`);
+    await Promise.all(held.map((h) => h.promise));
+    for (let i = 0; i < 30; i++) await enqueue(a, `CB:${i}`, `burst-${i}`);
+    const releasedAt = Date.now();
+    release.resolve();
+    await settle(async () => log.length === 40);
+    const elapsed = Date.now() - releasedAt;
+    stopAll();
+    assert.ok(elapsed < 5_000, `30 queued conversations took ${elapsed}ms to drain`);
   });
 
   it("delivers rows that were pending before any core queued them, once another dispatcher's claim lapses", async () => {

@@ -12,7 +12,7 @@ owns a credential; it only holds grants from the people or org that do, and a gr
 not something a fork can inherit. Anyone with any role on the source can fork it.
 
 All calls use `$AGENT_API_URL` with `-H "x-agent-capability: $AGENT_API_TOKEN"`; the
-routes are listed in `GET /v1/apis` when personas are enabled for the asker.
+routes are listed in `GET /v1/apis`.
 
 1. **Find the source.** `GET /v1/personas` and match the name the person used; if two
    match, ask which. `GET /v1/personas/<id>` gives its instructions, access list and the

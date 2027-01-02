@@ -3,7 +3,7 @@ import test from "node:test";
 import { harness } from "./deep-link-boot-fixture.ts";
 
 test("Slack authorization returns to the page where the account card was clicked", async () => {
-  const h = await harness({ path: "/settings" });
+  const h = await harness({ path: "/settings/connections" });
   const previousFetch = globalThis.fetch;
   const returns: string[] = [];
   globalThis.fetch = async (input, init) => {
@@ -17,7 +17,7 @@ test("Slack authorization returns to the page where the account card was clicked
     h.releaseSessions();
     await h.boot();
     const card = document.querySelector("qm-slack-account")!;
-    for (const path of ["/settings", "/s/sess-deep?layout=single"]) {
+    for (const path of ["/settings/connections", "/s/sess-deep?layout=single"]) {
       history.replaceState(null, "", path);
       for (let i = 0; i < 200 && card.querySelector("button")?.disabled; i++)
         await new Promise((resolve) => setTimeout(resolve, 5));

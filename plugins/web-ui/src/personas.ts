@@ -2,7 +2,8 @@ import { html, nothing, render, type TemplateResult } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { Bot, GitFork, MessageSquare, Share2, Sparkles } from "lucide";
 import "./bots.css";
-import { api, ApiError, type CoreSession, type ProjectIcon } from "./core-bridge";
+import { type CoreSession, type ProjectIcon } from "./core-bridge";
+import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./icons";
 import { listBackLink, listPageTpl } from "./list-page";
@@ -11,14 +12,16 @@ import { watchBots } from "./bot-watch";
 import { openPersonaChat } from "./bot-chat";
 import { openSession, renderList, sessionsState, sessionTitle, startChatWithDraft } from "./sessions";
 import { botDropHandlers } from "./bot-drop";
-import { deepLinkPath, parseDeepLink, UI_BASE } from "./deep-link";
+import { parseDeepLink, syncViewUrl, UI_BASE } from "./deep-link";
 import { renderSidebarTop, switchView } from "./shell";
+import { navigationInFlight } from "./url-history";
 import { projectIconTpl } from "./project-icon";
 import { openShare } from "./share-dialog";
 import { resetContextModel } from "./context-model";
 import { tip } from "./tooltip";
 import { openSkillById } from "./skills";
 import { cronTitle, openCronById } from "./crons";
+import { drawFiles, openFilesOwnedBy } from "./files";
 import {
   BOT_STATE_LABELS,
   botAvatarTpl,
@@ -32,15 +35,8 @@ import {
 } from "./bot-presence";
 import { showPersonaDetail } from "./bot-detail";
 import { showNewPersonaForm } from "./bot-new";
-import { focusManageField, showPersonaManage, type ManageDeps } from "./bot-manage";
-import {
-  canEditPersona,
-  canSharePersona,
-  ROLE_LABELS,
-  type Flash,
-  type PersonaDetail,
-  type PersonaView,
-} from "./bot-types";
+import { focusManageField, personaSaves, showPersonaManage, type ManageDeps } from "./bot-manage";
+import { canEditPersona, ROLE_LABELS, type Flash, type PersonaDetail, type PersonaView } from "./bot-types";
 
 let loading = false;
 let notice = "";
@@ -56,6 +52,7 @@ function setPersonaList(list: PersonaView[]): void {
   personasState.list = list;
   renderSidebarTop();
   renderList();
+  drawFiles();
 }
 
 export function personaById(personaId: string | undefined): PersonaView | undefined {
@@ -81,6 +78,17 @@ function openPersonaCron(cronId: string): void {
   switchView("crons");
 }
 
+function openPersonaFiles(persona: PersonaView): void {
+  const known = personasState.list.some((p) => p.id === persona.id);
+  setPersonaList(
+    known
+      ? personasState.list.map((p) => (p.id === persona.id ? { ...p, name: persona.name, role: persona.role } : p))
+      : [...personasState.list, persona],
+  );
+  openFilesOwnedBy(`persona:${persona.id}`);
+  switchView("files");
+}
+
 export function viewPersona(personaId: string, focusEditor = false): void {
   switchView("personas");
   void openPersona(personaId, "", { manage: focusEditor }).then(() => {
@@ -102,28 +110,15 @@ function personaIconTpl(value: ProjectIcon | null | undefined, size = 18): Templ
   return projectIconTpl(value ?? undefined, size) ?? icon(Bot, size);
 }
 
-function isPersonasDisabled(e: unknown): boolean {
-  return (
-    e instanceof ApiError && e.status === 404 && (e.body as { error?: unknown } | null)?.error === "personas_disabled"
-  );
-}
-
 export async function loadPersonas(): Promise<void> {
   const seq = ++refreshSeq;
   try {
     const r = await api<{ personas?: PersonaView[] }>("/api/personas");
     if (seq !== refreshSeq) return;
-    personasState.enabled = true;
     setPersonaList(r.personas ?? []);
     notice = "";
   } catch (e) {
     if (seq !== refreshSeq) return;
-    if (isPersonasDisabled(e)) {
-      personasState.enabled = false;
-      setPersonaList([]);
-      notice = "";
-      return;
-    }
     notice = errMessage(e, "Couldn't load bots.");
   }
 }
@@ -196,7 +191,6 @@ function drawPersonasPage(): void {
     .sort((a, b) => (rank.get(a.persona.id) ?? Infinity) - (rank.get(b.persona.id) ?? Infinity));
   let empty = "No bots yet. Create one to give QM a reusable role you can chat with anywhere.";
   if (loading && !personasState.list.length) empty = "Loading bots…";
-  else if (!personasState.enabled) empty = "Bots aren't turned on for you.";
   else if (term && personasState.list.length) empty = "No bots match your search.";
   const rows = notice ? [html`<div class="action-notice" role="alert">${notice}</div>`] : [];
   if (visible.length)
@@ -212,29 +206,25 @@ function drawPersonasPage(): void {
   render(
     listPageTpl({
       title: "Bots",
-      ...(personasState.enabled
-        ? {
-            action: {
-              label: "New bot",
-              onClick: () =>
-                showNewPersonaForm(paneHost(), {
-                  onBack: backToList,
-                  onCreated: (created, flash = "") => {
-                    setPersonaList([...personasState.list.filter((p) => p.id !== created.id), created]);
-                    void openPersona(created.id, flash, { push: true });
-                  },
-                }),
+      action: {
+        label: "New bot",
+        onClick: () =>
+          showNewPersonaForm(paneHost(), {
+            onBack: backToList,
+            onCreated: (created, flash = "") => {
+              setPersonaList([...personasState.list.filter((p) => p.id !== created.id), created]);
+              void openPersona(created.id, flash, { push: true });
             },
-            search: {
-              value: query,
-              placeholder: "Search bots",
-              onInput: (value: string) => {
-                query = value;
-                drawPersonasPage();
-              },
-            },
-          }
-        : {}),
+          }),
+      },
+      search: {
+        value: query,
+        placeholder: "Search bots",
+        onInput: (value: string) => {
+          query = value;
+          drawPersonasPage();
+        },
+      },
       filters: rosterSummary(personasState.list.map(statusOf)),
       rows,
       empty,
@@ -276,7 +266,7 @@ function rosterSummary(statuses: readonly BotStatus[]): TemplateResult {
     ${counts.map(
       ({ state, count }) =>
         html`<span class="bot-roster-item" data-state=${state}
-          ><span class="bot-roster-dot" aria-hidden="true"></span
+          ><span class="bot-status-dot" aria-hidden="true"></span
           ><b>${count}</b> ${BOT_STATE_LABELS[state].toLowerCase()}</span
         >`,
     )}
@@ -289,24 +279,16 @@ function rowAction(label: string, glyph: Parameters<typeof icon>[0], run: () => 
   </button>`;
 }
 
-function personaOwnerScope(persona: PersonaView): string {
-  const detail = persona as Partial<PersonaDetail>;
-  const ownerGrant = detail.access?.find((g) => g.role === "owner");
-  if (ownerGrant) return ownerGrant.scopeId;
-  if (persona.createdBy) return `personal:${persona.createdBy}`;
-  return appState.me?.personalScope ?? "";
-}
-
 function personaActions(persona: PersonaView): TemplateResult {
   return html`
     ${rowAction("Fork", GitFork, () => forkPersona(persona))}
-    ${canSharePersona(persona.role) ? rowAction("Share", Share2, () => void sharePersona(persona)) : nothing}
+    ${rowAction("Share", Share2, () => void sharePersona(persona))}
   `;
 }
 
 function sharePersona(persona: PersonaView): Promise<void> {
   return openShare(
-    { type: "bot", id: persona.id, title: persona.name, owner: personaOwnerScope(persona) },
+    { type: "bot", id: persona.id, title: persona.name },
     {
       onChange: () => {
         const host = appState.mainEl?.firstElementChild as HTMLElement | null;
@@ -443,11 +425,8 @@ export function routePersonasHistory(personaId: string | null): void {
 }
 
 function syncPersonaUrl(personaId: string | null, push = false, manage = false): void {
-  if (appState.currentView !== "personas") return;
-  const next = deepLinkPath(UI_BASE, "personas", null, null, personaId, manage ? "manage" : null);
-  if (`${location.pathname}${location.search}` === next) return;
-  if (push) history.pushState(null, "", next);
-  else history.replaceState(null, "", next);
+  if (appState.currentView !== "personas" || navigationInFlight()) return;
+  syncViewUrl("personas", personaId, push, manage ? "manage" : null);
 }
 
 async function fetchPersona(id: string): Promise<PersonaDetail> {
@@ -475,7 +454,6 @@ function manageDeps(): ManageDeps {
     openSkill: openPersonaSkill,
     openCron: openPersonaCron,
     backToList,
-    ownerScope: personaOwnerScope,
     iconNotice,
     setNotice: (msg) => {
       notice = msg;
@@ -498,6 +476,7 @@ async function openPersona(
 ): Promise<void> {
   if (appState.currentView !== "personas") return;
   const manage = opts.manage ?? shownMode(id) === "manage";
+  if (manage) appState.mainEl?.replaceChildren();
   const host = paneHost(id, manage ? "manage" : "chat");
   if (host && !host.firstChild)
     render(
@@ -508,9 +487,12 @@ async function openPersona(
       host,
     );
   const seq = ++viewSeq;
+  const left = (): boolean => seq !== viewSeq || appState.currentView !== "personas";
   try {
+    if (manage) await personaSaves(id);
+    if (left()) return;
     const persona = await fetchPersona(id);
-    if (seq !== viewSeq || appState.currentView !== "personas") return;
+    if (left()) return;
     if (manage) showPersonaManage(manageDeps(), persona, flash, opts.push);
     else
       showPersonaDetail(persona, flash, Boolean(opts.push), {
@@ -525,12 +507,12 @@ async function openPersona(
         },
         syncUrl: (personaId, push) => syncPersonaUrl(personaId, push),
         onBack: backToList,
-        onChat: (target) => void chatWithPersona(target),
         onManage: (personaId, field) =>
           void openPersona(personaId, "", { push: true, manage: true }).then(() => {
             if (field) focusManageField(field);
           }),
         onOpenCron: openPersonaCron,
+        onOpenFiles: openPersonaFiles,
         updatePins: (personaId, pinnedSessions) => {
           setPersonaList(personasState.list.map((p) => (p.id === personaId ? { ...p, pinnedSessions } : p)));
         },
@@ -551,7 +533,7 @@ async function openPersona(
 }
 
 export function personaName(personaId: string): string {
-  return personasState.list.find((p) => p.id === personaId)?.name ?? "Bot";
+  return personaById(personaId)?.name ?? "Bot";
 }
 
 export function sessionPersonaChip(
@@ -559,8 +541,8 @@ export function sessionPersonaChip(
 ): TemplateResult | typeof nothing {
   const personaId = session?.personaId;
   if (!session?.id || !personaId) return nothing;
-  const persona = personasState.list.find((p) => p.id === personaId);
-  const name = personaName(personaId);
+  const persona = personaById(personaId);
+  const name = persona?.name ?? "Bot";
   const bot = { id: personaId, icon: persona?.icon };
   return html`<span class="session-persona-badge" style=${botTintStyle(bot)}>
     <button

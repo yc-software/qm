@@ -1,5 +1,6 @@
 import { externalAppSharingAllowed } from "../../feature-flags.ts";
 import { DeployAccessError, type DeployAccessErrorCode } from "../../deploy/deploy-service.ts";
+import { isPublicApp } from "../../deploy/deploy-store.ts";
 import { errMessage } from "../../util/errors.ts";
 import { sendJson } from "../http.ts";
 import { isObj, requirePersonAuthority } from "./shared.ts";
@@ -52,11 +53,11 @@ async function shareView(ctx: ApiCtx, type: ArtifactType, id: string, claims: Ca
   const r = await ctx.deps.control.shareAccess(type, id, claims, tenantOf(ctx));
   if (!r.ok) return r;
   const scopes = [r.owner, ...r.access.map((g) => g.scope)];
-  const labels = await viewerScopeLabels(ctx, claims.actorId, scopes);
-  const view = { ok: true as const, owner: r.owner, offers: r.offers, grantees: r.access, labels };
+  const { labels, names } = await viewerScopeLabels(ctx, claims.actorId, scopes);
+  const view = { ok: true as const, owner: r.owner, offers: r.offers, grantees: r.access, labels, names };
   if (type !== "deploy") return view;
   const externalSharing = await externalAppSharingAllowed(ctx.deps.featureFlags, r.owner);
-  return { ...view, public: (await ctx.app.getApp(r.id))?.public === true && externalSharing, externalSharing };
+  return { ...view, public: isPublicApp(await ctx.app.getApp(r.id)) && externalSharing, externalSharing };
 }
 
 function sendView(ctx: ApiCtx, view: Awaited<ReturnType<typeof shareView>>, extra: object = {}): void {
@@ -128,7 +129,7 @@ export async function changeShares(ctx: ApiCtx): Promise<void> {
       ...(typeof b.notify === "boolean" ? { notify: b.notify } : {}),
     },
     claims,
-    ({ summary }) => actionApproved(ctx, { summary }),
+    (step) => actionApproved(ctx, step),
   );
   if (res.writableEnded) return;
   if (!r.ok)

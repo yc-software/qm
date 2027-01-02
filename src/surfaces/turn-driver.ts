@@ -1,11 +1,11 @@
-import { replyEditNote } from "../delivery/run-result-delivery.ts";
+import { outboxReply, replyEditNote } from "../delivery/run-result-delivery.ts";
 import type { OutgoingAttachment, TurnResult, WornPersona } from "../types.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
 import { AWAITING_APPROVAL } from "./approval-cards.ts";
-import { unreadFilesNotice } from "./attachments.ts";
+import { unreadFilesNotice, type SurfaceFile } from "./attachments.ts";
 import type { ReplyReaction } from "./reactions.ts";
 import { postThenAckRunDelivery, refusalDelivery, refusalNote } from "./refusals.ts";
-import { turnFailureText, type CoreTurnBody, type TurnFlow } from "./turn-flow.ts";
+import { turnFailureText, typedOffDesktop, type CoreTurnBody, type TurnFlow } from "./turn-flow.ts";
 import {
   createAckPresenter,
   createGoalNoticePresenter,
@@ -22,6 +22,7 @@ export interface SurfaceTransport {
       note?: string;
       notice?: boolean;
       fileIds?: readonly string[];
+      files?: readonly SurfaceFile[];
       persona?: WornPersona;
     },
   ): Promise<string | undefined>;
@@ -31,7 +32,9 @@ export interface SurfaceTransport {
   react(ref: string, name: string, on: boolean): Promise<void>;
   applyReactions(reactions: readonly ReplyReaction[]): Promise<void>;
   typing(on: boolean, run?: { runId: string }): Promise<void>;
-  upload(attachments: OutgoingAttachment[]): Promise<{ fileIds?: readonly string[]; failureNote?: string }>;
+  upload(
+    attachments: OutgoingAttachment[],
+  ): Promise<{ fileIds?: readonly string[]; files?: readonly SurfaceFile[]; failureNote?: string }>;
   render?(markdown: string): string;
   escape?(text: string): string;
   readReply(reply: string): { text: string; reactions: ReplyReaction[] };
@@ -49,7 +52,6 @@ export interface SurfaceTurn {
   prepare(): Promise<SurfaceTurnBody | undefined>;
   ackEmoji: { candidates(): readonly string[]; pick(): Promise<string | undefined> };
   taskAck?: { move(runId: string, first: boolean): Promise<void>; finish(runId: string): Promise<void> };
-  handOff?(runId: string, reply: string): Promise<boolean>;
   onAccepted?(): void;
   onRejected?(reason: string): void;
 }
@@ -129,8 +131,14 @@ export async function runSurfaceTurn(
 
   let result: TurnResult;
   try {
+    const origin = turnOrigin(turn);
     result = await callCore(
-      { ...body, origin: turnOrigin(turn), ...(turn.synthetic ? { midTurn: "queue" as const } : {}) },
+      {
+        ...body,
+        origin,
+        ...(turn.fromBot ? {} : typedOffDesktop(origin)),
+        ...(turn.synthetic ? { midTurn: "queue" as const } : {}),
+      },
       {
         deferDeliveryAck: true,
         ...(turn.synthetic
@@ -213,13 +221,18 @@ export async function runSurfaceTurn(
     return;
   }
 
+  if (
+    queuedRunId &&
+    body.surfaceOrigin?.outboxOnly &&
+    outboxReply(result, !unprompted && body.conversation.kind === "dm")
+  ) {
+    inFlightRuns.delete(queuedRunId);
+    await settleAck();
+    if (result.status === "ok") await transport.applyReactions(transport.readReply(result.reply ?? "").reactions);
+    return;
+  }
+
   if (result.status === "ok") {
-    if (queuedRunId && (await turn.handOff?.(queuedRunId, result.reply ?? ""))) {
-      ackRunDelivery(queuedRunId);
-      await settleAck();
-      await finishTaskAck();
-      return;
-    }
     const { text: replyBody, reactions } = transport.readReply(result.reply ?? "");
     const hasNonText = !!(result.attachments?.length || reactions.length || result.pendingApprovals?.length);
     let reply = result.stopped ? "" : "(no response)";
@@ -230,10 +243,11 @@ export async function runSurfaceTurn(
       await ack?.drain();
       const note = replyEditNote(result.retracted);
       const persona = result.persona;
-      if (reply || uploaded.fileIds?.length)
+      if (reply || uploaded.fileIds?.length || uploaded.files?.length)
         await transport.post(reply, {
           ...(note ? { note } : {}),
           ...(uploaded.fileIds?.length ? { fileIds: uploaded.fileIds } : {}),
+          ...(uploaded.files?.length ? { files: uploaded.files } : {}),
           ...(queuedRunId ? { idempotencyKey: `run:${queuedRunId}`, runId: queuedRunId } : {}),
           ...(persona ? { persona } : {}),
         });

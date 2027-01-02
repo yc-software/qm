@@ -22,6 +22,7 @@ import { createPostgresMemoryService } from "../../src/memory/postgres-memory-se
 import { createPostgresSessionStore } from "../../src/sessions/postgres-session-store.ts";
 import { testConfigStore, testDatabaseUrl, testDeployBackings, testMap } from "./test-database.ts";
 import { createPostgresGrantStore } from "../../src/acl/postgres-grant-store.ts";
+import type { InputExtra } from "./turn-extra.ts";
 
 export const ORG = "default-org";
 
@@ -112,11 +113,19 @@ export function buildOrchestrator(extra: Partial<OrchestratorDeps> = {}) {
   return { orchestrator, memory, config, sessions, files, auditLog, acl };
 }
 
-export const dm = (thread: string, text: string, extra: Partial<OrchestratorInput> = {}): OrchestratorInput => ({
+export const dm = (thread: string, text: string, extra: InputExtra = {}): OrchestratorInput => ({
   surface: "test",
   actor,
   conversation: { kind: "dm", threadRef: thread, audience: [actor] } as Conversation,
   text,
   ...extra,
   origin: extra.origin ?? { kind: "direct" },
+});
+
+export const channel = (threadRef: string): Conversation => ({
+  kind: "channel",
+  channelRef: "C1",
+  threadRef,
+  audience: [actor],
+  publishMembers: [actor],
 });

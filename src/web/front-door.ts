@@ -28,11 +28,11 @@ export async function startFrontDoor(
   await portal.startServer({
     port: config.publicPort,
     core: {
-      serves: (method, pathname) => apiAlias(method, pathname) !== null,
+      serves: (method, pathname, signedInOnly) => apiAlias(method, pathname, signedInOnly) !== null,
       handle: (req, res) => void core.emit("request", req, res),
       shell: (req, res) => {
         const tenant = sessionCookieTenant(req, secret, sessionLifetime(env).max) ?? bootTenant();
-        return tenant ? inTenant(tenant, () => shell.serve(req, res)) : shell.serve(req, res);
+        return tenant ? inTenant(tenant, (token) => shell.serve(req, res, token)) : shell.serve(req, res);
       },
     },
   });

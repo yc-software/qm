@@ -18,7 +18,7 @@ const VIEW_TITLES: Record<View, string> = {
   inbox: "Inbox",
   calendar: "Calendar",
   app: "App",
-  contexts: "Projects",
+  contexts: "Contexts",
   crons: "Crons",
   loops: "Loops",
   webhooks: "Webhooks",

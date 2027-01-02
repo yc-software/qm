@@ -1,10 +1,11 @@
 import { retainedSnapshot } from "../agent/context-snapshot.ts";
 import type { Item } from "../sessions/items.ts";
-import { recallLabel, renderCards, renderRecall, type BrainCard, type RecalledFact } from "./cross-scope.ts";
-import { factHash, renderFacts, type MemoryFact } from "./facts.ts";
+import { recallLabel, renderRecall, type BrainCard, type RecalledFact } from "./cross-scope.ts";
+import { renderFacts, type MemoryFact } from "./facts.ts";
 import type { MemoryProviderOutcome } from "./memory-service.ts";
 import { DENIED_CODES } from "./provider-outcome.ts";
 import { scopeLabel } from "../types.ts";
+import { hashId } from "../util/crypto.ts";
 
 interface Shown {
   scope: string;
@@ -25,8 +26,6 @@ interface RecallRecord {
   anchorSeq?: number;
 }
 
-const recordHash = (text: string) => factHash(text).slice(0, 16);
-
 const isMessage = (shown: Pick<Shown, "container" | "ts">): shown is { container: string; ts: string } =>
   shown.container !== undefined && shown.ts !== undefined;
 
@@ -35,7 +34,7 @@ const shownOf = ({ scope, id, text, source, container, ts }: RecalledFact): Show
   ...(id !== undefined ? { id } : {}),
   ...(source ? { provider: source.provider } : {}),
   ...(container !== undefined && ts !== undefined ? { container, ts } : {}),
-  hash: recordHash(text),
+  hash: hashId([text]),
 });
 
 const cardOf = ({ scope, provider, endpoint, ref }: BrainCard): Card => ({ scope, provider, endpoint, ref });
@@ -54,10 +53,10 @@ export const previouslyShown = (history: readonly Item[]): readonly Shown[] =>
 export const shownFacts = (facts: readonly MemoryFact[]) => new Map(facts.map((fact) => [fact.id, fact]));
 
 const stillHeld = (fact: MemoryFact | undefined, shown: Shown) =>
-  !!fact && recordHash(renderFacts([fact])) === shown.hash;
+  !!fact && hashId([renderFacts([fact])]) === shown.hash;
 
 const stillHeldMessage = (text: string | undefined, shown: Shown) =>
-  text !== undefined && recordHash(text) === shown.hash;
+  text !== undefined && hashId([text]) === shown.hash;
 
 export const messageKey = (container: string, ts: string) => JSON.stringify([container, ts]);
 
@@ -67,6 +66,22 @@ const keyOf = ({ scope, id, provider, container, ts, hash }: Shown) =>
 const cardKey = ({ endpoint, ref }: Card) => JSON.stringify([endpoint, ref]);
 
 const sourceOf = ({ scope, provider }: Shown) => JSON.stringify([scope, provider ?? null]);
+
+export function fitCards(brainCards: readonly BrainCard[], seen = new Set<string>()): BrainCard[] {
+  const fitted: BrainCard[] = [];
+  const dropped: string[] = [];
+  for (const card of brainCards) {
+    if (seen.has(cardKey(card))) continue;
+    seen.add(cardKey(card));
+    if (renderRecall([], new Map(), [...fitted, card]).length <= BRAIN_CARD_MAX_CHARS) fitted.push(card);
+    else dropped.push(card.provider);
+  }
+  if (dropped.length)
+    console.warn(
+      `[memory] ${dropped.length} brain cards past the ${BRAIN_CARD_MAX_CHARS}-character block wait for a later turn, from ${[...new Set(dropped)].join(", ")}`,
+    );
+  return fitted;
+}
 
 export function memoryRecallDelta(
   recalled: readonly RecalledFact[],
@@ -80,21 +95,8 @@ export function memoryRecallDelta(
   const { previous, anchorSeq } = retainedSnapshot(history, recordOf);
   const current = recalled.map(shownOf);
   const record: RecallRecord = { shown: current, ...(anchorSeq !== undefined ? { anchorSeq } : {}) };
-  const seen = new Set(previous?.cards?.map(cardKey));
-  const fitted: BrainCard[] = [];
-  const dropped: string[] = [];
-  for (const card of brainCards) {
-    if (seen.has(cardKey(card))) continue;
-    seen.add(cardKey(card));
-    if (renderCards([...fitted, card]).length <= BRAIN_CARD_MAX_CHARS) fitted.push(card);
-    else dropped.push(card.provider);
-  }
-  if (dropped.length)
-    console.warn(
-      `[memory] ${dropped.length} brain cards past the ${BRAIN_CARD_MAX_CHARS}-character block wait for a later turn, from ${[...new Set(dropped)].join(", ")}`,
-    );
+  const fitted = fitCards(brainCards, new Set(previous?.cards?.map(cardKey)));
   const cards = fitted.map(cardOf);
-  const newCards = renderCards(fitted);
   const outcomeOf = (shown: Pick<Shown, "scope" | "provider">) =>
     outcomes.find(({ provider, scope }) => provider === shown.provider && scope === shown.scope);
   const refused = (outcome: MemoryProviderOutcome | undefined) =>
@@ -105,8 +107,7 @@ export function memoryRecallDelta(
     else cards.push(card);
   }
   if (cards.length) record.cards = cards;
-  if (!previous)
-    return { text: [renderRecall(recalled, labels), newCards].filter(Boolean).join("\n\n"), record, added: recalled };
+  if (!previous) return { text: renderRecall(recalled, labels, fitted), record, added: recalled };
   const before = new Map(previous.shown.map((shown) => [keyOf(shown), shown]));
   const now = new Set(current.map(keyOf));
   const added = recalled.filter((_, index) => !before.has(keyOf(current[index]!)));
@@ -140,8 +141,7 @@ export function memoryRecallDelta(
   }
   return {
     text: [
-      added.length ? `New or updated memory facts:\n\n${renderRecall(added, labels)}` : "",
-      newCards,
+      `${added.length ? "New or updated memory facts:\n\n" : ""}${renderRecall(added, labels, fitted)}`,
       [...withdrawn]
         .map(
           ([scope, n]) =>

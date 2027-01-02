@@ -54,7 +54,7 @@ struct NativeConversationSection: Identifiable {
         sections.append(
           Self(
             id: "scope:\(scope)", title: title, icon: icon, conversations: [conversation],
-            members: kind == .group && context?.project == nil ? context?.groupMembers ?? [] : []))
+            members: kind == .group ? context?.groupMembers ?? [] : []))
       }
     }
     return sections
@@ -80,12 +80,7 @@ struct NativeConversationRow: View {
 
   var body: some View {
     HStack(spacing: 8) {
-      if conversation.working == true {
-        NativeWave()
-          .frame(width: 19, height: 12)
-          .foregroundStyle(.blue)
-          .accessibilityHidden(true)
-      }
+      if conversation.working == true { NativeWorkingMark() }
       if conversation.surface == "slack" {
         Image("Service-slack")
           .resizable().renderingMode(.template).scaledToFit()

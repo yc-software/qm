@@ -1,8 +1,9 @@
 import type { DirectoryMember } from "../directory/directory-store.ts";
-import { freshWebThread, ownsWebThread, samePerson } from "../directory/person.ts";
+import { canonicalPerson, freshWebThread, ownsWebThread, samePerson } from "../directory/person.ts";
 import { isWebThread } from "../sessions/session-store.ts";
-import { isSharedChat } from "../sessions/shared-chat.ts";
+import { isSharedChat, membersChangedItem } from "../sessions/shared-chat.ts";
 import { personalScope, type Session } from "../types.ts";
+import { reportFailureAs } from "../util/errors.ts";
 import type { AppHelpers } from "./app-helpers.ts";
 import type { App, AppDeps, ChatMembers } from "./app-types.ts";
 
@@ -51,6 +52,25 @@ export function createParticipantMethods(
     });
   }
 
+  async function recordMembers(
+    session: Session,
+    action: "added" | "removed",
+    by: string,
+    memberIds: readonly string[],
+  ): Promise<void> {
+    if (!memberIds.length) return;
+    await h
+      .memberViews([by, ...memberIds])
+      .then((viewOf) => {
+        const named = (id: string) => ({ id: canonicalPerson(id), name: viewOf(id).displayName });
+        return deps.sessions.append(
+          { sessionId: session.id },
+          membersChangedItem(action, named(by), memberIds.map(named)),
+        );
+      })
+      .catch(reportFailureAs("shared chat: roster line", undefined, session.id));
+  }
+
   async function current(sessionId: string, principalId: string) {
     const session = await h.sessionForViewer(sessionId, principalId);
     return { status: "ok" as const, chat: session && (await membersOf(session, principalId)) };
@@ -95,11 +115,8 @@ export function createParticipantMethods(
           .map((member) => ({ principalId: member.principalId, displayName: member.displayName }));
         if (gains.some((gain) => !audience?.includes(gain.principalId)))
           return { status: "confirm_audience" as const, gains };
-        await deps.sharedChats.share(
-          tenant,
-          session,
-          gains.map((gain) => gain.principalId),
-        );
+        const added = gains.map((gain) => gain.principalId);
+        await deps.sharedChats.share(tenant, session, added);
         for (const gain of gains)
           h.recordAudit({
             at: Date.now(),
@@ -109,6 +126,7 @@ export function createParticipantMethods(
             scopeLabel: session.scopeId,
             detail: session.id,
           });
+        await recordMembers(session, "added", principalId, added);
         return null;
       });
       if (outcome) return outcome;
@@ -128,6 +146,7 @@ export function createParticipantMethods(
       )
         return { status: "forbidden" };
       await deps.sharedChats.rosterLock(session.threadRef, async () => {
+        const member = (await deps.sessions.participantsOf(session.id)).find((id) => samePerson(id, memberId));
         await deps.sessions.unshareChat(
           tenant,
           (await deps.sharedChats.chatTree(session)).map((inScope) => inScope.id),
@@ -141,6 +160,7 @@ export function createParticipantMethods(
           scopeLabel: session.scopeId,
           detail: session.id,
         });
+        if (member) await recordMembers(session, "removed", leaving ? member : principalId, [member]);
       });
       await announce(session, [memberId]);
       return current(session.id, principalId);

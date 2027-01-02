@@ -1,3 +1,4 @@
+import { seedMembers, storeMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { testTenant } from "./support/test-tenant.ts";
 
@@ -13,8 +14,6 @@ import { gatewayActorId } from "../src/model/provider-endpoints.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { computeUsers } from "../src/admin/users.ts";
 import type { UserRecord } from "../src/identity/user-store.ts";
-import { createPgPool } from "../src/persistence/pg-pool.ts";
-import { testMigratedDatabaseUrl } from "./support/test-database.ts";
 import type { TurnRequest } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
 import { personalScope } from "../src/types.ts";
@@ -58,25 +57,22 @@ test("computeUsers lists exactly the roster with each user's activity and admin 
   );
 });
 
-function start(extra: Partial<ServerDeps> = {}) {
-  const databaseUrl = testMigratedDatabaseUrl();
-  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "admin-users-")), databaseUrl }));
+function start(extra: Partial<ServerDeps> = {}, config: Parameters<typeof testConfig>[0] = {}) {
+  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "admin-users-")), ...config }));
   const server = createInsecureTestServer(built.app, { ...testCore(built), ...extra });
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  return { base, built, databaseUrl, close: () => new Promise<void>((r) => server.close(() => r())) };
+  return { base, built, close: () => new Promise<void>((r) => server.close(() => r())) };
 }
 
 test("/v1/admin/users: org_admin sees the roster + grants; a non-admin is denied; audited", async () => {
   const s = start();
   try {
-    const pg = createPgPool(s.databaseUrl);
-    await pg.query(
-      `INSERT INTO directory_members(org_id, principal_id, display_name, display_name_lc, type, slack_id)
-       VALUES ('default-org', 'Uno@Example.com', 'Uno', 'uno', 'internal', 'U1'),
-              ('default-org', 'Seven@Example.com', 'Seven', 'seven', 'internal', 'U7'),
-              ('default-org', 'U-bot', 'Some App', 'some app', 'internal', NULL)`,
-    );
+    const members = [
+      { principalId: "Uno@Example.com", displayName: "Uno", type: "internal" as const, slackId: "U1" },
+      { principalId: "Seven@Example.com", displayName: "Seven", type: "internal" as const, slackId: "U7" },
+    ];
+    await seedMembers(s.built.app, [...members, testMember("U-bot", "Some App")], Date.now() - 1000);
     const dm: TurnRequest = {
       surface: "test",
       actor: { externalId: "U1" },
@@ -114,17 +110,14 @@ test("/v1/admin/users: org_admin sees the roster + grants; a non-admin is denied
       actor: { externalId: "U-app2" },
       conversation: { kind: "dm", threadRef: "dm:U-app2:t1" },
     });
-    assert.equal(
-      await s.built.app.upsertDirectory(
-        [
-          { principalId: "Uno@Example.com", displayName: "Uno", type: "internal", slackId: "U1" },
-          { principalId: "Seven@Example.com", displayName: "Seven", type: "internal", slackId: "U7" },
-          { principalId: "U-bot", displayName: "Some App", type: "internal", isBot: true },
-          { principalId: "U-app2", displayName: "Other App", type: "internal", isBot: true },
-        ],
-        Date.now(),
-      ),
-      true,
+    await seedMembers(
+      s.built.app,
+      [
+        ...members,
+        { principalId: "U-bot", displayName: "Some App", type: "internal", isBot: true },
+        { principalId: "U-app2", displayName: "Other App", type: "internal", isBot: true },
+      ],
+      Date.now(),
     );
     const r = await fetch(`${s.base}/v1/admin/users`, { headers: { "x-admin-actor": "admin-alice@default-org" } });
     assert.equal(r.status, 200);
@@ -275,6 +268,8 @@ test("/v1/admin/users/:principalId/reset: deletes the user's personal sessions +
       text: "hi",
     };
     assert.equal((await s.built.app.turn(dm)).status, "ok");
+    const [doneRun] = await s.built.runs.list({ threadRef: "dm:U1:t1" });
+    assert.ok(doneRun && (await s.built.app.getRun(doneRun.id, "U1")));
     const adminHdr = { "x-admin-actor": "admin-alice@default-org" };
     const detail = async () =>
       (await (await fetch(`${s.base}/v1/admin/users/U1`, { headers: adminHdr })).json()) as any;
@@ -294,14 +289,43 @@ test("/v1/admin/users/:principalId/reset: deletes the user's personal sessions +
     });
     assert.equal(denied.status, 403);
 
+    const { run: stuckRun } = await s.built.runs.enqueue({
+      sessionId: "dm:U1:t1",
+      request: { ...doneRun.request, text: "running during reset" },
+    });
+    const stuckClaim = (await s.built.runs.claimById(stuckRun.id, "test-worker", 60_000))!;
+    assert.ok(stuckClaim);
+    const eph = await s.built.sessions.getOrCreateByThread("dm:U1:eph1", "dm", personalScope("U1"), undefined, "web", {
+      ephemeral: true,
+    });
+    const { run: queuedRun } = await s.built.runs.enqueue({
+      sessionId: "dm:U1:t1",
+      request: { ...doneRun.request, text: "queued before reset" },
+    });
+    await s.built.signals.send(queuedRun.id, { kind: "steer", text: "queued steer" });
+    const busyReset = await fetch(`${s.base}/v1/admin/users/U1/reset`, { method: "POST", headers: adminHdr });
+    assert.equal(busyReset.status, 409, "reset refuses to orphan a still-running run");
+    assert.equal(((await busyReset.json()) as any).error, "in_flight");
+    assert.ok((await s.built.signals.pending(stuckRun.id)).some((sig) => sig.signal.kind === "abort"));
+    assert.equal((await detail()).stats.sessions, 1, "session kept intact while run is still stopping");
+    assert.equal((await detail()).onboarding, "completed", "onboarding unchanged when reset returns 409");
+    assert.equal(await s.built.runs.get(queuedRun.id), null, "queued run withdrawn on reset");
+    assert.deepEqual(await s.built.signals.pending(queuedRun.id), [], "withdrawn run signals purged");
+    await s.built.runs.complete(stuckRun.id, stuckClaim.leaseToken!, { status: "silent", stopped: true });
+
     const reset = await fetch(`${s.base}/v1/admin/users/U1/reset`, { method: "POST", headers: adminHdr });
     assert.equal(reset.status, 200);
-    assert.equal(((await reset.json()) as any).deletedSessions, 1);
+    assert.equal(((await reset.json()) as any).deletedSessions, 2);
+    assert.equal(await s.built.sessions.get(eph.id), null, "ephemeral session purged on reset");
+    assert.equal(await s.built.runs.get(stuckRun.id), null, "stopped run purged once reset completes");
 
     d = await detail();
     assert.equal(d.stats.sessions, 0, "session wiped → user looks brand-new");
     assert.equal("conversations" in d, false);
     assert.equal(d.onboarding, "not_started", "onboarding marker cleared");
+    assert.equal(await s.built.runs.get(doneRun.id), null, "finished run purged with reset session");
+    assert.equal(await s.built.app.getRun(doneRun.id, "U1"), null, "finished run unreadable after reset");
+    assert.equal(await s.built.runs.get(queuedRun.id), null, "queued run withdrawn on reset");
 
     assert.ok((await s.built.auditLog.events(testTenant)).some((e) => e.action === "user.reset"));
   } finally {
@@ -327,19 +351,12 @@ test("/v1/admin/users/:principalId: a grant-holder with no sessions still resolv
 });
 
 test("/v1/admin/directory: org_admin resolves a name or id to candidates; empty query → []; non-admin denied", async () => {
-  const built = buildApp(
-    testConfig({
-      dataDir: mkdtempSync(join(tmpdir(), "admin-dir-")),
-      emailAuthPrincipals: ["new@example.com"],
-    }),
-  );
-  const server = createInsecureTestServer(built.app, testCore(built));
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
+  const s = start({}, { emailAuthPrincipals: ["new@example.com"] });
+  const { base, built } = s;
   try {
-    await built.directory.replace([
-      { principalId: "dana@example.com", displayName: "Dana Example", type: "internal" },
-      { principalId: "jane@example.com", displayName: "Jane Doe", type: "internal" },
+    await storeMembers(built.directory, [
+      testMember("dana@example.com", "Dana Example"),
+      testMember("jane@example.com", "Jane Doe"),
     ]);
 
     const r = await fetch(`${base}/v1/admin/directory?q=${encodeURIComponent("dana")}`, {
@@ -371,7 +388,7 @@ test("/v1/admin/directory: org_admin resolves a name or id to candidates; empty 
     });
     assert.equal(denied.status, 403);
   } finally {
-    await new Promise<void>((res) => server.close(() => res()));
+    await s.close();
   }
 });
 
@@ -425,7 +442,7 @@ for (const canonicalPrincipal of ["alice@example.com", "Alice@example.com"]) {
     const s = start();
     try {
       if (canonicalPrincipal === "Alice@example.com")
-        await s.built.directory.replace([{ principalId: canonicalPrincipal, displayName: "Alice", type: "internal" }]);
+        await storeMembers(s.built.directory, [testMember(canonicalPrincipal, "Alice")]);
       const scope = personalScope(canonicalPrincipal);
       const session = await s.built.sessions.getOrCreateByThread("dm:case-test", "dm", scope);
       await s.built.sessions.addParticipant(session.id, canonicalPrincipal);

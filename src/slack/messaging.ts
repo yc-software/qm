@@ -8,8 +8,7 @@ import {
 } from "./lib.ts";
 import { withinReactionBudget } from "../surfaces/reactions.ts";
 
-import type { SlackConversationKind } from "./message-gating.ts";
-export type { SlackConversationKind } from "./message-gating.ts";
+import type { ConversationKind } from "../types.ts";
 
 export async function updateSlackMessage(
   client: any,
@@ -57,7 +56,7 @@ export async function applyAndLogReactions(
 }
 
 export function conversationPlaceLabel(
-  kind: SlackConversationKind,
+  kind: ConversationKind,
   channelName: string | undefined,
   channel: string,
 ): string {

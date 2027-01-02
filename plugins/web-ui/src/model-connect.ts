@@ -2,18 +2,20 @@ import { LitElement, html, nothing, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { ArrowUpRight, Building2, Check } from "lucide";
 import "./model-connect.css";
-import { api, ApiError } from "./core-bridge";
+import { api, ApiError } from "./core-fetch";
 import { reportHandledError } from "./browser-errors";
 import { errMessage } from "../../chassis/src/errors";
+import { UI_BASE } from "./deep-link";
 import { burstConfetti } from "./effort-confetti";
 import { icon, modelMark } from "./icons";
-import { appState } from "./shell-state";
+import { appState, can } from "./shell-state";
 import { sheenLabel } from "./ui";
 
 type Provider = "anthropic" | "openai";
 type Source = "company" | Provider;
 
 interface Status {
+  companySource?: string;
   account: Source | "personal";
   individualModelAuth: boolean;
   required: boolean;
@@ -62,6 +64,8 @@ const PROVIDERS: ProviderMeta[] = [
   },
 ];
 
+export const MODEL_BUDGET_SPENT = "This workspace has used up its included model budget";
+
 const SIGN_IN_FAILED = "Sign-in didn't complete. The code may have expired, so try again.";
 
 const API_ERROR_COPY: Record<string, string> = {
@@ -90,6 +94,7 @@ function accountBody(id: Source): { account: "company" } | { account: "personal"
 class ModelConnect extends LitElement {
   static properties = {
     gate: { type: Boolean },
+    card: { type: Boolean },
     status: { state: true },
     loadError: { state: true },
     error: { state: true },
@@ -105,6 +110,7 @@ class ModelConnect extends LitElement {
     entering: { state: true },
   };
   gate = false;
+  card = false;
   private status: Status | null = null;
   private loadError = "";
   private error = "";
@@ -219,7 +225,7 @@ class ModelConnect extends LitElement {
       return;
     }
     if (this.status?.account !== id) void this.use(id);
-    else if (this.gate) void this.settle(id);
+    else if (this.gate || this.card) void this.settle(id);
   }
 
   private async use(id: Source): Promise<void> {
@@ -245,8 +251,9 @@ class ModelConnect extends LitElement {
     const row = this.querySelector<HTMLElement>(`[data-source="${id}"]`);
     const glyph = row?.querySelector<HTMLElement>(".mc-glyph");
     if (glyph && this.fresh === id) burstConfetti(glyph);
-    if (!this.gate || !this.status || (this.status.individualModelAuth && !connected(this.status))) return;
-    this.entering = true;
+    if (!(this.gate || this.card) || !this.status || (this.status.individualModelAuth && !connected(this.status)))
+      return;
+    this.entering = this.gate;
     await Promise.allSettled((row?.getAnimations?.({ subtree: true }) ?? []).map((animation) => animation.finished));
     this.dispatchEvent(new CustomEvent("model-connect-ready"));
   }
@@ -544,8 +551,8 @@ class ModelConnect extends LitElement {
     const active = this.isActive(id);
     const open = this.open === id;
     const armed = this.armed === id;
-    const orgName = appState.me?.companyName?.trim() || "your organization";
-    let detail = `Provided by ${orgName}`;
+    const companySource = this.status?.companySource ?? (appState.me?.companyName?.trim() || "your organization");
+    let detail = `Provided by ${companySource}`;
     if (kind === "oauth") detail = "Connected to your subscription";
     else if (kind === "apikey") detail = "Connected with your API key";
     else if (provider) detail = `${provider.plan}, or an API key`;
@@ -611,6 +618,20 @@ class ModelConnect extends LitElement {
 
   private head(): TemplateResult {
     const status = this.status;
+    if (this.card) {
+      const orgKey =
+        can("admin") || can("owner")
+          ? html`, or <a href=${`${UI_BASE}/settings/onboarding`}>add an organization API key</a>`
+          : nothing;
+      const help = appState.me?.supportSlackUrl;
+      return html`<div class="mc-head">
+        <div class="settings-row-title" id="mc-title">${MODEL_BUDGET_SPENT}</div>
+        <div class="settings-row-note">
+          Connect your own account to keep going${orgKey}.
+          ${help ? html`Need help? <a href=${help} target="_blank" rel="noopener">Message us on Slack</a>.` : nothing}
+        </div>
+      </div>`;
+    }
     if (this.gate) {
       let copy: unknown = "Chats here run on your own Claude or ChatGPT account. Choose one to get started.";
       if (this.entering) copy = sheenLabel("All set. Opening your chats", true);
@@ -641,10 +662,10 @@ class ModelConnect extends LitElement {
       </div>`;
     if (!this.status)
       return html`<div class="mc-list" aria-busy="true">
-        ${[0, 1, 2].map(() => html`<div class="mc-skeleton"><span class="bone"></span><span class="bone"></span><span class="bone"></span></div>`)}
+        ${(this.card ? PROVIDERS : [0, ...PROVIDERS]).map(() => html`<div class="mc-skeleton"><span class="bone"></span><span class="bone"></span><span class="bone"></span></div>`)}
       </div>`;
     return html`<div class="mc-list ${this.working ? "busy" : ""}" role="radiogroup" aria-labelledby="mc-title">
-      ${this.status.required ? nothing : this.source("company")} ${PROVIDERS.map((p) => this.source(p.id))}
+      ${this.status.required || this.card ? nothing : this.source("company")} ${PROVIDERS.map((p) => this.source(p.id))}
     </div>`;
   }
 

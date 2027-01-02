@@ -100,9 +100,20 @@ export interface StatusReport {
   children: Record<string, ChildStatus & { slack?: SlackHealth }>;
 }
 
-export type DevSandboxBackend =
-  "local" | "sprites" | "smolmachines" | "e2b" | "porter" | "agent37" | "superserve" | "do-managed-agents" | "render";
-export type DevSandboxChoice = DevSandboxBackend | "auto";
+export const DEV_SANDBOX_CHOICES = [
+  "local",
+  "sprites",
+  "smolmachines",
+  "e2b",
+  "porter",
+  "agent37",
+  "superserve",
+  "do-managed-agents",
+  "render",
+  "auto",
+] as const;
+export type DevSandboxChoice = (typeof DEV_SANDBOX_CHOICES)[number];
+export type DevSandboxBackend = Exclude<DevSandboxChoice, "auto">;
 
 export interface BootSpec {
   slot: string;

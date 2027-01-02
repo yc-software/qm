@@ -68,9 +68,7 @@ export interface LoopStore {
   get(id: string): Promise<Loop | null>;
   list(): Promise<Loop[]>;
   claimTenants(): Promise<ClaimedRow[]>;
-  byCron(cronId: string): Promise<Loop | null>;
   update(id: string, patch: LoopPatch): Promise<Loop | null>;
-  editPlaybook(id: string, edit: PlaybookEdit): Promise<Loop | null>;
   setState(id: string, state: LoopState): Promise<Loop | null>;
   setHealth(id: string, health: LoopHealth, reason?: string, throttle?: boolean): Promise<Loop | null>;
   recordFireOutcome(id: string, outcome: FireOutcome): Promise<Loop | null>;
@@ -85,10 +83,8 @@ function nextFailedFires(previous: number, outcome: FireOutcome): number {
   return outcome === "failed" ? previous + 1 : previous;
 }
 
-const RUNNABLE_STATES: ReadonlySet<LoopState> = new Set<LoopState>(["enabled"]);
-
 export function isRunnable(loop: Loop): boolean {
-  return RUNNABLE_STATES.has(loop.state);
+  return loop.state === "enabled";
 }
 
 export const LOOP_ICON_ERROR =
@@ -196,9 +192,6 @@ export function createLoopStore(backing: DurableMap<Loop>): LoopStore {
     get: (id) => backing.get(id),
     list: () => backing.all(),
     claimTenants: () => backing.claimTenants(),
-    async byCron(cronId) {
-      return (await backing.all()).find((loop) => loop.cronId === cronId) ?? null;
-    },
     async update(id, patch) {
       return atomicUpdate(id, (loop) => {
         if (patch.restore !== undefined) return patch.restore;
@@ -241,17 +234,9 @@ export function createLoopStore(backing: DurableMap<Loop>): LoopStore {
         return { ...loop, ...fields };
       });
     },
-    async editPlaybook(id, edit) {
-      return this.update(id, { playbookEdit: edit });
-    },
     setState: (id, state) => merge(id, stateFields(state)),
-    async setHealth(id, health, reason, throttle) {
-      return merge(id, {
-        health,
-        ...(reason !== undefined ? { healthReason: reason } : { healthReason: undefined }),
-        ...(throttle ? { throttle: true } : { throttle: undefined }),
-      });
-    },
+    setHealth: (id, health, reason, throttle) =>
+      merge(id, { health, healthReason: reason, throttle: throttle || undefined }),
     async recordFireOutcome(id, outcome) {
       return atomicUpdate(id, (loop) => ({
         ...loop,
@@ -264,30 +249,19 @@ export function createLoopStore(backing: DurableMap<Loop>): LoopStore {
   };
 }
 
-export const holdBotLoopShips = (by: string, users?: string): string => `DO $$
-    BEGIN
-      IF to_regclass('users') IS NULL OR to_regclass('user_links') IS NULL OR to_regclass('loops') IS NULL
-         OR to_regclass('loop_ship_grants') IS NULL OR to_regclass('audit_log') IS NULL THEN
-        RETURN;
-      END IF;
-      WITH granted AS (
+export const holdBotLoopShips = (by: string, users: string): string => `WITH granted AS (
         SELECT g.tenant_id, g.id, l.json ->> 'ownerScopeId' AS scope, l.id AS loop_id
           FROM loop_ship_grants g
           JOIN loops l ON l.tenant_id = g.tenant_id AND l.id = g.json ->> 'loopId'
          WHERE NOT g.json ? 'revokedAt'
            AND EXISTS (SELECT 1 FROM user_links k JOIN users u ON u.tenant_id = k.tenant_id AND u.id = k.user_id
-                        WHERE u.kind = 'app' AND k.tenant_id = g.tenant_id AND k.alias_id = ${fold("g.json ->> 'actorId'")}${
-                          users ? ` AND u.id = ANY(${users})` : ""
-                        }${unlessSlackListsAPerson("k")})
+                        WHERE u.kind = 'app' AND k.tenant_id = g.tenant_id AND k.alias_id = ${fold("g.json ->> 'actorId'")}
+                          AND u.id = ANY(${users})${unlessSlackListsAPerson("k")})
       ), locked AS (
         SELECT l.tenant_id, l.id, l.json FROM loops l
-         WHERE l.json @> '{"botActor": true}' AND l.json -> 'shipActions' @> '[{"gate": "auto"}]'${
-           users
-             ? `
+         WHERE l.json @> '{"botActor": true}' AND l.json -> 'shipActions' @> '[{"gate": "auto"}]'
            AND EXISTS (SELECT 1 FROM user_links k WHERE k.tenant_id = l.tenant_id AND k.user_id = ANY(${users})
-                          AND k.alias_id = ${fold("l.json ->> 'createdBy'")}${unlessSlackListsAPerson("k")})`
-             : ""
-         }
+                          AND k.alias_id = ${fold("l.json ->> 'createdBy'")}${unlessSlackListsAPerson("k")})
            FOR UPDATE
       ), gated AS (
         SELECT l.tenant_id, l.id, any_value(l.json ->> 'ownerScopeId') AS scope,
@@ -316,5 +290,4 @@ export const holdBotLoopShips = (by: string, users?: string): string => `DO $$
         FROM (SELECT tenant_id, 'loop_update' AS action, id, scope, jsonb_build_object('heldShipActions', actions) AS detail
                 FROM gated
               UNION ALL
-              SELECT tenant_id, 'ship_grant_revoke', id, scope, jsonb_build_object('loopId', loop_id) FROM granted) entries;
-    END $$`;
+              SELECT tenant_id, 'ship_grant_revoke', id, scope, jsonb_build_object('loopId', loop_id) FROM granted) entries`;

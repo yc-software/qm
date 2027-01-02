@@ -3,21 +3,19 @@ import test from "node:test";
 import {
   appAfterRestore,
   appActionView,
-  appArchiveUndoAvailable,
   appCanManage,
   appContextScope,
   appInScope,
   appListAfterRestoreRefresh,
-  appListRefreshCanRedraw,
   appLatestAt,
   appSlug,
   appTab,
   appTabEmptyMessage,
   appTitle,
   filterApps,
-  friendlyPrincipal,
   type AppView,
 } from "../src/app-view.ts";
+import { friendlyPrincipal } from "../src/scope-labels.ts";
 
 const BLAIR = {
   user: "blair@example.com",
@@ -46,6 +44,7 @@ test("app labels prefer friendly metadata and retain durable fallbacks", () => {
   assert.equal(appSlug(publishedApp({ name: undefined, id: "stable-id" })), "stable-id");
   assert.equal(friendlyPrincipal("blair.reeves@example.com"), "Blair Reeves");
   assert.equal(friendlyPrincipal("oidc:5f2a:NzkzOTE"), "Unknown person");
+  assert.equal(friendlyPrincipal("9a4cc3d9-d316-43c8-a524-0282ec0aff08"), "Unknown person");
 });
 
 test("app context prefers its creation scope and filtering accepts either creation or ownership", () => {
@@ -57,16 +56,9 @@ test("app context prefers its creation scope and filtering accepts either creati
   assert.equal(appContextScope(publishedApp({ createdInScope: undefined, ownerScopeId: "org:acme" })), "org:acme");
 });
 
-test("archive Undo remains available when the post-mutation list refresh is stale or missing", () => {
-  const archivedToast = publishedApp({ status: "archived" });
-  assert.equal(appArchiveUndoAvailable(archivedToast), true);
-  assert.equal(appArchiveUndoAvailable(publishedApp({ status: "running" })), false);
-});
-
 test("a restored notification cannot inherit Undo from a stale archived list row", () => {
   const staleArchivedRow = publishedApp({ status: "archived" });
   const restoredToast = appAfterRestore(staleArchivedRow);
-  assert.equal(appArchiveUndoAvailable(restoredToast), false);
   assert.equal(restoredToast.status, "running");
   assert.equal(appTab(restoredToast, BLAIR), "yours");
 });
@@ -140,18 +132,6 @@ test("management actions fail closed when permission is missing or unknown", () 
   assert.equal(appCanManage(publishedApp({ permission: "read" })), false);
   assert.equal(appCanManage(publishedApp({ permission: undefined })), false);
   assert.equal(appCanManage({ ...publishedApp({}), permission: "admin" as "write" }), false);
-});
-
-test("a restored app returns to its live ownership tab", () => {
-  const restoredPersonal = publishedApp({ status: "running" });
-  const restoredShared = publishedApp({
-    status: "running",
-    ownerScopeId: "personal:casey@example.com",
-    createdBy: "casey@example.com",
-    permission: "write",
-  });
-  assert.equal(appTab(restoredPersonal, BLAIR), "yours");
-  assert.equal(appTab(restoredShared, BLAIR), "shared");
 });
 
 test("last deployed uses the applied version instead of a pending version", () => {
@@ -256,37 +236,6 @@ test("pinned apps sort first, in pin order, ahead of any other sort", () => {
   );
 });
 
-test("delayed app actions re-check the active detail on resolve and reject", async () => {
-  for (const action of ["edit", "archive", "restore"]) {
-    for (const outcome of ["resolve", "reject"] as const) {
-      let activeId = "A";
-      let finish!: () => void;
-      const pending = new Promise<void>((resolve, reject) => {
-        finish = outcome === "resolve" ? resolve : () => reject(new Error(`${action} failed`));
-      });
-      const settled = pending.then(
-        () => appActionView("A", "apps", activeId),
-        () => appActionView("A", "apps", activeId),
-      );
-      activeId = "B";
-      finish();
-      assert.equal(await settled, "other", `${action} ${outcome} must preserve detail B`);
-    }
-  }
-});
-
-test("list refresh completion leaves a pending detail's loading state untouched", async () => {
-  const state: { activeId?: string; detailLoading: boolean } = { detailLoading: false };
-  let finish!: () => void;
-  const refresh = new Promise<void>((resolve) => {
-    finish = resolve;
-  });
-  const completion = refresh.then(() => {
-    if (appListRefreshCanRedraw(state.activeId)) state.detailLoading = false;
-  });
-  state.activeId = "A";
-  state.detailLoading = true;
-  finish();
-  await completion;
-  assert.equal(state.detailLoading, true);
+test("an app action that finishes after the user opened another detail leaves that detail alone", () => {
+  assert.equal(appActionView("A", "apps", "B"), "other");
 });

@@ -1,16 +1,8 @@
 import type { Session } from "../../../src/types.ts";
 import type { TranscriptItem } from "../../../src/sessions/session-store.ts";
 import type { RunActivityEntry as CoreRunActivityEntry } from "../../../src/runs/run-activity-store.ts";
-import type { App, ContextSummary, ProjectView } from "../../../src/api/app.ts";
-import type {
-  CoreContext,
-  CoreProject,
-  CoreSession,
-  RunPoll,
-  TranscriptPage,
-  forkSession,
-  fetchItem,
-} from "../src/core-bridge.ts";
+import type { App, ContextSummary } from "../../../src/api/app.ts";
+import type { CoreContext, CoreSession, RunPoll, TranscriptPage, forkSession, fetchItem } from "../src/core-bridge.ts";
 import type { Item, RunActivityEntry } from "../src/items.ts";
 
 type Expect<T extends true> = T;
@@ -38,8 +30,6 @@ type _transcriptKeys = Expect<NoExtraKeys<TranscriptPage, CoreTranscript>>;
 type _forkItems = Expect<IsAssignable<CoreFork["items"], WebFork["items"]>>;
 type _forkKeys = Expect<NoExtraKeys<WebFork, CoreFork>>;
 type _context = Expect<IsAssignable<ContextSummary, CoreContext>>;
-type _project = Expect<IsAssignable<ProjectView, CoreProject>>;
 type _sessionKeys = Expect<NoExtraKeys<CoreSession, Session>>;
 type _itemKeys = Expect<NoExtraKeys<Item, TranscriptItem>>;
 type _contextKeys = Expect<NoExtraKeys<CoreContext, ContextSummary>>;
-type _projectKeys = Expect<NoExtraKeys<CoreProject, ProjectView>>;

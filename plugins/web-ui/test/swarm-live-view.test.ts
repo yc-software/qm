@@ -2,19 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { harness, SESSION } from "./deep-link-boot-fixture.ts";
 import { item } from "./item-fixture.ts";
+import { until } from "./until.ts";
 
 const deferred = () => {
   let resolve!: () => void;
   return { promise: new Promise<void>((done) => (resolve = done)), resolve };
 };
-
-async function until(check: () => boolean, label: string): Promise<void> {
-  for (let i = 0; i < 200; i++) {
-    if (check()) return;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  assert.fail(`${label} did not settle`);
-}
 
 test("swarm worker read-only view streams live activity, goal progress, swarm strip, and follow-up runs", async () => {
   const startedAt = Date.now() - 2000;

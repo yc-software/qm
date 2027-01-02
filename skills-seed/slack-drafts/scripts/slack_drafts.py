@@ -11,6 +11,8 @@ Only drafts.create accepts an OAuth user token; drafts cannot be listed, edited,
 or deleted through this API — the person manages the draft in their Slack client.
 """
 
+from __future__ import annotations
+
 import argparse
 import json
 import os
@@ -35,20 +37,14 @@ def call(method: str, body: dict | None = None, query: dict | None = None):
     proc = subprocess.run(cmd, input=json.dumps(body) if body is not None else None,
                           capture_output=True, text=True)
     if proc.returncode != 0:
-        sys.exit(f"slack api unreachable on {method}: {proc.stderr.strip()[:300]}")
+        sys.exit(f"slack api unreachable on {method}: {proc.stderr.strip()} {proc.stdout}".strip())
     try:
         payload = json.loads(proc.stdout)
     except ValueError:
-        sys.exit(f"slack api returned non-JSON on {method}: {proc.stdout[:300]}")
+        sys.exit(f"slack api returned non-JSON on {method}: {proc.stdout}")
     if not payload.get("ok"):
-        err = payload.get("error")
-        hints = {
-            "missing_scope": "the user connected Slack before this permission existed — ask them to reconnect Slack",
-            "attached_draft_exists": "that conversation's composer already holds a draft — ask the user to send or discard it first",
-        }
         detail = "; ".join(payload.get("response_metadata", {}).get("messages", []))
-        parts = [p for p in (detail, hints.get(str(err))) if p]
-        sys.exit(f"slack api error on {method}: {err}{' — ' + '; '.join(parts) if parts else ''}")
+        sys.exit(f"slack api error on {method}: {payload.get('error')}{' — ' + detail if detail else ''}")
     return payload
 
 
@@ -127,9 +123,7 @@ def resolve_destination(to: str) -> str:
         return to
     if re.fullmatch(r"[UW][A-Z0-9]{8,}", to):
         return open_im(to)
-    if to.startswith("#"):
-        return find_channel(to)
-    if to.startswith("@") or "@" in to:
+    if "@" in to:
         return open_im(find_user(to))
     return find_channel(to)
 

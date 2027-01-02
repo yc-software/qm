@@ -1,3 +1,6 @@
+import { errMessage } from "./errors.ts";
+import { escapeHtml } from "./html-escape.ts";
+
 export interface OrgBranding {
   orgName?: string;
   accent?: string;
@@ -26,11 +29,10 @@ export function createBrandingCache(fetchBranding: () => Promise<OrgBranding>): 
     inflight = (async () => {
       try {
         value = await fetchBranding();
-        if (process.env.BRANDING_DEBUG) console.error("[branding] fetched:", JSON.stringify(value));
         warmed = true;
         nextAt = Date.now() + REFRESH_MS;
       } catch (err) {
-        if (process.env.BRANDING_DEBUG) console.error("[branding] fetch failed:", String(err));
+        console.warn(`[branding] fetch failed: ${errMessage(err)}`);
         nextAt = Date.now() + RETRY_MS;
       } finally {
         inflight = null;
@@ -51,9 +53,6 @@ export function createBrandingCache(fetchBranding: () => Promise<OrgBranding>): 
   };
 }
 
-const escapeAttr = (v: string): string =>
-  v.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-
 const CSS_HOSTILE = /[<>{}"'();\\]/;
 const cssSafe = (v: string | undefined): v is string => !!v && !CSS_HOSTILE.test(v);
 const cssUrlSafe = (v: string | undefined): v is string => cssSafe(v) && /^https:\/\/\S+$/.test(v);
@@ -64,14 +63,14 @@ export function injectBranding(html: string, branding: OrgBranding, opts?: { tit
   if (selfLabel) {
     out = out.replace(
       /(<meta name="brand-self-label" content=")[^"]*(")/,
-      (_m, pre: string, post: string) => `${pre}${escapeAttr(selfLabel)}${post}`,
+      (_m, pre: string, post: string) => `${pre}${escapeHtml(selfLabel)}${post}`,
     );
     out = out.replace(
       /(<meta name="apple-mobile-web-app-title" content=")[^"]*(")/,
-      (_m, pre: string, post: string) => `${pre}${escapeAttr(selfLabel)}${post}`,
+      (_m, pre: string, post: string) => `${pre}${escapeHtml(selfLabel)}${post}`,
     );
     if (opts?.titleSuffix) {
-      const title = escapeAttr(`${selfLabel} ${opts.titleSuffix}`);
+      const title = escapeHtml(`${selfLabel} ${opts.titleSuffix}`);
       out = out.replace(/<title>[^<]*<\/title>/, () => `<title>${title}</title>`);
     }
   }

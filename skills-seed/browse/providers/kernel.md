@@ -29,12 +29,8 @@ the status and body on stderr. Define it once per shell:
 ```bash
 kapi() {
   if [ -n "${KERNEL_API_KEY:-}" ]; then
-    if [ -n "${3:-}" ]; then
-      curl -fsS -X "$1" "https://api.onkernel.com$2" -H "Authorization: Bearer $KERNEL_API_KEY" \
-        -H 'content-type: application/json' -d "$3"
-    else
-      curl -fsS -X "$1" "https://api.onkernel.com$2" -H "Authorization: Bearer $KERNEL_API_KEY"
-    fi
+    curl -fsS -X "$1" "https://api.onkernel.com$2" -H "Authorization: Bearer $KERNEL_API_KEY" \
+      ${3:+-H 'content-type: application/json' -d "$3"}
   else
     python3 - "$1" "$2" "${3:-}" <<'PY'
 import json, os, subprocess, sys
@@ -189,11 +185,10 @@ The person signs in once on the live browser; the profile keeps it.
 
 1. Navigate the live browser to the wall URL (read from `/tmp/wall-url.txt`, never shell
    source) so the person lands on the login page, then hand them `$LIVE_VIEW` —
-   bearer material, never open it yourself. SKILL.md's shared `browse-nav.py` (written in
-   its wall step) does the steering:
+   bearer material, never open it yourself. The skill's `browse-nav.py` does the steering:
 
    ```bash
-   CDP_URL="$CDP_URL" /opt/browser-engine/venv/bin/python /tmp/browse-nav.py
+   CDP_URL="$CDP_URL" /opt/browser-engine/venv/bin/python "<skill dir>/browse-nav.py"
    ```
 
 2. They sign in, finish any 2FA, and say done. If the browser was launched with

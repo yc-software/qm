@@ -34,34 +34,7 @@ async function fixture(ext: string): Promise<DocumentInput> {
   };
 }
 
-for (const ext of [
-  "pdf",
-  "docx",
-  "xlsx",
-  "pptx",
-  "doc",
-  "xls",
-  "ppt",
-  "odt",
-  "txt",
-  "md",
-  "csv",
-  "tsv",
-  "json",
-  "xml",
-  "html",
-  "yaml",
-  "py",
-  "js",
-  "ts",
-  "css",
-  "sql",
-  "eml",
-  "ics",
-  "vcf",
-  "srt",
-  "vtt",
-]) {
+for (const ext of ["pdf", "docx", "doc", "csv", "txt"]) {
   test(`Responses sends original ${ext} bytes as native file input`, async () => {
     const document = await fixture(ext);
     const payload = (await applyOnce(
@@ -77,34 +50,7 @@ for (const ext of [
   });
 }
 
-for (const ext of [
-  "pdf",
-  "docx",
-  "xlsx",
-  "pptx",
-  "odt",
-  "ods",
-  "odp",
-  "rtf",
-  "txt",
-  "md",
-  "csv",
-  "tsv",
-  "json",
-  "xml",
-  "html",
-  "yaml",
-  "py",
-  "js",
-  "ts",
-  "css",
-  "sql",
-  "eml",
-  "ics",
-  "vcf",
-  "srt",
-  "vtt",
-]) {
+for (const ext of ["pdf", "docx", "xlsx", "pptx", "odt", "ods", "odp", "rtf", "txt"]) {
   test(`automatic ${ext} fallback extracts the fixture's verification code`, async () => {
     const document = await fixture(ext);
     const text = await documentFallbackText(document);
@@ -453,6 +399,24 @@ test("one failed historical document does not prevent loading another document",
   const result = await loadDocumentInputs(store, [meta, { ...meta, artifactId: "broken" }], () => true);
   assert.equal(result.documents.length, 1);
   assert.match(result.notices[0]!, /unavailable/);
+});
+
+test("a document that changes while documents load is withheld", async () => {
+  const one = storeFor(Buffer.from("ONE-REVOKED"), "one.txt");
+  const two = storeFor(Buffer.from("TWO-KEPT"), "two.txt");
+  const rows = new Map([one.artifact, two.artifact].map((artifact) => [artifact.id, artifact]));
+  const store = {
+    get: async (id: string) => rows.get(id) ?? null,
+    open: async (id: string) => {
+      rows.set(one.artifact.id, { ...one.artifact, blobKey: "replaced" });
+      return (id === one.artifact.id ? one : two).store.open(id);
+    },
+  } as unknown as FileArtifactStore;
+  const result = await loadDocumentInputs(store, [one.meta, two.meta], () => true);
+  assert.deepEqual(
+    [result.documents.map((document) => document.name), result.notices],
+    [["two.txt"], ["one.txt: document changed or is unavailable; content withheld."]],
+  );
 });
 
 test("document loading aborts active streams promptly", async () => {

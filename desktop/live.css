@@ -1,0 +1,98 @@
+#setup,
+main {
+  padding: 18px;
+  display: grid;
+  gap: 9px;
+  grid-template-columns: minmax(0, 1fr);
+}
+h1,
+p {
+  margin: 0;
+}
+p,
+label {
+  font-size: 13px;
+}
+select,
+#text {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  font: inherit;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid #dcded5;
+  background: #fffefa;
+  color: inherit;
+}
+select {
+  margin-top: 4px;
+}
+#end,
+#stop {
+  color: #aa311e;
+}
+header,
+.controls,
+#ask {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+strong {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#display {
+  height: 175px;
+  display: grid;
+  place-items: center;
+  border: 1px solid #dcded5;
+  border-radius: 8px;
+  background: #fffefa;
+  overflow: hidden;
+}
+#shot {
+  max-width: 100%;
+  position: relative;
+}
+img {
+  display: block;
+  max-width: 100%;
+  max-height: 173px;
+}
+#point {
+  position: absolute;
+  border: 2px solid white;
+  background: #ff6600;
+  border-radius: 50%;
+  width: 12px;
+  height: 12px;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 0 0 1px #1b3043;
+}
+output {
+  height: 50px;
+  font-size: 14px;
+  white-space: pre-wrap;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.controls button {
+  flex: 1;
+  white-space: nowrap;
+}
+#hold {
+  user-select: none;
+  touch-action: none;
+}
+#hold:active:not(:disabled) {
+  background: #ff6600;
+  color: black;
+}
+#target[data-mic]::before {
+  content: "Mic on · ";
+  color: #b34110;
+}

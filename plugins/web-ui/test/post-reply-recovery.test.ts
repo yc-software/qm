@@ -7,6 +7,7 @@ import { testViteServer } from "./vite-server.ts";
 import { metadata } from "./model-metadata.ts";
 import type { Conversation } from "../src/conv-types.ts";
 import type { AssistantWork, WorkBlock } from "../src/core-bridge.ts";
+import { until } from "./until.ts";
 
 class FakeEventSource {
   static instances: FakeEventSource[] = [];
@@ -50,14 +51,6 @@ class FakeEventSource {
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 160));
-
-async function until(check: () => boolean): Promise<void> {
-  for (let i = 0; i < 200; i++) {
-    if (check()) return;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  assert.fail("condition did not settle");
-}
 
 test("post replies remain visible in new and continuing conversations", async (t) => {
   const dom = new JSDOM('<!doctype html><div id="app"></div><main id="main"></main>', { url: "http://localhost/" });
@@ -254,7 +247,7 @@ test("post replies remain visible in new and continuing conversations", async (t
         const older: Item = { ...user, seq: 0, text: "Older history checkpoint" };
         const current: Item = { ...user, seq: 10, text: "Current checkpoint" };
         await mount([current]);
-        conv!.setTranscriptWindow(10, 1);
+        conv!.setTranscriptWindow({ items: [current], earlierItems: 1 });
         const agent = conv!.state.agent!;
         let releasePage!: (response: Response) => void;
         intercept = (path) => {
@@ -335,7 +328,7 @@ test("post replies remain visible in new and continuing conversations", async (t
       async () => {
         const current: Item = { ...user, seq: 10 };
         await mount([current]);
-        conv!.setTranscriptWindow(10, 1);
+        conv!.setTranscriptWindow({ items: [current], earlierItems: 1 });
         const pending: Array<(response: Response) => void> = [];
         intercept = (path) =>
           path.includes("beforeSeq=10") ? new Promise<Response>((resolve) => pending.push(resolve)) : undefined;
@@ -350,7 +343,7 @@ test("post replies remain visible in new and continuing conversations", async (t
           row as never,
         );
         await settle();
-        conv!.setTranscriptWindow(10, 1);
+        conv!.setTranscriptWindow({ items: [current], earlierItems: 1 });
         host.querySelector<HTMLButtonElement>(".earlier-messages-btn")!.click();
         await until(() => pending.length === 2);
         pending[0]!(Response.json({ session: row, items: [{ ...user, text: "Stale page" }], earlierItems: 0 }));

@@ -100,7 +100,7 @@ describeTwoTenants("per-tenant sandbox backend", (db) => {
       sprites: fakeBackend("sprites", provisioned),
       superserve: fakeBackend("superserve", provisioned),
     };
-    const resources = createSandboxResources({
+    const options: Parameters<typeof createSandboxResources>[0] = {
       records: db.maps.map<SandboxResource>("sandbox_resources"),
       loads: db.maps.map("sandbox_loads"),
       defaults: db.maps.map<SandboxDefault>("sandbox_defaults"),
@@ -108,10 +108,13 @@ describeTwoTenants("per-tenant sandbox backend", (db) => {
       defaultBackend: "sprites",
       lock: testAdvisoryLock(),
       canUseScope: async () => true,
-    });
+    };
+    const resources = createSandboxResources(options);
     const router = createSandboxRouter({ backends, defaultBackend: "sprites", resources });
     assert.equal(await withTenant(a, () => resources.defaultBackend()), "superserve");
     assert.equal(await withTenant(b, () => resources.defaultBackend()), "sprites");
+    const closing = createSandboxResources({ ...options, closedBackends: ["superserve"] });
+    assert.equal(await withTenant(a, () => closing.defaultBackend()), "sprites");
     await withTenant(a, () => router.provision(scope, { scratch: { key: "k" } }));
     await withTenant(b, () => router.provision(scope, { scratch: { key: "k" } }));
     assert.deepEqual(provisioned, ["superserve", "sprites"]);

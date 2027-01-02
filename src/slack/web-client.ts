@@ -6,6 +6,12 @@ import { errMessage } from "../util/errors.ts";
 
 export type SlackWebClientFactory = (token: string, options: WebClientOptions) => Pick<WebClient, "apiCall">;
 
+export const SLACK_CLIENT_OPTIONS = {
+  retryConfig: { retries: 0 },
+  rejectRateLimitedCalls: true,
+  attachOriginalToWebAPIRequestError: false,
+} as const;
+
 export function slackWebClientFactory(slackApiUrl: string): SlackWebClientFactory {
   return (token, options) => new WebClient(token, { ...options, slackApiUrl });
 }
@@ -15,12 +21,7 @@ export function slackWebClient(
   factory: SlackWebClientFactory = (token, options) => new WebClient(token, options),
   timeout = 20_000,
 ) {
-  return factory(token, {
-    retryConfig: { retries: 0 },
-    rejectRateLimitedCalls: true,
-    attachOriginalToWebAPIRequestError: false,
-    timeout,
-  });
+  return factory(token, { ...SLACK_CLIENT_OPTIONS, timeout });
 }
 
 export async function slackApiCall<T = Record<string, unknown>>(

@@ -107,13 +107,6 @@ private final class SubagentMonitoringProtocol: URLProtocol, @unchecked Sendable
 
 @MainActor
 final class NativeSubagentMonitoringTests: XCTestCase {
-  private func until(_ condition: () -> Bool) async throws {
-    for _ in 0..<600 {
-      if condition() { return }
-      try await Task.sleep(for: .milliseconds(10))
-    }
-    XCTFail("The agent did not reach the expected monitoring state")
-  }
 
   func testReadOnlyAgentShowsPendingThenWorkingAndReactivatesWithAuthoritativeStatus() async throws
   {
@@ -143,7 +136,7 @@ final class NativeSubagentMonitoringTests: XCTestCase {
       SubagentMonitoringProtocol.registry.withLock { $0[host] = nil }
     }
 
-    try await until { chat.activeRunID == "run" && chat.workStatus == .pending }
+    try await eventually { chat.activeRunID == "run" && chat.workStatus == .pending }
     XCTAssertTrue(chat.displayedPartial.isEmpty)
     XCTAssertFalse(chat.conversation.canReply)
     let pendingSections = NativeChatTranscriptSection.grouped(
@@ -152,25 +145,27 @@ final class NativeSubagentMonitoringTests: XCTestCase {
     XCTAssertEqual(pendingSections.last?.status, .pending)
 
     SubagentMonitoringProtocol.advance(host, to: .working)
-    try await until { chat.activeRunID == "run" && chat.displayedPartial == "Checking the task" }
+    try await eventually {
+      chat.activeRunID == "run" && chat.displayedPartial == "Checking the task"
+    }
     XCTAssertEqual(chat.workStatus, .working)
     XCTAssertFalse(chat.conversation.canReply)
     XCTAssertEqual(chat.conversation.working, true)
 
     SubagentMonitoringProtocol.advance(host, to: .waiting)
-    try await until { chat.activeRunID == nil && chat.conversation.awaitingInput == true }
+    try await eventually { chat.activeRunID == nil && chat.conversation.awaitingInput == true }
     XCTAssertEqual(NativeReadOnlyWorkStatus(conversation: chat.conversation), .awaitingInput)
     XCTAssertEqual(chat.workStatus, .awaitingInput)
     XCTAssertNotEqual(chat.conversation.working, true)
 
     SubagentMonitoringProtocol.advance(host, to: .reactivated)
-    try await until { chat.activeRunID == "next" && chat.displayedPartial == "Second pass" }
+    try await eventually { chat.activeRunID == "next" && chat.displayedPartial == "Second pass" }
     XCTAssertEqual(chat.workStatus, .working)
     XCTAssertEqual(chat.conversation.working, true)
     XCTAssertNotEqual(chat.conversation.awaitingInput, true)
 
     SubagentMonitoringProtocol.advance(host, to: .failed)
-    try await until { chat.activeRunID == nil && chat.conversation.lastTurnFailed == true }
+    try await eventually { chat.activeRunID == nil && chat.conversation.lastTurnFailed == true }
     XCTAssertNotEqual(chat.conversation.working, true)
     XCTAssertEqual(chat.messages.last?.role, "error")
     XCTAssertEqual(chat.messages.last?.text, "Review failed")

@@ -10,7 +10,7 @@ import {
   type StoredSuperserveSandbox,
 } from "../src/sandbox/superserve-sandbox.ts";
 import { sandboxScopeName } from "../src/sandbox/exec-sandbox-base.ts";
-import { supportsProcessSessions, computerVerdict } from "../src/sandbox/sandbox.ts";
+import { supportsProcessSessions } from "../src/sandbox/sandbox.ts";
 import { type DurableMap } from "../src/persistence/durable-map.ts";
 import { scopeId } from "../src/types.ts";
 import { shq } from "../src/util/shell.ts";
@@ -823,25 +823,23 @@ test("destroyScope also removes sandboxes only findable by metadata", async () =
 test("computerStatus reports paused, running, and gone", async () => {
   const store: DurableMap<StoredSuperserveSandbox> = testMap();
   sandbox = make({ store });
-  assert.equal(computerVerdict(await sandbox.computerStatus!(scope)), "down");
+  const none = await sandbox.computerStatus!(scope);
+  assert.ok(!none.guestResponsive && !none.provisioned);
 
   const h = await sandbox.provision(scope);
   const running = await sandbox.computerStatus!(scope);
   assert.equal(running.guestResponsive, true);
   assert.equal(running.lifecycleState, "running");
-  assert.equal(computerVerdict(running), "ok");
 
   await sandbox.teardown(h);
   fake.pause(scopeName());
   const paused = await sandbox.computerStatus!(scope);
   assert.equal(paused.lifecycleState, "paused");
   assert.equal(paused.recovery?.strategy, "provider_pause");
-  assert.equal(computerVerdict(paused), "ok");
 
   fake.expire(scopeName());
   const gone = await sandbox.computerStatus!(scope);
-  assert.equal(gone.provisioned, false);
-  assert.equal(computerVerdict(gone), "down");
+  assert.ok(!gone.guestResponsive && gone.provisioned === false);
 });
 
 test("computerStatus reports the sandbox it actually probed after a replacement", async () => {

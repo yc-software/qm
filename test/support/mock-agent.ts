@@ -8,12 +8,12 @@ import {
 } from "../../src/agent/agent.ts";
 import { NonRetryableTurnError, ProviderTurnError, TitleRejected } from "../../src/core/turn-error.ts";
 import { NeedsApproval } from "../../src/tools/primitives.ts";
-import { toolCallApprovalKey } from "../../src/core/approval-id.ts";
+import { toolCallApprovalKey, toolGrantKey } from "../../src/core/approval-id.ts";
 import { deterministicCompactSummary, estimateHistoryTokens } from "../../src/agent/context-compaction.ts";
 import { countTokens } from "../../src/util/tokens.ts";
 import { recordStoppedTurn } from "../../src/agent/turn-support.ts";
 import { isAgentReply, isUserItem, type Item, type NewItem } from "../../src/sessions/items.ts";
-import type { ItemKind } from "../../src/sessions/items-schema.ts";
+import type { ItemKind } from "../../plugins/chassis/src/session-items.ts";
 import {
   SECURITY_SCREEN_STEP,
   SECURITY_SCREEN_SYSTEM_PROMPT,
@@ -125,6 +125,10 @@ export function createMockAgent(): Agent {
           ...(turn.runtimeActorId ? { author: turn.runtimeActorId } : {}),
           body: turn.attachments?.length ? { attachments: turn.attachments } : {},
         }));
+      if (turn.cancel?.aborted) {
+        await recordStoppedTurn(turn, "");
+        return { reply: "", stopped: true, interrupted: true, modelCalls: 0 };
+      }
       const modelPrompt = [turn.input, turn.environment].filter((s) => s && s.trim()).join("\n\n");
 
       turn.recordModelCall({
@@ -135,7 +139,9 @@ export function createMockAgent(): Agent {
       const firstLine = turn.input.split("\n")[0]?.trim() ?? "";
       const whyCmd = /<why>\s*(![^<\n]+)/.exec(turn.input)?.[1]?.trim();
       const addressedCmd = /<addressed-messages[^>]*>\s*<message[^>]*>\s*(![^<\n]+)/.exec(turn.input)?.[1]?.trim();
-      const cmd = firstLine.startsWith("<") ? (whyCmd ?? addressedCmd ?? turn.input) : turn.input;
+      const reattempt = /^<wake reason="approval"[^>]*status="approved"/.test(firstLine) && /not run:/.test(turn.input);
+      const asked = reattempt ? turn.history.findLast((e) => isUserItem(e) && !e.hidden)?.text : undefined;
+      const cmd = asked ?? (firstLine.startsWith("<") ? (whyCmd ?? addressedCmd ?? turn.input) : turn.input);
       const command0 = cmd.split("\n")[0]?.trim() ?? "";
       const cacheMiss = command0 === "!cachemiss";
       const systemPromptTokens = countTokens(turn.systemPrompt);
@@ -150,47 +156,55 @@ export function createMockAgent(): Agent {
         costUsd: 0,
       });
 
-      await turn.recordLlmRequest?.({
-        turnSeq: userEntry.seq,
-        step: 0,
-        model: "mock",
-        promptEnvelope: {
+      const recordRequest = (step: number) =>
+        turn.recordLlmRequest?.({
+          turnSeq: userEntry.seq,
+          step,
           model: "mock",
-          system: turn.systemPrompt,
-          messages: [...mockProviderMessages(turn.history), { role: "user", content: modelPrompt }],
-          ...(turn.images?.length
-            ? { images: turn.images.map((image) => ({ mimeType: image.mimeType, dataBase64: image.dataBase64 })) }
-            : {}),
-          ...(turn.documents?.length
-            ? { documents: turn.documents.map(({ name, mimeType, artifactId }) => ({ name, mimeType, artifactId })) }
-            : {}),
-        },
-        truncated: false,
-        usage: callUsage(0),
-      });
+          promptEnvelope: {
+            model: "mock",
+            system: turn.systemPrompt,
+            messages: [...mockProviderMessages(turn.history), { role: "user", content: modelPrompt }],
+            ...(turn.images?.length
+              ? { images: turn.images.map((image) => ({ mimeType: image.mimeType, dataBase64: image.dataBase64 })) }
+              : {}),
+            ...(turn.documents?.length
+              ? { documents: turn.documents.map(({ name, mimeType, artifactId }) => ({ name, mimeType, artifactId })) }
+              : {}),
+          },
+          truncated: false,
+          usage: callUsage(step),
+        });
+      await recordRequest(0);
 
       let reply: string;
       let muteReply = false;
       let usedTool = false;
       let silent = false;
-      const collected: Array<{
-        command: string;
-        reason: string;
-        kind?: "approval";
-        matched?: string;
-        approvalKey?: string;
-        grantModes?: { session: boolean; always: boolean };
-        summary?: string;
-        call?: { tool: string; input: Record<string, unknown> };
-      }> = [];
+      const collected: NonNullable<AgentTurnResult["pendingApprovals"]> = [];
       let pausedOnApproval = false;
-      const gateTool = (tool: string): boolean => {
-        if (!turn.toolApprovalGate || turn.toolApprovalGate(tool)) return false;
+      const recordDelivery = (tool: string, r: { ok: boolean; deliveryId?: string }) =>
+        record({ kind: "ToolResult", tool, body: { ok: r.ok, ...(r.deliveryId ? { deliveryId: r.deliveryId } : {}) } });
+      const collectApproval = (e: NeedsApproval) =>
+        collected.push({
+          command: e.command,
+          reason: e.approvalReason,
+          kind: e.kind,
+          matched: e.matched,
+          ...(e.approvalKey ? { approvalKey: e.approvalKey } : {}),
+          ...(e.grantModes ? { grantModes: e.grantModes } : {}),
+          ...(e.grant ? { grant: e.grant } : {}),
+        });
+      const gateTool = (tool: string, input: Record<string, unknown>): boolean => {
+        const approvalKey = toolCallApprovalKey(tool, input);
+        if (!turn.toolApprovalGate || turn.toolApprovalGate(tool) || turn.toolApprovalGate(tool, approvalKey))
+          return false;
         collected.push({
           command: tool,
           reason: "strict posture: this tool call requires human approval",
           kind: "approval",
-          approvalKey: `tool:${tool}`,
+          approvalKey,
+          grant: { key: `tool:${tool}`, covers: `Every ${tool} call` },
         });
         pausedOnApproval = true;
         return true;
@@ -238,11 +252,7 @@ export function createMockAgent(): Agent {
         resumePostSessions.delete(turn.session.id);
         await record({ kind: "ToolCall", tool: "slack", body: { action: "post", bytes: msg.length } });
         const r = await turn.tools.post(msg);
-        await record({
-          kind: "ToolResult",
-          tool: "post",
-          body: { ok: r.ok, ...(r.deliveryId ? { deliveryId: r.deliveryId } : {}) },
-        });
+        await recordDelivery("post", r);
         usedTool = true;
         reply = r.ok ? "(posted after resume)" : `[not sent] ${r.message ?? "failed"}`;
       } else if (shutdownResumeSessions.has(turn.session.id)) {
@@ -257,7 +267,7 @@ export function createMockAgent(): Agent {
           else turn.cancel.addEventListener("abort", () => resolve(), { once: true });
         });
         await recordStoppedTurn(turn, "");
-        return { reply: "", stopped: true, modelCalls: 1 };
+        return { reply: "", stopped: true, interrupted: true, modelCalls: 1 };
       } else if (command0.startsWith("!post-lost-result ")) {
         const msg = cmd.slice(cmd.indexOf("!post-lost-result ") + "!post-lost-result ".length);
         await record({ kind: "ToolCall", tool: "slack", body: { action: "post", bytes: msg.length } });
@@ -278,11 +288,7 @@ export function createMockAgent(): Agent {
         const second = bar === -1 ? rest : rest.slice(bar + 1);
         await record({ kind: "ToolCall", tool: "slack", body: { action: "post", bytes: first.length } });
         const r = await turn.tools.post(first);
-        await record({
-          kind: "ToolResult",
-          tool: "post",
-          body: { ok: r.ok, ...(r.deliveryId ? { deliveryId: r.deliveryId } : {}) },
-        });
+        await recordDelivery("post", r);
         resumePostSessions.set(turn.session.id, second);
         throw new Error("boom: simulated fault after a completed post");
       } else if (command0 === "!work-then-boom") {
@@ -402,7 +408,7 @@ export function createMockAgent(): Agent {
       } else if (command0.startsWith("!run ") || command0.startsWith("!scratch ")) {
         const tag = command0.startsWith("!scratch ") ? "!scratch " : "!run ";
         const command = cmd.slice(cmd.indexOf(tag) + tag.length);
-        if (gateTool("execute")) {
+        if (gateTool("execute", { command })) {
           await record({ kind: "ToolCall", tool: "execute", body: { command, blocked: "needs_approval" } });
           usedTool = true;
           reply = "";
@@ -448,7 +454,12 @@ export function createMockAgent(): Agent {
       } else if (command0.startsWith("!paused-approval ")) {
         const command = command0.slice("!paused-approval ".length);
         await record({ kind: "ToolCall", tool: "execute", body: { command, blocked: "needs_approval" } });
-        collected.push({ command, reason: "requires approval" });
+        collected.push({
+          command,
+          completeText: "command",
+          reason: "requires approval",
+          grant: { key: command, covers: command },
+        });
         pausedOnApproval = true;
         usedTool = true;
         reply = `about to run it`;
@@ -481,14 +492,7 @@ export function createMockAgent(): Agent {
           reply = result.stdout.trim() || result.stderr.trim() || `(exit ${result.code})`;
         } catch (e) {
           if (!(e instanceof NeedsApproval)) throw e;
-          collected.push({
-            command: e.command,
-            reason: e.approvalReason,
-            kind: e.kind,
-            matched: e.matched,
-            ...(e.approvalKey ? { approvalKey: e.approvalKey } : {}),
-            ...(e.grantModes ? { grantModes: e.grantModes } : {}),
-          });
+          collectApproval(e);
           reply = `[blocked] ${e.approvalReason}`;
         }
         usedTool = true;
@@ -503,24 +507,40 @@ export function createMockAgent(): Agent {
             ran++;
           } catch (e) {
             if (!(e instanceof NeedsApproval)) throw e;
-            collected.push({
-              command: e.command,
-              reason: e.approvalReason,
-              kind: e.kind,
-              matched: e.matched,
-              ...(e.approvalKey ? { approvalKey: e.approvalKey } : {}),
-              ...(e.grantModes ? { grantModes: e.grantModes } : {}),
-            });
+            collectApproval(e);
           }
         }
         usedTool = true;
         reply = `ran ${ran}`;
-      } else if (command0.startsWith("!declared ") || command0.startsWith("!declared-noted ")) {
+      } else if (command0.startsWith("!batch ")) {
+        for (const to of command0.slice(7).split(" ")) {
+          const tool = "example_send";
+          const input = { to };
+          collected.push({
+            command: `${tool} ${JSON.stringify(input)}`,
+            summary: tool,
+            reason: "approve send",
+            kind: "approval",
+            approvalKey: toolCallApprovalKey(tool, input),
+            grant: { key: toolGrantKey(tool), covers: tool },
+            call: { tool, input },
+          });
+        }
+        pausedOnApproval = true;
+        reply = "";
+      } else if (
+        command0.startsWith("!declared ") ||
+        command0.startsWith("!declared-noted ") ||
+        command0.startsWith("!declared-unit ")
+      ) {
         const noted = command0.startsWith("!declared-noted ");
         const args = JSON.parse(command0.slice(command0.indexOf(" ") + 1)) as Record<string, unknown>;
         const callKey = toolCallApprovalKey("example_send", args);
+        const grant = command0.startsWith("!declared-unit ")
+          ? { key: toolGrantKey(`example:${String(args.via)}`), covers: `Example / ${String(args.via)}` }
+          : undefined;
         usedTool = true;
-        if (turn.toolApprovalGate?.("example_send", callKey)) reply = `sent ${JSON.stringify(args)}`;
+        if (turn.toolApprovalGate?.("example_send", callKey, grant)) reply = `sent ${JSON.stringify(args)}`;
         else {
           collected.push({
             command: `example_send ${JSON.stringify(args)}`,
@@ -528,21 +548,22 @@ export function createMockAgent(): Agent {
             kind: "approval",
             approvalKey: callKey,
             summary: "example_send",
-            grantModes: { session: false, always: false },
+            grantModes: { session: !!grant, always: !!grant && args.via !== "desk" },
             call: { tool: "example_send", input: args },
+            ...(grant ? { grant } : {}),
           });
           pausedOnApproval = !noted;
           reply = noted ? "waiting on the approval card" : "";
         }
-      } else if (command0.startsWith("!read ") && gateTool("read")) {
+      } else if (command0.startsWith("!read ") && gateTool("read", { path: command0.slice(6).trim() })) {
         usedTool = true;
         reply = "";
       } else if (command0.startsWith("!read ")) {
         const path = command0.slice(6).trim();
-        const { content } = await turn.tools.read(path);
+        const { content, error } = await turn.tools.read(path);
         await record({ kind: "ToolResult", tool: "read", body: { path, found: content != null } });
         usedTool = true;
-        reply = content ?? `(no file: ${path})`;
+        reply = content ?? error ?? `(no file: ${path})`;
       } else if (command0.startsWith("!memorysearch ")) {
         const query = command0.slice("!memorysearch ".length).trim();
         const found = await turn.tools.memorySearch(query);
@@ -564,13 +585,7 @@ export function createMockAgent(): Agent {
           (forgot) => (forgot === null ? "(memory unavailable)" : `forgot ${forgot.forgotten}`),
           (error: Error) => {
             if (!(error instanceof NeedsApproval)) return error.message;
-            collected.push({
-              command: error.command,
-              reason: error.approvalReason,
-              kind: error.kind,
-              ...(error.approvalKey ? { approvalKey: error.approvalKey } : {}),
-              ...(error.grantModes ? { grantModes: error.grantModes } : {}),
-            });
+            collectApproval(error);
             return `[blocked] ${error.approvalReason}`;
           },
         );
@@ -610,7 +625,7 @@ export function createMockAgent(): Agent {
         const sp = rest.indexOf(" ");
         const path = sp === -1 ? rest : rest.slice(0, sp);
         const data = sp === -1 ? "" : rest.slice(sp + 1);
-        if (gateTool("write")) {
+        if (gateTool("write", { path, content: data })) {
           usedTool = true;
           reply = "";
         } else {
@@ -649,11 +664,7 @@ export function createMockAgent(): Agent {
         const msg = sp === -1 ? "" : rest.slice(sp + 1);
         await record({ kind: "ToolCall", tool: "reach", body: { channel, bytes: msg.length } });
         const r = await turn.tools.reach(msg, channel.startsWith("@") ? { recipient: channel.slice(1) } : { channel });
-        await record({
-          kind: "ToolResult",
-          tool: "reach",
-          body: { ok: r.ok, ...(r.deliveryId ? { deliveryId: r.deliveryId } : {}) },
-        });
+        await recordDelivery("reach", r);
         usedTool = true;
         reply = r.ok ? `(reached ${r.matched ?? channel})` : `[not sent] ${r.message ?? "failed"}`;
       } else if (command0.startsWith("!postthread ")) {
@@ -663,22 +674,14 @@ export function createMockAgent(): Agent {
         const msg = sp === -1 ? "" : rest.slice(sp + 1);
         await record({ kind: "ToolCall", tool: "slack", body: { action: "post", ts: threadTs, bytes: msg.length } });
         const r = await turn.tools.post(msg, { ts: threadTs });
-        await record({
-          kind: "ToolResult",
-          tool: "post",
-          body: { ok: r.ok, ...(r.deliveryId ? { deliveryId: r.deliveryId } : {}) },
-        });
+        await recordDelivery("post", r);
         usedTool = true;
         reply = r.ok ? "(posted in thread)" : `[not sent] ${r.message ?? "failed"}`;
       } else if (command0.startsWith("!broadcast ")) {
         const msg = cmd.slice(cmd.indexOf("!broadcast ") + "!broadcast ".length);
         await record({ kind: "ToolCall", tool: "slack", body: { action: "post", broadcast: true, bytes: msg.length } });
         const r = await turn.tools.post(msg, { broadcast: true });
-        await record({
-          kind: "ToolResult",
-          tool: "post",
-          body: { ok: r.ok, ...(r.deliveryId ? { deliveryId: r.deliveryId } : {}) },
-        });
+        await recordDelivery("post", r);
         usedTool = true;
         reply = r.ok ? "(broadcast to channel)" : `[not sent] ${r.message ?? "failed"}`;
       } else if (command0.startsWith("!post2 ")) {
@@ -689,11 +692,7 @@ export function createMockAgent(): Agent {
         for (const msg of msgs) {
           await record({ kind: "ToolCall", tool: "slack", body: { action: "post", bytes: msg.length } });
           const r = await turn.tools.post(msg);
-          await record({
-            kind: "ToolResult",
-            tool: "post",
-            body: { ok: r.ok, ...(r.deliveryId ? { deliveryId: r.deliveryId } : {}) },
-          });
+          await recordDelivery("post", r);
           if (r.ok) sent++;
         }
         usedTool = true;
@@ -702,11 +701,7 @@ export function createMockAgent(): Agent {
         const msg = cmd.slice(cmd.indexOf("!post ") + "!post ".length);
         await record({ kind: "ToolCall", tool: "slack", body: { action: "post", bytes: msg.length } });
         const r = await turn.tools.post(msg);
-        await record({
-          kind: "ToolResult",
-          tool: "post",
-          body: { ok: r.ok, ...(r.deliveryId ? { deliveryId: r.deliveryId } : {}) },
-        });
+        await recordDelivery("post", r);
         usedTool = true;
         reply = r.ok ? "(posted)" : `[not sent] ${r.message ?? "failed"}`;
       } else if (command0.startsWith("!postfiles ")) {
@@ -715,21 +710,13 @@ export function createMockAgent(): Agent {
         const paths = (sp === -1 ? rest : rest.slice(0, sp)).split(",").filter(Boolean);
         const msg = sp === -1 ? "" : rest.slice(sp + 1);
         const r = await turn.tools.post(msg, undefined, paths);
-        await record({
-          kind: "ToolResult",
-          tool: "post",
-          body: { ok: r.ok, ...(r.deliveryId ? { deliveryId: r.deliveryId } : {}) },
-        });
+        await recordDelivery("post", r);
         usedTool = true;
         reply = r.ok ? "(posted files)" : `[not sent] ${r.message ?? "failed"}`;
       } else if (command0.startsWith("!react ")) {
         const [, ts, emoji] = command0.split(/\s+/);
         const r = await turn.tools.react({ ts: ts ?? "", emoji: emoji ?? "" });
-        await record({
-          kind: "ToolResult",
-          tool: "react",
-          body: { ok: r.ok, ...(r.deliveryId ? { deliveryId: r.deliveryId } : {}) },
-        });
+        await recordDelivery("react", r);
         usedTool = true;
         reply = r.ok ? "(reacted)" : `[not reacted] ${r.message ?? "failed"}`;
       } else if (command0.startsWith("!edit ")) {
@@ -738,21 +725,13 @@ export function createMockAgent(): Agent {
         const editRef = sp === -1 ? rest : rest.slice(0, sp);
         const newText = sp === -1 ? "" : rest.slice(sp + 1);
         const r = await turn.tools.edit({ ref: editRef, text: newText });
-        await record({
-          kind: "ToolResult",
-          tool: "edit",
-          body: { ok: r.ok, ...(r.deliveryId ? { deliveryId: r.deliveryId } : {}) },
-        });
+        await recordDelivery("edit", r);
         usedTool = true;
         reply = r.ok ? "(edited)" : `[not edited] ${r.message ?? "failed"}`;
       } else if (command0.startsWith("!delete ")) {
         const [, delRef] = command0.split(/\s+/);
         const r = await turn.tools.delete({ ref: delRef ?? "" });
-        await record({
-          kind: "ToolResult",
-          tool: "delete",
-          body: { ok: r.ok, ...(r.deliveryId ? { deliveryId: r.deliveryId } : {}) },
-        });
+        await recordDelivery("delete", r);
         usedTool = true;
         reply = r.ok ? "(deleted)" : `[not deleted] ${r.message ?? "failed"}`;
       } else if (command0 === "!read_thread" || command0.startsWith("!read_thread ")) {
@@ -809,28 +788,7 @@ export function createMockAgent(): Agent {
       } else {
         reply = `You said: ${modelPrompt}`;
       }
-      if (usedTool) {
-        await turn.recordLlmRequest?.({
-          turnSeq: userEntry.seq,
-          step: 1,
-          model: "mock",
-          promptEnvelope: {
-            model: "mock",
-            system: turn.systemPrompt,
-            messages: [...mockProviderMessages(turn.history), { role: "user", content: modelPrompt }],
-            ...(turn.images?.length
-              ? { images: turn.images.map((image) => ({ mimeType: image.mimeType, dataBase64: image.dataBase64 })) }
-              : {}),
-            ...(turn.documents?.length
-              ? {
-                  documents: turn.documents.map(({ name, mimeType, artifactId }) => ({ name, mimeType, artifactId })),
-                }
-              : {}),
-          },
-          truncated: false,
-          usage: callUsage(1),
-        });
-      }
+      if (usedTool) await recordRequest(1);
       if (turn.images?.length)
         reply += `\n[vision: ${turn.images.length} image(s): ${turn.images.map((i) => i.mimeType).join(", ")}]`;
 

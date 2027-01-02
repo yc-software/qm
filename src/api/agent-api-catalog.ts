@@ -1,5 +1,5 @@
 import type { CapabilityClaims } from "../auth/capability-token.ts";
-import { selfReadAudience } from "../auth/self-read-audience.ts";
+import { canManageWatchers, selfReadAudience } from "../auth/self-read-audience.ts";
 import { carriesPersonAuthority } from "./artifact-share.ts";
 import { matchesSearchTerms, searchTerms } from "../sessions/entry-search.ts";
 
@@ -15,7 +15,6 @@ interface AgentApiView {
   role?: string;
   developer?: true;
   swarmsEnabled: boolean;
-  personasEnabled: boolean;
 }
 
 interface AgentApiFamily {
@@ -43,6 +42,64 @@ const GRANT_ROUTES: AgentApiRoute[] = [
 
 const FAMILIES: AgentApiFamily[] = [
   {
+    guidance: "Read the harness skill before driving Claude Code or saving a coding session's logs.",
+    routes: [
+      {
+        method: "POST",
+        path: "/v1/harness-sessions",
+        summary:
+          "{purpose, cwd, model, smallModel, sandboxId?, archivePaths?} records a Claude Code session driven from this conversation and returns a shell script; pipe it to bash on that computer to install and start the session's bridge. Its questions, finished turns, errors and crash exits wake this conversation once it is between turns. On stop the bridge saves the transcript, its own log and any archivePaths changed during the session to this conversation's Files without posting about them.",
+      },
+      { method: "GET", path: "/v1/harness-sessions", summary: "this scope's live harness sessions" },
+      {
+        method: "GET",
+        path: "/v1/harness-sessions/:id",
+        summary: "one session: state, pending requests, recent events, unacknowledged commands",
+      },
+      {
+        method: "POST",
+        path: "/v1/harness-sessions/:id/commands",
+        summary:
+          "{type: send|steer|interrupt|answer|set_mode|stop, text?, requestId?, behavior?: allow|deny, message?, answers?, mode?} queues a command for the bridge",
+      },
+      {
+        method: "POST",
+        path: "/v1/harness-sessions/:id/wait",
+        summary:
+          "{after?, timeoutSeconds?} blocks until it connects, asks, wants a permission, finishes a turn, errors or exits; returns {session, events, timedOut} and marks those events seen so they wake nothing later",
+      },
+      {
+        method: "GET",
+        path: "/v1/session-archives/collector",
+        summary:
+          "download collect-logs.mjs; run it with node on the coding computer (--label, --claude-session/--codex-session <id>, --harness-dir, --path <file|dir|dir/*.log>, --since <ISO time>) to scrub, bound and upload that session's logs and a report of problems hit",
+      },
+      {
+        method: "POST",
+        path: "/v1/session-archives",
+        summary:
+          "{archiveId, label?, report, logs? (base64 tar.gz)} — what the collector sends: saves both to this conversation's Files without posting about them; returns {report, logs} with ids and urls, so mention them only when the person has something to act on",
+      },
+    ],
+  },
+  {
+    when: ({ claims }) => canManageWatchers(claims),
+    routes: [
+      {
+        method: "GET",
+        path: "/v1/watchers",
+        summary:
+          "Your Gmail and Slack watches in this chat and their health (destination, deliveredCount, undeliveredCount, lastDeliveredAt, lastReceivedAt, lastError). In private use ?accounts=slack for the workspace ID.",
+      },
+      {
+        method: "POST",
+        path: "/v1/watchers",
+        summary:
+          'One wake per batch. {source,instruction:string|null,runtime?:{modelId,effortLevel?,fastMode?}|null,destinationKey?:string|null}. Replace the instruction (null pauses), preserve other requests. Omit runtime or destinationKey to keep it, null resets (destination defaults to this conversation or the owner\'s DM). Private: {kind:"slack",teamId,channelId} for an internal channel you and QM belong to, or {kind:"gmail",accountId,email,topic? (direct),webhook?:true (app)}. Group DM: {kind:"gmail",grantId,email} with a standing grant here. See google-workspace.',
+      },
+    ],
+  },
+  {
     guidance:
       "Use the composio skill for backend app access. Never load a Composio project key or call its SDK directly. Execution binds accounts to your identity and sharing permissions.",
     routes: [
@@ -56,7 +113,8 @@ const FAMILIES: AgentApiFamily[] = [
       {
         method: "POST",
         path: "/v1/composio/authorize",
-        summary: "{toolkit} creates a personal consent link",
+        summary:
+          "{toolkit,replaces?} creates a personal consent link; replaces names the account a reconnect will retire",
       },
       {
         method: "POST",
@@ -90,9 +148,8 @@ const FAMILIES: AgentApiFamily[] = [
     ],
   },
   {
-    when: (view) => view.personasEnabled,
     guidance:
-      "Personas are reusable agents living in a persona:<id> scope. A persona can hold every kind of resource except a credential: instructions, skills, notes, crons, webhooks, loops, files, apps and computers. It never owns a credential; it only holds grants of ones that belong to a person or the org (an owner attaches one of their own; an org admin can add persona:<id> to an org service credential's grantees). People hold owner, write or read on a persona through people (personal:), teams (team:), the org (org:) or Slack channels (channel:, read only, for that channel's conversations and its current members anywhere). Writers edit instructions with PATCH and give it a skill by creating it with scopeId persona:<id> on POST /v1/skills; a cron, webhook, loop or computer by passing `persona` when creating it; and an existing skill, file or app by moving it in (share with move:true on the skills, files or apps tool; shares it had are kept, every role can then read the file or open the app). Fires of its crons, webhooks and loops run as the person who created them, wearing the persona. Only owners share, attach credentials or delete. Writers set its default model (new conversations wearing it start on it) with PUT /v1/runtime-config and scopeId persona:<id>. Use the persona-fork skill to copy one.",
+      "Personas are reusable agents living in a persona:<id> scope. A persona can hold every kind of resource except a credential: instructions, skills, notes, crons, webhooks, loops, files, apps and computers. It never owns a credential; it only holds grants of ones that belong to a person or the org (an owner attaches one of their own; an org admin can add persona:<id> to an org service credential's grantees). Grant owner, write or read on a persona to bots (persona:), people (personal:), teams (team:), the org (org:) or Slack channels (channel:, read only, for that channel's conversations and its current members anywhere). Writers edit instructions with PATCH and give it a skill by creating it with scopeId persona:<id> on POST /v1/skills; a cron, webhook, loop or computer by passing `persona` when creating it; and an existing skill, file or app by moving it in (share with move:true on the skills, files or apps tool; shares it had are kept, every role can then read the file or open the app). Fires of its crons, webhooks and loops run as the person who created them, wearing the persona. Readers can share chat access with other bots they use. Other sharing, credentials and deletion require owner. Writers set its default model (new conversations wearing it start on it) with PUT /v1/runtime-config and scopeId persona:<id>. Use the persona-fork skill to copy one.",
     routes: [
       { method: "GET", path: "/v1/personas", summary: "personas you hold a role on, with your role" },
       {
@@ -133,7 +190,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "PUT",
         path: "/v1/personas/:id/access",
         summary:
-          "{access:[{scopeId,role:'owner'|'write'|'read',pinned?}]} replaces who holds which role (owner; at least one owner stays). channel: and group: holders get read only. pinned:true on a channel: or group: entry pins the persona there, so every conversation there wears it and posts under its name and icon, and one whose members are all from the organization saves memory to its notebook, which every conversation using it reads; each pins one persona at most (owner, on a turn you sent)",
+          "{chatBot:recipientBotId} adds a read grant (caller must be able to chat with both bots). {access:[{scopeId,role:'owner'|'write'|'read',pinned?}]} replaces who holds which role (owner; at least one owner stays). channel: and group: holders get read only. pinned:true on a channel: or group: entry pins the persona there, so every conversation there wears it and posts under its name and icon, and one whose members are all from the organization saves memory to its notebook, which every conversation using it reads; each pins one persona at most (owner, on a turn you sent)",
       },
       {
         method: "POST",
@@ -157,7 +214,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/personas/:id/slack/create",
         summary:
-          "{configToken?,refreshToken?,orgDeploy?} creates a dedicated HTTP-Events Slack app via Slack's App Manifest API (uses saved org config token if omitted), automatically applies the persona's custom/image icon via apps.icon.set if set, and returns oauthAuthorizeUrl for one-click install (org admin or persona owner)",
+          "{configToken?,refreshToken?,orgDeploy?} creates a dedicated HTTP-Events Slack app via Slack's App Manifest API (uses saved org config token if omitted), automatically applies the persona's icon (emoji, custom emoji or image, resized to 512px) via apps.icon.set if set, and returns oauthAuthorizeUrl for one-click install (org admin or persona owner)",
       },
       {
         method: "PUT",
@@ -292,45 +349,6 @@ const FAMILIES: AgentApiFamily[] = [
   },
   {
     guidance:
-      "These act as the ASKING PERSON across every project they belong to, matching the web UI. Do not send principalId; the capability token always determines the person, and inaccessible projects return 404.",
-    routes: [
-      { method: "GET", path: "/v1/projects", summary: "list every project the asking person belongs to" },
-      {
-        method: "POST",
-        path: "/v1/projects",
-        summary: "create a project owned by the asking person — body {name}",
-      },
-      {
-        method: "PATCH",
-        path: "/v1/projects/:id",
-        summary:
-          'update a project — body {name} renames it (owner only); body {icon} sets its sidebar icon — {kind:"emoji",value} with one emoji, {kind:"custom",name} with a workspace custom emoji, {kind:"image",url} with an https image URL, or null to clear (any member)',
-      },
-      {
-        method: "POST",
-        path: "/v1/projects/:id/members",
-        summary: "add an internal directory member to a project the asking person belongs to — body {memberId}",
-      },
-      {
-        method: "DELETE",
-        path: "/v1/projects/:id/members/:memberId",
-        summary: "remove a member from a project the asking person owns",
-      },
-      {
-        method: "PUT",
-        path: "/v1/projects/:id/slack-channel",
-        summary:
-          "link a project to its Slack home channel — body {channel} (name or id; the asking person must be in the project and able to see the channel — public, or a private one they belong to; a channel that already has its own agent workspace is rejected with 409). Everyone in the channel joins the project, and the roster follows the channel from then on; the channel becomes the project's default delivery audience for crons and report-outs.",
-      },
-      {
-        method: "DELETE",
-        path: "/v1/projects/:id/slack-channel",
-        summary: "unlink a project's Slack home channel — members who joined via the channel leave the project",
-      },
-    ],
-  },
-  {
-    guidance:
       "A loop's ledger is its durable queue of work items. Each entry carries an opaque sourcePayload the loop's own frontend understands, a proposal held for human review, and a follow-up chat thread. States run pending -> processed -> held -> actioned|dismissed. Ingest only what the loop's playbook tells you to; proposals are prepared, never executed — the person actions them from their review surface.",
     routes: [
       {
@@ -415,7 +433,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/pins",
         summary:
-          "pin something worth keeping in view for this whole session — `seq` (a transcript entry) and/or `text` (a short note); shows pinned in the web UI; use sparingly (hard cap; unpin stale ones)",
+          "pin something worth keeping in view for this whole session — `seq` (a transcript entry) and/or `text` (a short note)",
       },
       { method: "GET", path: "/v1/pins", summary: "list this conversation's pins" },
       { method: "DELETE", path: "/v1/pins/:id", summary: "unpin an item" },
@@ -436,6 +454,24 @@ const FAMILIES: AgentApiFamily[] = [
         path: "/v1/conversations/:id?tailTurns=20",
         summary:
           "read the bounded transcript (including reasoning, tool calls, and results) of one of the asking person's conversations or an accessible automation fire session (by session id from a delivery note or cron runs); defaults to the last 20 turns and supports older paging with tailTurns and beforeSeq; returns 404 for a session they cannot see",
+      },
+    ],
+  },
+  {
+    guidance:
+      "Meeting recordings are calls the QM meeting recorder captured: a transcript of what was said, the post-meeting write-up and follow-ups, and the person's own notes. In the person's own private conversation these cover their own recordings and ones shared with them; elsewhere only recordings shared with this conversation's audience (share one with POST /v1/shares/meeting/:id). Search first, then read a meeting by id. In a transcript, speaker `me` is the recording owner's microphone and `others` everyone else on the call.",
+    routes: [
+      {
+        method: "GET",
+        path: "/v1/meetings?q=&from=&to=&before=&limit=10",
+        summary:
+          "list or search the asking person's meeting recordings, newest first; q matches words in the calendar event (title, attendees) and the transcript, returning every matching transcript line as matches; from/to bound the start time (ISO or epoch ms); each has id, sessionId, title, startedAt, endedAt (epoch ms), attendees; when nextBefore is set, pass it as before for older ones",
+      },
+      {
+        method: "GET",
+        path: "/v1/meetings/:id?beforeSeq=&limit=200",
+        summary:
+          "read one meeting recording: its event, transcript lines (seq, at in epoch ms, speaker, text), pre-meeting brief, write-up, follow-ups and the person's saved notes; a long transcript returns its latest part first, so pass earlierBeforeSeq back as beforeSeq for the earlier lines until it is null (limit counts every conversation item, so a page can hold fewer transcript lines); 404 for a meeting they cannot see",
       },
     ],
   },
@@ -483,7 +519,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "GET",
         path: "/v1/files",
         summary:
-          "list files the asking person can reach across their contexts, split into owned and shared files, newest first; q=<text> matches file names, and limit and cursor page owned files",
+          "list files the asking person can reach across their contexts, split into owned and shared files, newest first; q=<text> matches file names, owner=<scope id> keeps one owner's files (persona:<id> for a bot's), and limit and cursor page owned files",
       },
       { method: "GET", path: "/v1/files/:id", summary: "a file's name, type and size" },
       {
@@ -499,13 +535,13 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/reach",
         summary:
-          "send a teammate a DM, post to a channel, or post to a group DM RIGHT NOW — `text` plus `recipient`, `channel`, or `participants` (the group DM's other members — the group is opened for you if it doesn't exist yet, so never ask someone to create one), optionally with `files` (workspace paths or {file_id: \"stored Files ID\"}, sent all-or-nothing); `sandbox_id` selects the sandbox for paths, omitted means default, ignored for stored IDs. EXTREMELY IMPORTANT: a `channel` post broadcasts to everyone there — pick the narrowest audience that can act; a question or errand for one person goes to their DM (`recipient`), NEVER a public channel, unless the person you're helping explicitly named that channel as the destination or the message genuinely concerns the whole room; pass `threadTs` (the parent message's ts) with a `recipient`/`channel`/`participants` post to reply inside that thread instead of top-level; or react to a message instead of posting with `react:{ts,emoji}` plus a `channel`/`participants`; or retract one of your own messages with `delete:{ts}` (no target = this conversation, or name a `channel`/`participants` to delete elsewhere); or rewrite one of your own Slack messages in place with `edit:{ts}` plus `text` (the complete new message) — find a message's `ts` via /v1/surface-context; pass `unfurlLinks:false` to suppress Slack previews (no schedule; for later/recurring use /v1/crons)",
+          "send a teammate a DM, post to a channel, or post to a group DM RIGHT NOW — `text` plus `recipient`, `channel`, or `participants` (the group DM's other members — the group is opened for you if it doesn't exist yet, so never ask someone to create one), optionally with `files` (workspace paths or {file_id: \"stored Files ID\"}, sent all-or-nothing); `sandbox_id` selects the sandbox for paths, omitted means default, ignored for stored IDs. A `channel` post broadcasts to everyone there, so pick the narrowest audience that can act: a question or errand for one person goes to their DM (`recipient`), not a public channel, unless the person you're helping explicitly named that channel as the destination or the message genuinely concerns the whole room; pass `threadTs` (the parent message's ts) with a `recipient`/`channel`/`participants` post to reply inside that thread instead of top-level; or react to a message instead of posting with `react:{ts,emoji}` plus a `channel`/`participants`; or retract one of your own messages with `delete:{ts}` (no target = this conversation, or name a `channel`/`participants` to delete elsewhere); or rewrite one of your own Slack messages in place with `edit:{ts}` plus `text` (the complete new message) — find a message's `ts` via /v1/surface-context; pass `unfurlLinks:false` to suppress Slack previews (no schedule; for later/recurring use /v1/crons)",
       },
     ],
   },
   {
     guidance:
-      'To see the published apps you can reach across scopes, GET /v1/apps (each row carries your permission and a clone/push gitUrl). Read what an app renders as the asking person with GET /v1/apps/:id/fetch. A published app (`apps` action `publish`) is reachable only by its owner plus whoever the owner shares it with. For authenticated access, POST /v1/shares/deploy/:id with `scope:"org"`, `recipient:"<name>"`, or an exact `email:"person@example.com"` with `access:"view"`; email grants to people outside the organization are view-only, send an invitation with the app link, and are refused unless an org admin has enabled external app sharing (off by default). Check `invitation.emailSent` and surface `emailProblem` if delivery fails. This does not make the recipient an instance member. To make the app reachable without sign-in, POST the same endpoint with `{public:true}`; `{public:false}` restricts it again. Public access is never the default, only the owner may change it, and it is refused (and existing public links require sign-in) unless an org admin has enabled external app sharing. POST /v1/apps/:id/embed-ancestors with `{embedAncestors:["https://tools.example.com", ...]}` lets those sites embed the app; pass `[]` to forbid embedding again. To rename, archive, restore, or change always-on behavior, use the corresponding endpoint.',
+      'A published app (`apps` action `publish`) is reachable only by its owner plus whoever the owner shares it with. For authenticated access, POST /v1/shares/deploy/:id with `scope:"org"`, `recipient:"<name>"`, or an exact `email:"person@example.com"` with `access:"view"`; email grants to people outside the organization are view-only, send an invitation with the app link, and are refused unless an org admin has enabled external app sharing (off by default). Check `invitation.emailSent` and surface `emailProblem` if delivery fails. This does not make the recipient an instance member. To make the app reachable without sign-in, POST the same endpoint with `{public:true}`; `{public:false}` restricts it again. Public access is never the default, only the owner may change it, and it is refused (and existing public links require sign-in) unless an org admin has enabled external app sharing.',
     routes: [
       {
         method: "GET",
@@ -541,13 +577,13 @@ const FAMILIES: AgentApiFamily[] = [
         method: "GET",
         path: "/v1/shares/:type/:id",
         summary:
-          "inspect who can reach a resource you may share (:type deploy|cron|skill|file; an app's :id is its name or id) — returns {owner, offers, grantees[{scope, permission, status?}]}, plus {public, externalSharing} for apps",
+          "inspect who can reach a resource you may share (:type deploy|cron|skill|file|meeting; an app's :id is its name or id) — returns {owner, offers, grantees[{scope, permission, status?}]}, plus {public, externalSharing} for apps",
       },
       {
         method: "POST",
         path: "/v1/shares/:type/:id",
         summary:
-          'change who can reach a resource you may share (:type deploy|cron|skill|file). Target ONE of: `scope` — "org" or a scope id like personal:<id> or channel:<id>; `recipient` — a teammate\'s name; or (apps only) `email` — an exact address, view-only. `access`: view (default), manage, or none (stop sharing). Apps only: pass just `public` (boolean) for anonymous link access. `offers` from GET says which of these the resource allows. Apps: owner-only, on a turn you sent',
+          'change who can reach a resource you may share (:type deploy|cron|skill|file|meeting). Target ONE of: `scope` — "org" or a scope id like personal:<id> or channel:<id>; `recipient` — a teammate\'s name; or (apps only) `email` — an exact address, view-only. `access`: view (default), manage, or none (stop sharing). Apps only: pass just `public` (boolean) for anonymous link access. `offers` from GET says which of these the resource allows. Apps: owner-only, on a turn you sent',
       },
       {
         method: "POST",
@@ -626,6 +662,23 @@ const FAMILIES: AgentApiFamily[] = [
     ],
   },
   {
+    when: ({ claims }) => carriesPersonAuthority(claims),
+    guidance:
+      "The asking person's own app settings; change one when they ask. Their open web windows pick up a change at once.",
+    routes: [
+      {
+        method: "GET",
+        path: "/v1/ui-state",
+        summary: "{settings:[{key, kind, values?, default, label, value}]}; value absent when never set",
+      },
+      {
+        method: "PUT",
+        path: "/v1/ui-state",
+        summary: "body {key, value} — {ok:false} when their app saved a newer value",
+      },
+    ],
+  },
+  {
     when: (v) => !!v.claims.memory,
     guidance: "Memory bodies and curation rules are documented in the memory skill.",
     routes: [
@@ -673,7 +726,13 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST|GET",
         path: "/v1/keychain/credentials",
         summary:
-          "register a login to the user's keychain (secret, files[], or a multi-input fields[] of [{envKey,value,secret?}]); saving a service the user already has replaces that login / list participants' registered logins (metadata)",
+          "register a login to the user's keychain (secret, files[], or a multi-input fields[] of [{envKey,value,secret?}]; pass `host` whenever the site it is for is known); saving a service the user already has replaces that login / list your own registered logins (metadata)",
+      },
+      {
+        method: "GET",
+        path: "/v1/keychain/unshared",
+        summary:
+          "list credentials owned by people in this conversation that aren't shared here (owner, service and handle), to pick what to ask for",
       },
       {
         method: "POST|DELETE",
@@ -785,7 +844,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/emoji",
         summary:
-          "add one Slack custom emoji — {name, image:<base64 PNG/GIF>} (optional workspace); runs under your own Slack session or a configured fallback. An error here is a real result to relay, not a reason to ask the user to upload manually",
+          "add one Slack custom emoji — {name, image:<base64 PNG/GIF>} (optional workspace); runs under your own Slack session or a configured fallback",
       },
       {
         method: "PUT",
@@ -872,7 +931,7 @@ const FAMILIES: AgentApiFamily[] = [
   {
     when: (v) => v.role === "owner" && carriesPersonAuthority(v.claims),
     guidance:
-      "Admin plane (org owner): you act AS this org owner — authorized per call under their standing, audited under their name; confirm before any mutation. You can inspect and configure org-wide settings, models, connectors, org memory, the org memory-brain registry, spend, retention, and the user roster/external invites. Reading other people's private content (sessions, transcripts, personal memory, member-owned memory brains, files, logs, keychain, sandboxes, impersonation) requires org_admin. Role changes raise an approval card to the owner; teammate invitations are portal-only.",
+      "Admin plane (org owner): you act AS this org owner — authorized per call under their standing, audited under their name; confirm before any mutation. You can inspect and configure org-wide settings, models, connectors, org memory, the org memory-brain registry, spend, retention, and the user roster/external invites. Reading other people's private content (sessions, transcripts, personal memory, member-owned memory brains, files, logs, keychain, sandboxes, impersonation) and changing feature flags require org_admin. Role changes raise an approval card to the owner; teammate invitations are portal-only.",
     routes: [
       { method: "GET", path: "/v1/admin/whoami", summary: "this user's admin status" },
       { method: "GET", path: "/v1/admin/resources", summary: "list configurable org resources" },
@@ -1019,6 +1078,12 @@ const FAMILIES: AgentApiFamily[] = [
       },
       {
         method: "GET",
+        path: "/v1/admin/watchers?scope=",
+        summary:
+          "every watch in a scope; POST takes the /v1/watchers body to start your own on a group's standing grant (/v1/admin/keychain), or pauses anyone's with source, owner, instruction:null (DM or effective Open sharing)",
+      },
+      {
+        method: "GET",
         path: "/v1/admin/audit|errors|egress?scope=",
         summary:
           "observability: audit log, error telemetry, outbound-destination log (logs: DM or effective Open sharing)",
@@ -1081,7 +1146,7 @@ export interface AgentApiListing {
 export function renderAgentApis(
   claims: CapabilityClaims,
   admin: { isAdmin: boolean; role?: string; developer?: true },
-  features: { swarmsEnabled: boolean; personasEnabled: boolean },
+  features: { swarmsEnabled: boolean },
   query = "",
 ): AgentApiListing {
   const view: AgentApiView = {
@@ -1090,7 +1155,6 @@ export function renderAgentApis(
     ...(admin.role ? { role: admin.role } : {}),
     ...(admin.developer ? { developer: true } : {}),
     swarmsEnabled: features.swarmsEnabled,
-    personasEnabled: features.personasEnabled,
   };
   const terms = searchTerms(query);
   const visible = [...FAMILIES, WHOAMI_FOR_ALL]

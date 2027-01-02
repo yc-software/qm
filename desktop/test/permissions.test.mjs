@@ -4,6 +4,7 @@ import { mock, test } from "node:test";
 
 const handlers = new Map();
 const windows = [];
+const calls = [];
 const opened = [];
 let stopped = 0;
 mock.module("../runtime.mjs", {
@@ -64,7 +65,8 @@ mock.module("electron", {
 });
 mock.module("node:child_process", {
   namedExports: {
-    execFile: (_file, _args, _options, callback) => {
+    execFile: (_file, args, _options, callback) => {
+      calls.push(args);
       if (failure) callback(new Error("Native helper unavailable"));
       else
         callback(null, {
@@ -78,7 +80,7 @@ mock.module("node:child_process", {
     },
   },
 });
-const { registerComputerPermissions, showComputerPermissions, focusComputerPermissions, misplaced } =
+const { registerComputerPermissions, showComputerPermissions, focusComputerPermissions, misplaced, requestPermission } =
   await import("../permissions.mjs");
 const { app } = await import("electron");
 registerComputerPermissions();
@@ -112,8 +114,6 @@ test("permission setup validates sender, checks grants before continuing, and ca
   await pending;
   assert.equal(stopped, 1);
   assert.equal(focusComputerPermissions(), false);
-  await showComputerPermissions(true);
-  assert.equal(windows.length, 1);
   const reopened = showComputerPermissions();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(windows.length, 2);
@@ -149,4 +149,21 @@ test("a packaged app outside Applications is flagged and can be moved there", as
   } finally {
     app.isPackaged = false;
   }
+});
+
+test("a missing permission raises only its native prompt, once, and opens no QM window", async (t) => {
+  const platform = process.platform;
+  Object.defineProperty(process, "platform", { value: "darwin" });
+  t.after(() => Object.defineProperty(process, "platform", { value: platform }));
+  const opened = windows.length;
+  allowed = false;
+  calls.length = 0;
+  assert.equal(await requestPermission("screen_recording"), "prompted");
+  assert.equal(await requestPermission("screen_recording"), "declined");
+  assert.deepEqual(calls, [["permissions", "--prompt", "--only", "screen_recording"], ["permissions"]]);
+  allowed = true;
+  assert.equal(await requestPermission("screen_recording"), "granted");
+  assert.equal(await requestPermission("accessibility"), "granted");
+  assert.equal(await requestPermission("not_a_permission"), "unknown");
+  assert.equal(windows.length, opened);
 });

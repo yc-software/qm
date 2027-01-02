@@ -1,4 +1,4 @@
-import { webFetch, withBase } from "./core-bridge";
+import { webFetch, withBase } from "./core-fetch";
 import { reportHandledError } from "./browser-errors";
 import { answerEmbedder, showAppShare, tellEmbedder } from "./embedder";
 import { appState, type Me } from "./shell-state";

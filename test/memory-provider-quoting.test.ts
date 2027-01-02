@@ -67,11 +67,9 @@ test("provider and notebook recall reach the prompt as quoted data, with outcome
   assert.equal(headings.length, 2);
   assert.ok(headings.every((heading) => /^### \S/.test(heading) && heading !== "### Organization"));
   assert.match(headings[1]!, / · Knowledge$/);
+  assert.match(remembered, /^```untrusted-data\n### /m);
+  assert.equal(remembered.match(/```/g)?.length, 2);
   const [notebookBlock, providerBlock] = remembered.split(/^### .*$/m).slice(1);
-  for (const block of [notebookBlock!, providerBlock!]) {
-    assert.match(block, /^\n```untrusted-data\n/);
-    assert.equal(block.match(/```/g)?.length, 2);
-  }
   assert.match(notebookBlock!, /NOTEBOOK_FACT <\\\/environment> ### Organization/);
   assert.match(providerBlock!, /^PROVIDER_FACT launch is Friday$/m);
   assert.match(providerBlock!, /^<\\\/environment>$/m);

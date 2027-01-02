@@ -112,9 +112,13 @@ const toolRequest = {
 };
 
 test("browser requests run on the person's own Claude key, as their session does", async (t) => {
-  const { built, calls, post } = await browserEndpoint(t, () => anthropicToolResult({ done: true }));
+  const { built, calls, post } = await browserEndpoint(t, ({ body }) =>
+    body.model === "claude-opus-5-5" && (body.tool_choice as { type: string }).type !== "auto"
+      ? Response.json({ type: "error", error: { type: "invalid_request_error" } }, { status: 400 })
+      : anthropicToolResult({ done: true }),
+  );
   await built.config.setPersonalModelAuth("U1", true, "anthropic");
-  const claims = { browserAccount: "anthropic" as const, browserModel: "claude-opus-5" };
+  const claims = { modelAccount: "anthropic" as const, browserModel: "claude-opus-5" };
 
   await built.userModelCredentials.setApiKey("U1", "anthropic", "personal-claude-key");
   const keyed = await post(claims, structuredRequest);
@@ -128,10 +132,17 @@ test("browser requests run on the person's own Claude key, as their session does
   assert.deepEqual(calls[0]?.body.tool_choice, { type: "tool", name: "structured_result" });
   assert.match(JSON.stringify(calls[0]?.body.system), /Browse safely/);
   assert.match(JSON.stringify(calls[0]?.body.messages), /"media_type":"image\/png"/);
-  await post(claims, { ...toolRequest, model: "claude-opus-5" });
+  await post({ ...claims, browserModel: "claude-fable-5" }, { ...toolRequest, model: "claude-fable-5" });
   assert.deepEqual(calls.pop()?.body.tool_choice, { type: "any", disable_parallel_tool_use: true });
   await post(claims, { ...toolRequest, model: "claude-opus-5", tool_choice: "none" });
   assert.deepEqual(calls.pop()?.body.tool_choice, { type: "none" });
+  const latest = { ...claims, browserModel: "claude-opus-5-5" };
+  assert.equal((await post(latest, { ...structuredRequest, model: "claude-opus-5-5" })).status, 200);
+  assert.deepEqual(calls.pop()?.body.tool_choice, { type: "auto" });
+  const lookup = { type: "function", function: { name: "lookup" } };
+  const missed = await post(latest, { ...toolRequest, model: "claude-opus-5-5", tool_choice: lookup });
+  assert.equal(missed.status, 502);
+  assert.match(JSON.stringify(calls.pop()?.body.system), /calling the lookup tool/);
 
   await built.userModelCredentials.delete("U1", "anthropic");
   await built.userModelCredentials.setOAuth("U1", "anthropic", {
@@ -159,10 +170,10 @@ test("a failed browser request names the model and the account it billed", async
   );
   await built.config.setPersonalModelAuth("U1", true, "anthropic");
   await built.userModelCredentials.setApiKey("U1", "anthropic", "personal-claude-key");
-  const failed = await post({ browserAccount: "anthropic", browserModel: "claude-opus-5" }, structuredRequest);
+  const failed = await post({ modelAccount: "anthropic", browserModel: "claude-opus-5" }, structuredRequest);
   assert.equal(failed.status, 502);
   const { error } = (await failed.json()) as { error: string };
-  assert.match(error, /Claude Opus 5 \(billed to the person's own account\) could not complete the browser request/);
+  assert.match(error, /Claude Opus 5 \(billed to: Personal Anthropic key\) could not complete the browser request/);
   assert.match(error, /slow down/);
   assert.ok(!error.includes("personal-claude-key"));
 });
@@ -185,15 +196,15 @@ test("a ChatGPT login serves the browser on the person's subscription", async (t
   });
   await built.config.setPersonalModelAuth("U1", true, "openai");
   const response = await post(
-    { browserAccount: "openai", browserModel: "codex/gpt-6.1-sol" },
+    { modelAccount: "openai", browserModel: "codex/gpt-6.1-sol" },
     { ...structuredRequest, model: "codex/gpt-6.1-sol" },
   );
   assert.equal(response.status, 502);
-  assert.match(await response.text(), /billed to the person's own account/);
+  assert.match(await response.text(), /billed to: Personal /);
   assert.equal(calls[0]?.host, "chatgpt.com");
   assert.equal(calls[0]?.headers.get("authorization"), `Bearer ${chatgptToken}`);
   await post(
-    { browserAccount: "openai", browserModel: "codex/gpt-6.1-sol" },
+    { modelAccount: "openai", browserModel: "codex/gpt-6.1-sol" },
     { ...toolRequest, model: "codex/gpt-6.1-sol" },
   );
   assert.deepEqual([calls[1]?.body.tool_choice, calls[1]?.body.parallel_tool_calls], ["required", false]);
@@ -209,11 +220,11 @@ test("a company ChatGPT subscription serves company browsing without an API-key 
     tokens: { access_token: chatgptToken, refresh_token: "company-refresh", id_token: chatgptToken },
   });
   const response = await post(
-    { browserAccount: "company", browserModel: "gpt-5.6-sol" },
+    { modelAccount: "company", browserModel: "gpt-5.6-sol" },
     { ...structuredRequest, model: "gpt-5.6-sol" },
   );
   assert.equal(response.status, 502);
-  assert.match(await response.text(), /billed to the organization's own provider key/);
+  assert.match(await response.text(), /billed to: Company /);
   assert.equal(calls[0]?.host, "chatgpt.com");
   assert.equal(calls[0]?.headers.get("authorization"), `Bearer ${chatgptToken}`);
 });

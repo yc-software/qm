@@ -1,21 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
-import { JSDOM } from "jsdom";
-import { testViteServer } from "./vite-server.ts";
+import { browserEnv } from "./browser-env.ts";
 
 test("confetti celebrates only the highest supported effort and respects reduced motion", async () => {
-  const vite = await testViteServer({
-    root: fileURLToPath(new URL("..", import.meta.url)),
-    configFile: false,
+  const { dom, vite, close } = await browserEnv({
+    html: '<button><span class="effort-peak">Extra high</span></button>',
   });
-  const dom = new JSDOM('<button><span class="effort-peak">Extra high</span></button>');
-  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
-  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
   let reducedMotion = false;
   Object.defineProperty(dom.window, "matchMedia", { value: () => ({ matches: reducedMotion }) });
-  Object.defineProperty(globalThis, "window", { configurable: true, value: dom.window });
-  Object.defineProperty(globalThis, "document", { configurable: true, value: dom.window.document });
   const completions: Array<() => void> = [];
   Object.defineProperty(dom.window.HTMLElement.prototype, "animate", {
     value: () => ({ finished: new Promise<void>((resolve) => completions.push(resolve)) }),
@@ -58,11 +50,6 @@ test("confetti celebrates only the highest supported effort and respects reduced
     assert.equal(completions.length, 14);
     await finishBurst();
   } finally {
-    await vite.close();
-    dom.window.close();
-    if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
-    else Reflect.deleteProperty(globalThis, "window");
-    if (previousDocument) Object.defineProperty(globalThis, "document", previousDocument);
-    else Reflect.deleteProperty(globalThis, "document");
+    await close();
   }
 });

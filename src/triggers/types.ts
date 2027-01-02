@@ -1,3 +1,4 @@
+import type { ConnectorSource } from "../surfaces/contract.ts";
 import type { RuntimeChoice } from "../agent/agent.ts";
 import type { Destination, ScopeId, TurnResult, WornPersona } from "../types.ts";
 
@@ -8,6 +9,7 @@ export interface TriggerBase {
   createdBy: string;
   botActor?: boolean;
   destination?: Destination;
+  continuesRunId?: string;
   enabled: boolean;
   createdAt: number;
   lastFiredAt?: number;
@@ -17,6 +19,7 @@ export interface CronSchedule {
   cron?: string;
   timezone?: string;
   everyMs?: number;
+  until?: number;
   firstFireAt?: number;
 }
 
@@ -45,12 +48,18 @@ export interface CronFireNote {
 }
 
 export interface Cron extends TriggerBase {
+  connectorSource?: Pick<ConnectorSource, "connector" | "messageId">;
+  watchKey?: string;
+  watchedHeadSha?: string;
+  watchSubmitSha?: string;
+  directMergeClaimed?: true;
   runtime?: RuntimeChoice | null;
   schedule: CronSchedule;
   nextFireAt?: number;
   lastAttemptAt?: number;
   deferUntil?: number;
   title?: string;
+  ownerTitleHash?: string;
   archived?: boolean;
   action?: string;
   message?: string;
@@ -60,6 +69,7 @@ export interface Cron extends TriggerBase {
   script?: CronScript;
   sharedFrom?: string;
   forkedAt?: number;
+  fullAutonomy?: true;
 
   lastFireNote?: CronFireNote;
 }
@@ -67,7 +77,6 @@ export interface Cron extends TriggerBase {
 export interface CronOrigin {
   personaId?: string;
   persona?: WornPersona;
-  project?: { id: string; name: string };
 }
 
 interface WebhookVerification {

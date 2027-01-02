@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { EMOJI_NAME_BY_CHAR } from "../src/slack/emoji-map.ts";
 import {
@@ -104,82 +104,63 @@ test("applyReactions calls reactions.add per normalized emoji on the triggering 
   assert.deepEqual(calls[0], { channel: "C1", timestamp: "111.222", name: "eyes" });
 });
 
-test("applyReactions treats already_reacted as success and collects other failures", async () => {
-  const realSetTimeout = global.setTimeout;
-  (global as { setTimeout: unknown }).setTimeout = ((fn: () => void) => {
-    fn();
-    return 0 as unknown as ReturnType<typeof realSetTimeout>;
-  }) as typeof setTimeout;
-  try {
-    const client = {
-      reactions: {
-        add: async (a: { name: string }) => {
-          if (a.name === "eyes") throw { data: { error: "already_reacted" } };
-          if (a.name === "tada") throw { data: { error: "invalid_name" } };
-          return {};
-        },
-      },
-    };
-    const r = await applyReactions(client, "C1", "1.2", ["eyes", "tada", "rocket"]);
-    assert.deepEqual(r.added.sort(), ["eyes", "rocket"]);
-    assert.deepEqual(r.failed, ["tada"]);
-  } finally {
-    (global as { setTimeout: unknown }).setTimeout = realSetTimeout;
+async function withMockedTimers<T>(t: TestContext, run: () => Promise<T>): Promise<T> {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let settled = false;
+  const pending = run().finally(() => (settled = true));
+  while (!settled) {
+    await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.runAll();
   }
+  return pending;
+}
+
+test("applyReactions treats already_reacted as success and collects other failures", async (t) => {
+  const client = {
+    reactions: {
+      add: async (a: { name: string }) => {
+        if (a.name === "eyes") throw { data: { error: "already_reacted" } };
+        if (a.name === "tada") throw { data: { error: "invalid_name" } };
+        return {};
+      },
+    },
+  };
+  const r = await withMockedTimers(t, () => applyReactions(client, "C1", "1.2", ["eyes", "tada", "rocket"]));
+  assert.deepEqual(r.added.sort(), ["eyes", "rocket"]);
+  assert.deepEqual(r.failed, ["tada"]);
 });
 
-test("applyReactions retries a just-created custom emoji past Slack's propagation lag", async () => {
-  const realSetTimeout = global.setTimeout;
-  (global as { setTimeout: unknown }).setTimeout = ((fn: () => void) => {
-    fn();
-    return 0 as unknown as ReturnType<typeof realSetTimeout>;
-  }) as typeof setTimeout;
-  try {
-    let attempts = 0;
-    const client = {
-      reactions: {
-        add: async () => {
-          attempts++;
-          if (attempts <= 2) throw { data: { error: "invalid_name" } };
-          return {};
-        },
+test("applyReactions retries a just-created custom emoji past Slack's propagation lag", async (t) => {
+  let attempts = 0;
+  const client = {
+    reactions: {
+      add: async () => {
+        attempts++;
+        if (attempts <= 2) throw { data: { error: "invalid_name" } };
+        return {};
       },
-    };
-    const r = await applyReactions(client, "C1", "1.2", ["galaxybrain"]);
-    assert.deepEqual(r.added, ["galaxybrain"]);
-    assert.deepEqual(r.failed, []);
-    assert.equal(attempts, 3);
-  } finally {
-    (global as { setTimeout: unknown }).setTimeout = realSetTimeout;
-  }
+    },
+  };
+  const r = await withMockedTimers(t, () => applyReactions(client, "C1", "1.2", ["galaxybrain"]));
+  assert.deepEqual(r.added, ["galaxybrain"]);
+  assert.deepEqual(r.failed, []);
+  assert.equal(attempts, 3);
 });
 
 test("applyReactions fails fast on a non-propagation error (no retry loop)", async () => {
-  const realSetTimeout = global.setTimeout;
-  let slept = 0;
-  (global as { setTimeout: unknown }).setTimeout = ((fn: () => void) => {
-    slept++;
-    fn();
-    return 0 as unknown as ReturnType<typeof realSetTimeout>;
-  }) as typeof setTimeout;
-  try {
-    let attempts = 0;
-    const client = {
-      reactions: {
-        add: async () => {
-          attempts++;
-          throw { data: { error: "channel_not_found" } };
-        },
+  let attempts = 0;
+  const client = {
+    reactions: {
+      add: async () => {
+        attempts++;
+        throw { data: { error: "channel_not_found" } };
       },
-    };
-    const r = await applyReactions(client, "C1", "1.2", ["rocket"]);
-    assert.deepEqual(r.added, []);
-    assert.deepEqual(r.failed, ["rocket"]);
-    assert.equal(attempts, 1);
-    assert.equal(slept, 0);
-  } finally {
-    (global as { setTimeout: unknown }).setTimeout = realSetTimeout;
-  }
+    },
+  };
+  const r = await applyReactions(client, "C1", "1.2", ["rocket"]);
+  assert.deepEqual(r.added, []);
+  assert.deepEqual(r.failed, ["rocket"]);
+  assert.equal(attempts, 1);
 });
 
 test("extractReactions pulls a [[react: …]] directive out and strips it from the reply", () => {
@@ -496,11 +477,6 @@ test("decodeTs rejects a malformed id (no ~, bad base36, zero) → null, never a
   assert.equal(decodeTs("~0"), null);
   assert.equal(decodeTs("~"), null);
   assert.equal(decodeTs("1717360800.000100"), null);
-});
-
-test("a given message's encoded id is STABLE — the same ts always encodes to the same id (no drift)", () => {
-  const ts = "1717360800.000100";
-  assert.equal(encodeTs(ts), encodeTs(ts));
 });
 
 test("a react directive followed by a huge whitespace run strips in linear time", () => {

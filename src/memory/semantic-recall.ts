@@ -1,10 +1,16 @@
 import { isAgentReply, isUserItem, type Item } from "../sessions/items.ts";
 import type { MemoryService, MemoryRecallContext, RoomNoteRow, RoomNotesInput } from "./memory-service.ts";
-import { factCandidate, fromOtherSession, recentCandidates, type MemoryCandidate, type MemoryFact } from "./facts.ts";
+import {
+  RECALL_MAX_CHARS,
+  factCandidate,
+  fromOtherSession,
+  recentCandidates,
+  type MemoryCandidate,
+  type MemoryFact,
+} from "./facts.ts";
 import { unitVector, type MemoryEmbedder } from "../model/embeddings.ts";
 import type { MemoryVectorStore } from "./postgres-vector-store.ts";
 import { disclosedMemory } from "./disclosure.ts";
-import { RECALL_MAX_CHARS } from "./notebook.ts";
 
 const TYPICAL_FACT_CHARS = 120;
 export const RECALL_LIMIT = Math.ceil((2 * RECALL_MAX_CHARS) / TYPICAL_FACT_CHARS);
@@ -61,6 +67,7 @@ export function createSemanticMemoryService(
     return {
       ...notebook,
       withDisclosure: (access) => view(disclosedMemory(notebook, access)),
+      ...(notebook.snapshot ? { snapshot: async () => view(await notebook.snapshot!()) } : {}),
       async recall(scope: string, context: MemoryRecallContext = {}): Promise<MemoryCandidate[]> {
         const pending = index && context.query?.trim() ? queryFor(context) : undefined;
         void pending?.catch(() => undefined);

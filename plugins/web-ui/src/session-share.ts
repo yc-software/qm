@@ -2,7 +2,7 @@ import { html, render } from "lit";
 import { X, Link, Copy, Check, Users, Globe, ChevronDown } from "lucide";
 import { toggleFormMenu, closeFormMenus } from "./ui";
 import { icon } from "./icons";
-import { api, withBase } from "./core-bridge";
+import { api, withBase } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 
 interface ShareState {

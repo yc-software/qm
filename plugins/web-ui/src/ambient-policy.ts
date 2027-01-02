@@ -1,5 +1,6 @@
 import { html, nothing, type TemplateResult } from "lit";
-import { api, isSharedScopeId } from "./core-bridge";
+import { isSharedScopeId } from "./core-bridge";
+import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { fieldSelect } from "./ui";
 import { reportHandledError } from "./browser-errors";
@@ -19,7 +20,7 @@ interface PolicyWire {
   };
 }
 
-const ambientPolicyState = {
+const initialAmbientPolicy = () => ({
   scope: null as string | null,
   loading: false,
   orders: "",
@@ -31,24 +32,15 @@ const ambientPolicyState = {
   notice: "",
   noticeKind: "" as "" | "saved" | "error",
   newBotId: "",
-};
+});
+const ambientPolicyState = initialAmbientPolicy();
 
 let loadSeq = 0;
 let redraw: () => void = () => {};
 
 export function resetAmbientPolicy(): void {
   loadSeq += 1;
-  ambientPolicyState.scope = null;
-  ambientPolicyState.loading = false;
-  ambientPolicyState.orders = "";
-  ambientPolicyState.ambientEnabled = null;
-  ambientPolicyState.bots = [];
-  ambientPolicyState.baseUpdatedAt = 0;
-  ambientPolicyState.dirty = false;
-  ambientPolicyState.saving = false;
-  ambientPolicyState.notice = "";
-  ambientPolicyState.noticeKind = "";
-  ambientPolicyState.newBotId = "";
+  Object.assign(ambientPolicyState, initialAmbientPolicy());
 }
 
 export async function loadAmbientPolicy(scopeId: string, onChange: () => void): Promise<void> {
@@ -177,7 +169,7 @@ export function ambientPolicySection(scopeId: string): TemplateResult | typeof n
       <div class="context-panel-heading">
         <div>
           <h2 class="context-panel-title" id="ambient-policy-title">Agent behavior</h2>
-          <p class="context-panel-copy">Choose what this project should notice and act on.</p>
+          <p class="context-panel-copy">Choose what this context should notice and act on.</p>
         </div>
       </div>
       <div class="ambient-group">

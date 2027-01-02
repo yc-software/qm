@@ -3,8 +3,8 @@ import { posix } from "node:path";
 import { shq } from "../util/shell.ts";
 import { swallowAs } from "../util/errors.ts";
 import { makeTar, parseTar } from "./tar.ts";
-import { DISPLACED_DIR_REL } from "../credentials/resident-paths.ts";
-import { proxyExportPrefix } from "./sandbox-env.ts";
+import { DISPLACED_DIR_REL, displacedPruneGlobs } from "../credentials/resident-paths.ts";
+import { proxyExportPrefix, WORKSPACE_BASENAME } from "./sandbox-env.ts";
 import { BLOB_TRANSFER_AUD, mintCapabilityToken } from "../auth/capability-token.ts";
 import { CAPABILITY_HEADER } from "../api/contract.ts";
 
@@ -20,6 +20,7 @@ import {
 } from "./sandbox.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
 import { personalScope } from "../types.ts";
+import type { TransferNetwork } from "./transfer-proxy.ts";
 
 export const tempPathBeside = (absPath: string): string =>
   posix.join(posix.dirname(absPath), `.qm-${randomBytes(8).toString("hex")}`);
@@ -54,6 +55,73 @@ export interface ExecFileOps {
   ): Promise<void>;
   listDir(handle: SandboxHandle, relDir: string): Promise<string[]>;
   removeDir(handle: SandboxHandle, relDir: string): Promise<void>;
+}
+
+const MISSING_RC = 44;
+const READ_CHUNK = 256 * 1024;
+const WRITE_CHUNK_B64 = 64 * 1024;
+
+export interface ExecByteFiles {
+  writeAbsBytes(id: string, absPath: string, data: Uint8Array): Promise<void>;
+  readAbsBytes(id: string, absPath: string): Promise<Uint8Array | null>;
+}
+
+export function createExecByteFiles(label: string, exec: ExecFileOpsDeps["exec"]): ExecByteFiles {
+  return {
+    async writeAbsBytes(id, absPath, data): Promise<void> {
+      const part = `${tempPathBeside(absPath)}.part`;
+      const b64 = Buffer.from(data).toString("base64");
+      const mk = await exec(id, `mkdir -p "$(dirname ${shq(absPath)})" && : > ${shq(part)}`, 60);
+      if (mk.code !== 0) throw new Error(`${label} write ${absPath}: mkdir failed (${mk.code}): ${mk.stderr}`);
+      try {
+        for (let i = 0; i < b64.length; i += WRITE_CHUNK_B64) {
+          const chunk = b64.slice(i, i + WRITE_CHUNK_B64);
+          const r = await exec(id, `printf %s ${shq(chunk)} | base64 -d >> ${shq(part)}`, 120);
+          if (r.code !== 0)
+            throw new Error(`${label} write ${absPath}: chunk ${i / WRITE_CHUNK_B64} failed (${r.code}): ${r.stderr}`);
+        }
+        const fin = await exec(
+          id,
+          `sz=$(wc -c < ${shq(part)}) && mv -f ${shq(part)} ${shq(absPath)} && printf %s "$sz"`,
+          60,
+        );
+        const written = Number.parseInt(fin.stdout.trim(), 10);
+        if (fin.code !== 0 || written !== data.length)
+          throw new Error(
+            `${label} write ${absPath} failed (rc=${fin.code}, ${written}/${data.length} bytes): ${fin.stderr}`,
+          );
+      } catch (e) {
+        await exec(id, `rm -f ${shq(part)}`, 60).catch(swallowAs(`${label}: write part cleanup`, undefined));
+        throw e;
+      }
+    },
+
+    async readAbsBytes(id, absPath): Promise<Uint8Array | null> {
+      const script =
+        `[ -e ${shq(absPath)} ] || exit ${MISSING_RC}; s=$(wc -c < ${shq(absPath)}) || exit 1; echo "$s"; ` +
+        `if [ "$s" -le ${READ_CHUNK} ]; then base64 < ${shq(absPath)}; fi`;
+      const r = await exec(id, script, 120);
+      if (r.code === MISSING_RC) return null;
+      if (r.code !== 0) throw new Error(`${label} read ${absPath} failed (${r.code}): ${r.stderr}`);
+      const nl = r.stdout.indexOf("\n");
+      const declared = Number.parseInt(r.stdout.slice(0, nl < 0 ? undefined : nl).trim(), 10);
+      if (!Number.isFinite(declared)) throw new Error(`${label} read ${absPath}: bad size (${r.stdout.slice(0, 40)})`);
+      const parts: Buffer[] = [];
+      if (declared <= READ_CHUNK) {
+        parts.push(Buffer.from(r.stdout.slice(nl + 1).replace(/\s+/g, ""), "base64"));
+      } else {
+        for (let i = 0; i < Math.ceil(declared / READ_CHUNK); i++) {
+          const chunk = `dd if=${shq(absPath)} bs=${READ_CHUNK} skip=${i} count=1 2>/dev/null | base64`;
+          const c = await exec(id, chunk, 120);
+          if (c.code !== 0) throw new Error(`${label} read ${absPath} chunk ${i} failed (${c.code}): ${c.stderr}`);
+          parts.push(Buffer.from(c.stdout.replace(/\s+/g, ""), "base64"));
+        }
+      }
+      const out = Buffer.concat(parts);
+      if (out.length !== declared) throw new Error(`${label} read ${absPath}: truncated (${out.length}/${declared})`);
+      return out;
+    },
+  };
 }
 
 const listFilesScript = (rootDir: string, rel: string): string =>
@@ -95,8 +163,6 @@ export function createExecFileOps({ label, exec, writeInline }: ExecFileOpsDeps)
     },
   };
 }
-
-const WORKSPACE_BASENAME = "workspace";
 
 function normalizeExportRelPath(path: string): string {
   const p = path.replace(/\\/g, "/").replace(/^\/+/, "");
@@ -177,10 +243,7 @@ export function createExecExport({
                 "-path './venv/*'",
                 `-path './${WORKSPACE_BASENAME}'`,
                 `-path './${WORKSPACE_BASENAME}/*'`,
-
-                `-path './${DISPLACED_DIR_REL}'`,
-                `-path './${DISPLACED_DIR_REL}/*'`,
-                `-path './${DISPLACED_DIR_REL}.*'`,
+                ...displacedPruneGlobs().map((glob) => `-path '${glob}'`),
               ]
             : [];
         const contentCachePrunes = exportOpts.keepContentCaches
@@ -238,10 +301,8 @@ interface ExecBlobStaging {
   stageOutAbs(handle: SandboxHandle, abs: string, timeoutSec?: number): Promise<string>;
 }
 
-export interface BlobStagingOptions {
+export interface BlobStagingOptions extends TransferNetwork {
   blobTransfer?: BlobTransferStore;
-  signingSecret?: string;
-  capabilitySecret?: string;
   apiBaseUrl?: string;
 }
 

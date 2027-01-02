@@ -150,6 +150,7 @@ export interface PgMigration {
 export interface PgQueryOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
+  jit?: false;
 }
 
 export interface TenantDb {
@@ -161,6 +162,7 @@ export interface TenantDb {
 export interface PgPool {
   pool(): Promise<Pool>;
   sessionPool(): Promise<Pool>;
+  listen(channel: string, receive: (payload: string) => void, resync: () => void): Promise<() => Promise<void>>;
   q(text: string, params?: unknown[], options?: PgQueryOptions): Promise<Rows>;
   query(text: string, params?: unknown[], options?: PgQueryOptions): Promise<{ rows: Rows; rowCount: number }>;
   forTenant(tenant: Tenant): TenantDb;
@@ -173,10 +175,11 @@ function tenantSettings(tenant: string | undefined): PgSetting[] {
   return tenant === undefined ? [] : [["qm.tenant_id", tenant]];
 }
 
-function querySettings(tenant: string | undefined, timeoutMs: number | undefined): PgSetting[] {
-  if (timeoutMs === undefined) return tenantSettings(tenant);
+function querySettings(tenant: string | undefined, { timeoutMs, jit }: PgQueryOptions): PgSetting[] {
+  const settings: PgSetting[] = [...tenantSettings(tenant), ...(jit === false ? [["jit", "off"] as PgSetting] : [])];
+  if (timeoutMs === undefined) return settings;
   if (!Number.isFinite(timeoutMs) || timeoutMs < 1) throw new Error("Query timeout must be a positive finite number");
-  return [...tenantSettings(tenant), ["statement_timeout", String(Math.round(timeoutMs))]];
+  return [...settings, ["statement_timeout", String(Math.round(timeoutMs))]];
 }
 
 function settingsQuery(settings: readonly PgSetting[]): { text: string; values: string[] } {
@@ -549,9 +552,10 @@ export function createPgPool(connectionString: string): PgPool {
     tenant: string | undefined,
     text: string,
     params: unknown[],
-    { signal, timeoutMs }: PgQueryOptions,
+    options: PgQueryOptions,
   ): Promise<{ rows: Rows; rowCount: number }> {
-    const settings = querySettings(tenant, timeoutMs);
+    const { signal } = options;
+    const settings = querySettings(tenant, options);
     const p = await pool();
     if (!signal && !settings.length) {
       const res = await p.query(text, params);
@@ -603,6 +607,15 @@ export function createPgPool(connectionString: string): PgPool {
       },
     };
   }
+  async function listen(
+    channel: string,
+    receive: (payload: string) => void,
+    resync: () => void,
+  ): Promise<() => Promise<void>> {
+    if (closed) throw new Error("Postgres store is closed");
+    const { subscribePostgresChannel } = await import("./postgres-listener.ts");
+    return subscribePostgresChannel(connectionString, channel, receive, resync);
+  }
   async function close(): Promise<void> {
     if (closed) return;
     closed = true;
@@ -611,5 +624,5 @@ export function createPgPool(connectionString: string): PgPool {
       sessionPoolP?.then((instance) => releasePool(connectionString, instance, "session")),
     ]);
   }
-  return { pool, sessionPool, q, query, forTenant, close };
+  return { pool, sessionPool, listen, q, query, forTenant, close };
 }

@@ -8,6 +8,7 @@ import {
   exchangeCode,
   fetchUserinfo,
   hostedDomainHint,
+  issuerUserinfo,
   resolvePrincipal,
   verifyIdToken,
   type OidcConfig,
@@ -37,7 +38,7 @@ test("pkcePair challenge is the S256 of the verifier", () => {
 });
 
 test("buildAuthorizeUrl carries code+PKCE+state+nonce", () => {
-  const u = new URL(buildAuthorizeUrl(cfg, { state: "ST", nonce: "NO", challenge: "CH" }));
+  const u = new URL(buildAuthorizeUrl({ ...cfg, expectedTeamId: "T1" }, { state: "ST", nonce: "NO", challenge: "CH" }));
   assert.equal(u.origin + u.pathname, "https://slack.com/openid/connect/authorize");
   assert.equal(u.searchParams.get("response_type"), "code");
   assert.equal(u.searchParams.get("client_id"), "123.456");
@@ -49,6 +50,7 @@ test("buildAuthorizeUrl carries code+PKCE+state+nonce", () => {
   assert.equal(u.searchParams.get("code_challenge_method"), "S256");
   assert.equal(u.searchParams.get("prompt"), null);
   assert.equal(u.searchParams.get("hd"), null);
+  assert.equal(u.searchParams.get("team"), "T1");
 });
 
 test("buildAuthorizeUrl forwards prompt and hosted-domain hints when configured", () => {
@@ -340,4 +342,15 @@ test("resolvePrincipal preserves deployment-only admission and fails closed for 
     })),
     { sub: "guest@partner.test", appOnly: true },
   );
+});
+
+test("a Microsoft sign-in counts its email as verified only when the token vouches for that same address", () => {
+  const microsoft = { issuer: "https://login.microsoftonline.com/0f2e7c64-5b1a-4d3e-9c8b-2a6f1e4d7b90/v2.0" };
+  const info = { sub: "s", email: "Ada@Contoso.com" };
+  const verified = (cfg: { issuer: string }, claims: Record<string, unknown>) =>
+    issuerUserinfo(cfg, claims, info).email_verified;
+  assert.equal(verified(microsoft, { email: "ada@contoso.com", xms_edov: true }), true);
+  assert.equal(verified(microsoft, { email: "ada@contoso.com" }), false);
+  assert.equal(verified(microsoft, { email: "eve@contoso.com", xms_edov: true }), false);
+  assert.equal(verified({ issuer: "https://slack.com" }, { email: "ada@contoso.com", xms_edov: true }), undefined);
 });

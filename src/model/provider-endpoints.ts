@@ -8,6 +8,11 @@ import { parseScopeId } from "../types.ts";
 
 export const MODEL_PROVIDERS = ["anthropic", "openai", "openrouter"] as const;
 export type ModelProvider = (typeof MODEL_PROVIDERS)[number];
+export const MODEL_PROVIDER_NAMES: Record<ModelProvider, string> = {
+  anthropic: "Anthropic",
+  openai: "OpenAI",
+  openrouter: "OpenRouter",
+};
 
 export function isModelProvider(value: unknown): value is ModelProvider {
   return typeof value === "string" && (MODEL_PROVIDERS as readonly string[]).includes(value);
@@ -26,6 +31,7 @@ export function gatewayRoot(url: string): string {
 }
 
 export interface ModelGatewayTransportConfig {
+  name?: string;
   url: string;
   apiKey: string;
   apiKeyHeader: string;
@@ -102,7 +108,6 @@ export type ModelRequestPurpose =
   | "memory_capture"
   | "memory_classification"
   | "persona_suggest"
-  | "persona_route"
   | "embedding"
   | "decision"
   | "browser"
@@ -168,7 +173,7 @@ export function modelGatewayRoute<T extends { id: string; baseUrl: string; api?:
   return {
     model: {
       ...model,
-      compat: { ...model.compat, sendSessionAffinityHeaders: true },
+      compat: { ...model.compat, sendSessionAffinityHeaders: true, allowedFallbackModels: undefined },
       baseUrl: isGatewayModelId(model.id)
         ? `${gatewayRoot(config.url)}${model.api === "anthropic-messages" ? "" : "/v1"}`
         : config.url,

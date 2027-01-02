@@ -13,10 +13,11 @@ import { createPostgresSessionStore } from "../src/sessions/postgres-session-sto
 import { ambientTenant } from "../src/tenants/context.ts";
 import { scopeId } from "../src/types.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { fakeToolContext } from "./support/agent-tools-fixtures.ts";
 import { testCore } from "./support/build-app.ts";
 
 test("ephemeral tools expose read-only memory/files/skills, scratch-only execute, and omit durable tools", () => {
-  const tools = createAgentTools({ current: null }, { ephemeral: true, controlTools: true });
+  const tools = createAgentTools({ current: fakeToolContext() }, { ephemeral: true, controlTools: true });
   const byName = new Map(tools.map((t) => [t.name, t]));
   for (const omitted of [
     "apps",
@@ -190,13 +191,13 @@ test("ephemeral capability tokens block control-plane writes", async () => {
     assert.equal(res.status, 403);
     const body = (await res.json()) as { error: string };
     assert.equal(body.error, "ephemeral_read_only");
-    const projRes = await fetch(`${url}/v1/projects`, {
+    const cronRes = await fetch(`${url}/v1/crons`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-agent-capability": token },
-      body: JSON.stringify({ name: "should not create" }),
+      body: JSON.stringify({ schedule: { everyMs: 60_000 }, task: "should not create" }),
     });
-    assert.equal(projRes.status, 403);
-    assert.equal(((await projRes.json()) as { error: string }).error, "ephemeral_read_only");
+    assert.equal(cronRes.status, 403);
+    assert.equal(((await cronRes.json()) as { error: string }).error, "ephemeral_read_only");
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

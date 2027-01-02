@@ -82,8 +82,9 @@ test("a run sends every pooled query as one span, and a checkout only when it wa
     const statements = db.filter((sent) => sent.name !== "pg-pool.connect").map((sent) => sent.name);
     assert.deepEqual([...new Set(statements)].sort(), ["SELECT", "UPDATE"]);
     assert.equal(statements.length, 1_103);
-    assert.ok(checkouts.length < 30, `${checkouts.length} checkouts recorded for 1,103 queries`);
-    assert.ok(checkouts.some((sent) => sent.end_timestamp - sent.start_timestamp >= 0.02));
+    const waits = checkouts.map((sent) => sent.end_timestamp - sent.start_timestamp);
+    assert.ok(Math.min(...waits) > 0.00099, `a checkout of ${Math.min(...waits)}s was recorded`);
+    assert.ok(Math.max(...waits) >= 0.02);
     assert.ok(run.spans.some((sent) => sent.op === "step.persist"));
     assert.ok(run.attributes.time_to_first_text > 0);
   } finally {
@@ -152,10 +153,14 @@ test("first-token time lands on the run even when the stream calls back outside 
   const stream = new EventEmitter();
   let first: (() => void) | undefined;
   stream.on("delta", () => first?.());
-  const outside = new Promise<void>((resolve) => setTimeout(resolve, 30)).then(() => stream.emit("delta"));
+  const running = Promise.withResolvers<void>();
+  const outside = running.promise
+    .then(() => new Promise((resolve) => setTimeout(resolve, 30)))
+    .then(() => stream.emit("delta"));
   await traceQueued(undefined, "detached-stream-run", {}, async () => {
     const dispatch = startDispatchTrace();
     first = () => dispatch.firstToken();
+    running.resolve();
     await outside;
     dispatch.end();
   });

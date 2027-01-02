@@ -137,10 +137,10 @@ that reads the file only through a native picker dialog won't see it.
 ## Routing a sign-in wall
 
 The person signs in THEMSELVES through the live view; the profile keeps them signed in
-afterwards. Reuse the task browser — it already holds the profile — and steer it to the wall with SKILL.md's shared `browse-nav.py`:
+afterwards. Reuse the task browser — it already holds the profile — and steer it to the wall with the skill's `browse-nav.py`:
 
 ```bash
-CDP_URL="$CDP_URL" /opt/browser-engine/venv/bin/python /tmp/browse-nav.py
+CDP_URL="$CDP_URL" /opt/browser-engine/venv/bin/python "<skill dir>/browse-nav.py"
 printf '%s\n' "$LIVE_VIEW"
 ```
 

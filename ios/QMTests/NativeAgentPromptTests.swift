@@ -193,10 +193,7 @@ final class NativeAgentPromptTests: XCTestCase {
     XCTAssertEqual(NativeAgentPromptProtocol.state(host)?.queuedRunReads, 0)
     NativeAgentPromptProtocol.failHistory(host)
     await chat.reconcileActivity(.init(runId: "next", queued: []))
-    for _ in 0..<500 {
-      if chat.latestPromptAt == 5000 { break }
-      try await Task.sleep(for: .milliseconds(10))
-    }
+    try await eventually { chat.latestPromptAt == 5000 }
     XCTAssertEqual(chat.activeRunID, "next")
     XCTAssertEqual(chat.latestPromptAt, 5000)
     XCTAssertTrue(NativeAgentBranch.current(finishedAgent, since: chat.latestPromptAt).isEmpty)

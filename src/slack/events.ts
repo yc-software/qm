@@ -16,17 +16,19 @@ import {
   parseMessageEvent,
   parseReactionEvent,
   slackBotName,
+  type SlackMessageEvent,
 } from "./payloads.ts";
 import type { AckGate } from "./deferred-ack.ts";
 import { slackMessageContent } from "./message-content.ts";
-import { isAllInternalRoom, type BotIdentity, type Directory } from "./directory.ts";
-import type { ActorAssertion } from "./identity.ts";
+import type { BotIdentity, Directory } from "./directory.ts";
+import type { ActorAssertion } from "../types.ts";
 import type { DenyResponder } from "./allow-from.ts";
-import { swallowAs } from "../util/errors.ts";
+import { swallow, swallowAs } from "../util/errors.ts";
 import type { Mirror } from "./mirror.ts";
 import type { TurnHandler } from "./turn-handler.ts";
 import { shouldMirrorMessage, isOwnSlackMessage, isOwnStatusEvent, isBotAuthored } from "./message-gating.ts";
 import { mentionsAny, writtenByAny } from "./message-gating.ts";
+import { createUnfurlWaiter } from "./unfurl-wait.ts";
 
 interface EventArgs {
   event: unknown;
@@ -81,6 +83,15 @@ export function registerSlackEvents(
   },
 ): void {
   const { handler, mirror, directory, ids, deduper, allowActor, denyResponder } = deps;
+  const unfurls = createUnfurlWaiter();
+  const contentOf = (m: Parameters<typeof unfurls.withUnfurls>[0], receivedAt: number) => {
+    const { text, files } = slackMessageContent(m);
+    return {
+      rawText: text,
+      files,
+      content: async () => slackMessageContent(await unfurls.withUnfurls(m, receivedAt)),
+    };
+  };
   const actorAllowed = async (client: any, userId: string | undefined): Promise<boolean> => {
     if (!allowActor) return true;
     if (!userId) return false;
@@ -109,7 +120,7 @@ export function registerSlackEvents(
         .catch(swallowAs("slack: deny reply", undefined));
     }
   };
-  const { dispatch, handleReactionEvent, botHasStakeInThread } = handler;
+  const { dispatch, handleReactionEvent, threadFollower } = handler;
   const { mirrorMessageEvent, mirrorDeletionEvent, present } = mirror;
   const { syncForUnseenGroup, forceDirectorySync } = directory;
   const eventIdentity = async (
@@ -131,14 +142,42 @@ export function registerSlackEvents(
           },
         };
       }
-    } catch {
-      return { userId: event.bot_id };
+    } catch (err) {
+      swallow(`slack: bots.info ${event.bot_id}`, err);
     }
     return { userId: event.bot_id };
   };
+  const dispatchMessage = (
+    client: any,
+    eventId: string | undefined,
+    m: SlackMessageEvent,
+    identity: Awaited<ReturnType<typeof eventIdentity>>,
+    turn: { kind: "dm" | "channel"; receivedAt: number; ackGate: AckGate | undefined; unprompted?: true },
+  ) =>
+    dispatch(
+      dedupeKey({ event_id: eventId, client_msg_id: m.client_msg_id, channel: m.channel, ts: m.ts }),
+      {
+        kind: turn.kind,
+        channel: m.channel,
+        userId: identity.userId,
+        ...(identity.actor ? { actor: identity.actor } : {}),
+        subtype: m.subtype ?? "",
+        ...(m.bot_id ? { botId: m.bot_id } : {}),
+        ...(slackBotName(m) ? { authorName: slackBotName(m) } : {}),
+        ...contentOf(m, turn.receivedAt),
+        threadTs: m.thread_ts,
+        ts: m.ts,
+        ...(turn.unprompted ? { unprompted: true } : {}),
+        ...(isBotAuthored(m) ? { botAuthored: true } : {}),
+        message: m,
+        ackGate: turn.ackGate,
+      },
+      client,
+    );
 
   app.event("app_mention", async ({ event, body, client, context }: EventArgs) => {
     try {
+      const receivedAt = performance.now();
       const e = parseMessageEvent(event);
       if (!shouldProcessMessage(e, ids.botUserId, ids.ownBotId)) return;
       const identity = await eventIdentity(client, e);
@@ -152,33 +191,11 @@ export function registerSlackEvents(
         });
         return;
       }
-      const key = dedupeKey({
-        event_id: parseEventId(body),
-        client_msg_id: e.client_msg_id,
-        channel: e.channel,
-        ts: e.ts,
+      await dispatchMessage(client, parseEventId(body), e, identity, {
+        kind: "channel",
+        receivedAt,
+        ackGate: context.ackGate,
       });
-      const content = slackMessageContent(e);
-      await dispatch(
-        key,
-        {
-          kind: "channel",
-          channel: e.channel,
-          userId: identity.userId,
-          ...(identity.actor ? { actor: identity.actor } : {}),
-          rawText: content.text,
-          subtype: e.subtype ?? "",
-          ...(e.bot_id ? { botId: e.bot_id } : {}),
-          ...(slackBotName(e) ? { authorName: slackBotName(e) } : {}),
-          files: content.files,
-          threadTs: e.thread_ts,
-          ts: e.ts,
-          ...(isBotAuthored(e) ? { botAuthored: true } : {}),
-          message: e,
-          ackGate: context.ackGate,
-        },
-        client,
-      );
     } catch (error) {
       context.ackGate?.failed("Slack mention processing failed");
       throw error;
@@ -187,7 +204,9 @@ export function registerSlackEvents(
 
   app.message(async ({ message, body, client, context }: MessageArgs) => {
     try {
+      const receivedAt = performance.now();
       const m = parseMessageEvent(message);
+      if (m.subtype === "message_changed" && m.message) unfurls.delivered(m.channel, m.message);
       if (isOwnStatusEvent(m, ids.botUserId, ids.ownBotId)) return;
       if (
         m.channel &&
@@ -221,8 +240,7 @@ export function registerSlackEvents(
         });
       }
       if (m.subtype === "message_changed" && m.message?.subtype === "tombstone" && m.message.ts && m.channel) {
-        const type = m.channel_type;
-        if (type === "channel" || type === "group" || type === "mpim" || type === "im")
+        if (knownChannelType(m.channel_type))
           await mirrorDeletionEvent(client, { container: m.channel, ts: m.message.ts });
         return;
       }
@@ -258,10 +276,9 @@ export function registerSlackEvents(
         return;
       }
       if (m.subtype === "message_deleted" && m.deleted_ts) {
-        const type = m.channel_type;
         const prev = m.previous_message;
         const selfDelete = Boolean(prev && isOwnSlackMessage(prev, ids.botUserId, ids.ownBotId));
-        if (m.channel && (type === "channel" || type === "group" || type === "mpim" || type === "im"))
+        if (m.channel && knownChannelType(m.channel_type))
           await mirrorDeletionEvent(client, {
             container: m.channel,
             ts: m.deleted_ts,
@@ -280,85 +297,33 @@ export function registerSlackEvents(
       }
 
       if (m.channel_type === "im") {
-        const identity = await eventIdentity(client, m);
-        const key = dedupeKey({
-          event_id: eventId,
-          client_msg_id: m.client_msg_id,
-          channel: m.channel,
-          ts: m.ts,
-        });
-        const content = slackMessageContent(m);
-        await dispatch(
-          key,
-          {
-            kind: "dm",
-            channel: m.channel,
-            userId: identity.userId,
-            ...(identity.actor ? { actor: identity.actor } : {}),
-            ...(m.bot_id ? { botId: m.bot_id } : {}),
-            ...(slackBotName(m) ? { authorName: slackBotName(m) } : {}),
-            rawText: content.text,
-            subtype: m.subtype ?? "",
-            files: content.files,
-            threadTs: m.thread_ts,
-            ts: m.ts,
-            ...(isBotAuthored(m) ? { botAuthored: true } : {}),
-            message: m,
-            ackGate,
-          },
-          client,
-        );
+        await dispatchMessage(client, eventId, m, await eventIdentity(client, m), { kind: "dm", receivedAt, ackGate });
         return;
       }
 
-      if (m.channel_type === "channel" || m.channel_type === "group" || m.channel_type === "mpim") {
+      if (knownChannelType(m.channel_type)) {
         if (m.channel_type === "mpim" && m.channel) syncForUnseenGroup(client, m.channel);
         const threadReply = isThreadReply(m);
         const isMention = mentionsBot(m.text ?? "", ids.botUserId);
         const others = deps.siblings?.() ?? [];
         const notOurs = isMention || mentionsAny(others, m.text ?? "") || writtenByAny(others, m);
         const threadTs = m.thread_ts;
-        const willDispatch = Boolean(
-          threadReply && !notOurs && threadTs && (await botHasStakeInThread(client, m.channel, threadTs, m.ts)),
-        );
-        await mirrorMessageEvent(m, client, willDispatch ? { handled: true } : {});
-        if (!threadReply) return;
-        if (notOurs) return;
-        if (!willDispatch) {
+        const follower =
+          threadReply && !notOurs && threadTs ? await threadFollower(client, m.channel, threadTs, m.ts) : undefined;
+        await mirrorMessageEvent(m, client, follower ? { ambientClaimed: true } : {});
+        if (!threadReply || notOurs || follower === "sibling") return;
+        if (!follower) {
           console.error(
             `[slack-plugin] thread-follow skipped: no bot stake detected in thread ch=${m.channel} thread_ts=${m.thread_ts} ts=${m.ts}`,
           );
           return;
         }
-        const key = dedupeKey({
-          event_id: eventId,
-          client_msg_id: m.client_msg_id,
-          channel: m.channel,
-          ts: m.ts,
+        await dispatchMessage(client, eventId, m, await eventIdentity(client, m), {
+          kind: "channel",
+          receivedAt,
+          ackGate,
+          unprompted: true,
         });
-        const identity = await eventIdentity(client, m);
-        const content = slackMessageContent(m);
-        await dispatch(
-          key,
-          {
-            kind: "channel",
-            channel: m.channel,
-            userId: identity.userId,
-            ...(identity.actor ? { actor: identity.actor } : {}),
-            ...(m.bot_id ? { botId: m.bot_id } : {}),
-            ...(slackBotName(m) ? { authorName: slackBotName(m) } : {}),
-            rawText: content.text,
-            subtype: m.subtype ?? "",
-            files: content.files,
-            threadTs: m.thread_ts,
-            ts: m.ts,
-            unprompted: true,
-            ...(isBotAuthored(m) ? { botAuthored: true } : {}),
-            message: m,
-            ackGate,
-          },
-          client,
-        );
       }
     } catch (error) {
       context.ackGate?.failed("Slack message processing failed");
@@ -375,8 +340,7 @@ export function registerSlackEvents(
         const channel = e.channel;
         await (async () => {
           const allowed =
-            (await deps.externalParticipantsEnabled()) ||
-            (await isAllInternalRoom(directory, client, channel, { authz: "history-backfill" }));
+            (await deps.externalParticipantsEnabled()) || (await directory.isAllInternalRoom(client, channel));
           if (allowed) await deps.backfillHistory!(client, channel);
         })().catch(swallowAs("slack: backfill history on bot join", undefined));
       }
@@ -434,4 +398,8 @@ export function registerSlackEvents(
     if (reaction.user === ids.botUserId) return;
     await handleReactionEvent(reaction, parseEventId(body), client, false);
   });
+}
+
+function knownChannelType(type: string | undefined): boolean {
+  return type === "channel" || type === "group" || type === "mpim" || type === "im";
 }

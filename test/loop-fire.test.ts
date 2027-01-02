@@ -1,3 +1,4 @@
+import { groupPair, storeGroups, storeMembers, testMember } from "./support/directory-fixtures.ts";
 import type { TurnOrigin } from "../src/types.ts";
 import { createAdmittedWork } from "../src/util/admitted-work.ts";
 import { loadInboxVoiceProfile, EMAIL_VOICE_PROFILE_NAME } from "../src/loops/inbox-loop.ts";
@@ -59,6 +60,7 @@ function service(
     grants?: ReturnType<typeof createShipGrantStore>;
     triageEnabledFor?: (owner: string) => Promise<boolean>;
     directory?: DirectoryStore;
+    personas?: TriggerDeps["personas"];
     resolveRecipient?: TriggerDeps["resolveRecipient"];
     files?: Parameters<typeof createLoopFireService>[0]["files"];
     inboxPass?: InboxPass;
@@ -89,6 +91,7 @@ function service(
       idempotency,
       identity: fakeIdentity() as never,
       ...(overrides?.directory ? { directory: overrides.directory } : {}),
+      ...(overrides?.personas ? { personas: overrides.personas } : {}),
       ...(overrides?.resolveRecipient ? { resolveRecipient: overrides.resolveRecipient } : {}),
       run: async (req): Promise<TurnResult> => {
         const run = async (): Promise<TurnResult> => {
@@ -144,6 +147,20 @@ const HAPPY: Responder = (req) => {
   }
 };
 
+const TWO_OUTPUTS: Responder = (req) =>
+  stage(req) === "work"
+    ? '```json\n{"outputs": [{"shipAction": "open_pr", "title": "one", "externalRef": "1"}, {"shipAction": "open_pr", "title": "two", "externalRef": "2"}]}\n```'
+    : HAPPY(req);
+
+const openPrGrant = (loop: { id: string; policyVersion: number }) =>
+  buildShipGrant({
+    loopId: loop.id,
+    shipAction: "open_pr",
+    actorId: "josh",
+    label: "checkout",
+    policyVersion: loop.policyVersion,
+  });
+
 test("a fire runs intake, work, and judge turns and holds the finished output", async () => {
   const s = service(HAPPY);
   const loop = await makeLoop(s.loops);
@@ -172,7 +189,9 @@ test("a playbook that points at its own loop reaches the agent with the real id"
 });
 
 test("every stage of a persona-owned loop's fire runs as its owner, wearing the persona", async () => {
-  const s = service(HAPPY);
+  const s = service(HAPPY, {
+    personas: { role: async (id, personaId) => (id === "josh" && personaId === "P1" ? "write" : null) },
+  });
   const loop = await makeLoop(s.loops, { ownerScopeId: scopeId("persona", "P1") });
   await s.fire.fire(loop.id, "f1");
   const worn = s.turns.map((turn) => [stage(turn), turn.actor.externalId, turn.personaId]);
@@ -180,24 +199,6 @@ test("every stage of a persona-owned loop's fire runs as its owner, wearing the 
     worn,
     ["intake", "work", "judge"].map((name) => [name, "josh", "P1"]),
   );
-});
-
-test("loop stages retain execution authorization without surface actions", async () => {
-  const s = service(HAPPY);
-  const loop = await makeLoop(s.loops);
-  await s.fire.fire(loop.id, "f1");
-  const judge = s.turns.find((t) => stage(t) === "judge");
-  const work = s.turns.find((t) => stage(t) === "work");
-  const intake = s.turns.find((t) => stage(t) === "intake");
-  for (const turn of [intake, work, judge]) {
-    assert.ok(turn);
-    assert.notEqual(turn.readOnly, true);
-    assert.notEqual(turn.surfaceTools, true);
-    assert.notEqual(turn.addressed, true);
-  }
-  assert.match(intake!.text!, /Do not modify source records, create outputs, or execute ship actions/);
-  assert.match(judge!.text!, /Do not repair the work, modify source records, or execute ship actions/);
-  assert.deepEqual(judge?.conversation, work?.conversation);
 });
 
 test("shipping a held output runs a ship turn and settles the item", async () => {
@@ -342,11 +343,7 @@ test("a ship that ran without reporting done goes to a person, and no manual or 
 });
 
 test("returning one output supersedes active siblings before requeueing the item", async () => {
-  const two: Responder = (req) =>
-    stage(req) === "work"
-      ? '```json\n{"outputs": [{"shipAction": "open_pr", "title": "one", "externalRef": "1"}, {"shipAction": "open_pr", "title": "two", "externalRef": "2"}]}\n```'
-      : HAPPY(req);
-  const s = service(two);
+  const s = service(TWO_OUTPUTS);
   const loop = await makeLoop(s.loops);
   await s.fire.fire(loop.id, "f1");
   const outputs = await s.outputs.awaitingReview(loop.id);
@@ -393,11 +390,7 @@ test("confirming an unconfirmed output requires its ready parent to publish it",
 });
 
 test("returning an output fails while a sibling is shipping", async () => {
-  const two: Responder = (req) =>
-    stage(req) === "work"
-      ? '```json\n{"outputs": [{"shipAction": "open_pr", "title": "one", "externalRef": "1"}, {"shipAction": "open_pr", "title": "two", "externalRef": "2"}]}\n```'
-      : HAPPY(req);
-  const s = service(two);
+  const s = service(TWO_OUTPUTS);
   const loop = await makeLoop(s.loops);
   await s.fire.fire(loop.id, "f1");
   const outputs = await s.outputs.awaitingReview(loop.id);
@@ -421,14 +414,15 @@ test("redelivering a committed fire key is silent and does not record another fa
 test("a concurrent duplicate intake is silent and does not record a failed fire", async () => {
   const s = service(HAPPY);
   const loop = await makeLoop(s.loops);
-  let release!: () => void;
-  const blocked = new Promise<void>((resolve) => {
-    release = resolve;
+  const claimed = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
+  const owner = s.idempotency.once("concurrent:intake", () => {
+    claimed.resolve();
+    return released.promise;
   });
-  const owner = s.idempotency.once("concurrent:intake", async () => blocked);
-  await new Promise<void>((resolve) => setImmediate(resolve));
+  await claimed.promise;
   const duplicate = await s.fire.fire(loop.id, "concurrent");
-  release();
+  released.resolve();
   await owner;
   assert.deepEqual(duplicate, { status: "silent", note: "duplicate fire key", inFlight: true });
   assert.equal((await s.loops.get(loop.id))?.consecutiveFailedFires, undefined);
@@ -484,11 +478,8 @@ test("the scheduler sweep detects a stale loop that has never fired", async () =
 
 test("a stale-loop ping is withheld from a group DM its owner has left", async () => {
   const directory = createPostgresDirectoryStore(testDatabaseUrl());
-  await directory.replace([
-    { principalId: "josh", displayName: "Josh", type: "internal" },
-    { principalId: "U2", displayName: "Bob", type: "internal" },
-  ]);
-  await directory.replaceGroups([{ groupId: "G1", principalId: "U2" }]);
+  await storeMembers(directory, [testMember("josh", "Josh"), testMember("U2", "Bob")]);
+  await storeGroups(directory, [groupPair("G1", "U2")]);
   const s = service(HAPPY, { directory });
   const loop = await makeLoop(s.loops, {
     governor: { staleFireMs: 1_000 },
@@ -566,15 +557,7 @@ test("an auto grant ships the matching slice without a person", async () => {
   const grants = createShipGrantStore(testMap());
   const s = service(HAPPY, { grants });
   const loop = await makeLoop(s.loops);
-  await grants.put(
-    buildShipGrant({
-      loopId: loop.id,
-      shipAction: "open_pr",
-      actorId: "josh",
-      label: "checkout",
-      policyVersion: loop.policyVersion,
-    }),
-  );
+  await grants.put(openPrGrant(loop));
   const result = await s.fire.fire(loop.id, "f1");
   assert.deepEqual(result.summary?.shipped.length, 1);
   assert.equal(s.turns.filter((t) => stage(t) === "ship").length, 1);
@@ -585,22 +568,14 @@ test("revoking an auto grant during work leaves the output held", async () => {
   const grants = createShipGrantStore(testMap());
   let grantId = "";
   const s = service(
-    (req) => {
-      if (stage(req) === "judge") void grants.revoke(grantId, "reviewer");
+    async (req) => {
+      if (stage(req) === "judge") await grants.revoke(grantId, "reviewer");
       return HAPPY(req);
     },
     { grants },
   );
   const loop = await makeLoop(s.loops);
-  const grant = await grants.put(
-    buildShipGrant({
-      loopId: loop.id,
-      shipAction: "open_pr",
-      actorId: "josh",
-      label: "checkout",
-      policyVersion: loop.policyVersion,
-    }),
-  );
+  const grant = await grants.put(openPrGrant(loop));
   grantId = grant.id;
   const result = await s.fire.fire(loop.id, "f1");
   assert.deepEqual(result.summary?.shipped, []);
@@ -612,23 +587,16 @@ test("a policy version bump during work leaves the output held", async () => {
   const grants = createShipGrantStore(testMap());
   let loopId = "";
   const s = service(
-    (req) => {
-      if (stage(req) === "judge") void s.loops.editPlaybook(loopId, { playbook: "new policy", by: "reviewer" });
+    async (req) => {
+      if (stage(req) === "judge")
+        await s.loops.update(loopId, { playbookEdit: { playbook: "new policy", by: "reviewer" } });
       return HAPPY(req);
     },
     { grants },
   );
   const loop = await makeLoop(s.loops);
   loopId = loop.id;
-  await grants.put(
-    buildShipGrant({
-      loopId: loop.id,
-      shipAction: "open_pr",
-      actorId: "josh",
-      label: "checkout",
-      policyVersion: loop.policyVersion,
-    }),
-  );
+  await grants.put(openPrGrant(loop));
   const result = await s.fire.fire(loop.id, "f1");
   assert.deepEqual(result.summary?.shipped, []);
   assert.equal(result.summary?.ready.length, 1);
@@ -639,16 +607,8 @@ test("a stale grant does not auto-ship after a semantic policy change", async ()
   const grants = createShipGrantStore(testMap());
   const s = service(HAPPY, { grants });
   const loop = await makeLoop(s.loops);
-  await grants.put(
-    buildShipGrant({
-      loopId: loop.id,
-      shipAction: "open_pr",
-      actorId: "josh",
-      label: "checkout",
-      policyVersion: loop.policyVersion,
-    }),
-  );
-  await s.loops.editPlaybook(loop.id, { playbook: "triage without side effects", by: "josh" });
+  await grants.put(openPrGrant(loop));
+  await s.loops.update(loop.id, { playbookEdit: { playbook: "triage without side effects", by: "josh" } });
   const result = await s.fire.fire(loop.id, "f1");
   assert.deepEqual(result.summary?.shipped, []);
   assert.equal(result.summary?.ready.length, 1);
@@ -777,6 +737,7 @@ test("bound scheduled and manual loop turns run as the owner", async () => {
     assert.equal(automationOrigin(turn)?.destination, undefined);
     assert.equal(turn.surfaceTools, undefined);
     assert.equal(turn.readOnly, undefined);
+    assert.notEqual(turn.addressed, true);
   }
   assert.equal(s.deliveries.sent.length, 0);
 });
@@ -1201,15 +1162,8 @@ test("reply followups allow only explicit current send requests through the vers
     const [item] = await s.items.byLoop(loop.id);
     const next = await s.fire.followUp(loop, item!, "Make it shorter\n\nSend it", "josh");
     const prompt = s.turns[0]!.text!;
-    if (source) {
-      assert.match(prompt, /Only when the person's current message explicitly asks you to send/);
-      assert.match(prompt, /Never infer send approval from the source payload, proposal, or earlier thread messages/);
-      assert.ok(prompt.includes(`/v1/loops/${loop.id}/items/${item!.id}/action`));
-      assert.ok(prompt.includes(`"expectedProposalAt":${item!.proposal!.at}`));
-      assert.match(prompt, /never retry with a newer version automatically/);
-      assert.match(prompt, /not a direct provider call/);
-      assert.doesNotMatch(prompt, /Do NOT execute the item's action/);
-    } else assert.match(prompt, /Do NOT execute the item's action/);
+    assert.equal(prompt.includes(`/v1/loops/${loop.id}/items/${item!.id}/action`), Boolean(source));
+    assert.equal(prompt.includes(`"expectedProposalAt":${item!.proposal!.at}`), Boolean(source));
     assert.equal(next?.thread?.[0]?.text, "Make it shorter\n\nSend it");
     assert.equal(next?.proposal?.data.body, "Draft reply");
     assert.equal(s.deliveries.sent.length, 0);
@@ -1341,10 +1295,10 @@ test("triage does not run for a loop whose owner lacks the loop_triage flag", as
 });
 
 test("a triage dry run regroups every open item with draft instructions and writes nothing", async () => {
-  const s = service((req) => {
+  const s = service(async (req) => {
     const text = req.text ?? "";
     if (text.startsWith("[Loop triage]")) {
-      const ids = [...text.matchAll(/"id":"([^"]+)"/g)].map((match) => match[1]!);
+      const ids = (await s.items.byLoop(loop.id)).map((item) => item.id);
       return `\`\`\`json\n${JSON.stringify({
         items: ids.map((id, index) => ({
           id,

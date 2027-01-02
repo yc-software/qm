@@ -62,7 +62,7 @@ final class NativeVoiceTests: XCTestCase {
     XCTAssertNil(model.error)
   }
 
-  func testCaptionsDeduplicateAndStayBounded() {
+  func testCaptionsDeduplicate() {
     var transcript = NativeVoiceTranscript()
     for index in 0..<250 {
       let event: [String: Any] = [
@@ -72,7 +72,7 @@ final class NativeVoiceTests: XCTestCase {
       XCTAssertTrue(transcript.append(event))
       XCTAssertFalse(transcript.append(event))
     }
-    XCTAssertEqual(transcript.fragments.count, 200)
+    XCTAssertEqual(transcript.fragments.count, 250)
     XCTAssertEqual(transcript.fragments.first?.role, "You")
   }
   func testTranscriptGroupsWordsAndKeepsOverlappingSpeakersIndependent() {
@@ -290,10 +290,7 @@ final class NativeVoiceTests: XCTestCase {
       task.cancel()
       model.finish()
     }
-    for _ in 0..<100 {
-      if model.taskStatus == "Verified result" { break }
-      try await Task.sleep(for: .milliseconds(5))
-    }
+    try await eventually { model.taskStatus == "Verified result" }
     XCTAssertEqual(model.taskStatus, "Verified result")
     let sections = model.transcript.sections
     guard sections.map(\.isActivity) == [true, false] else {
@@ -318,10 +315,7 @@ final class NativeVoiceTests: XCTestCase {
     func working() -> Bool {
       model.transcript.sections.last.map { $0.status == .working && !$0.items.isEmpty } ?? false
     }
-    for _ in 0..<100 where !working() {
-      try await Task.sleep(for: .milliseconds(5))
-    }
-    XCTAssertTrue(working())
+    try await eventually { working() }
     model.finish()
     XCTAssertEqual(model.transcript.sections.map(\.status), [nil])
   }
@@ -408,14 +402,14 @@ final class NativeVoiceTests: XCTestCase {
       client: APIClient(baseURL: URL(string: "https://voice.example")!), conversation: nil)
     model.connected = true
     defer { model.finish() }
-    var bridge = NativeVoiceBridge()
+    let bridge = NativeVoiceBridge()
     model.interruptAudio(AVAudioSession.InterruptionType.began.rawValue)
     bridge.say("Verified result", delegation: "d1")
     XCTAssertFalse(model.canSpeak)
     XCTAssertTrue(bridge.takeOutgoing(canSend: model.canSpeak).isEmpty)
     model.interruptAudio(AVAudioSession.InterruptionType.ended.rawValue)
     XCTAssertTrue(bridge.takeOutgoing(canSend: model.canSpeak).isEmpty)
-    model.toggleMute()
+    model.setMuted(!model.muted)
     XCTAssertTrue(model.canSpeak)
     XCTAssertEqual(bridge.takeOutgoing(canSend: model.canSpeak).count, 1)
     XCTAssertTrue(bridge.takeOutgoing(canSend: model.canSpeak).isEmpty)

@@ -2,14 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { harness, runtimeConfig, settle, SESSION } from "./deep-link-boot-fixture.ts";
 
-const project = {
-  id: "p1",
-  name: "Launch",
-  ownerId: "tester",
-  memberIds: ["tester"],
-  scopeId: "group:web-project-p1",
-  members: [{ principalId: "tester", displayName: "Tester" }],
-};
+const groupScope = "group:G1";
 const tester = { principalId: "tester", displayName: "Tester", owner: true };
 const josh = { principalId: "josh", scopeId: "personal:josh", displayName: "Josh Smith", type: "internal" };
 const maya = {
@@ -18,10 +11,10 @@ const maya = {
   displayName: "Maya Ortiz",
   type: "internal",
 };
-const inProject = {
-  id: "sess-project",
-  threadRef: "web:tester:project",
-  scopeId: project.scopeId,
+const inGroup = {
+  id: "sess-group",
+  threadRef: "web:tester:group",
+  scopeId: groupScope,
   title: "Plan",
   type: "group" as const,
   createdAt: 1,
@@ -37,7 +30,14 @@ test("a colleague picked with @ is added to the chat when the message is sent", 
     session: personal,
     contexts: [
       { scopeId: SESSION.scopeId, kind: "personal", name: null, sessionCount: 1, lastActivityAt: null },
-      { scopeId: project.scopeId, kind: "group", name: project.name, sessionCount: 1, lastActivityAt: null, project },
+      {
+        scopeId: groupScope,
+        kind: "group",
+        name: "Launch",
+        sessionCount: 1,
+        lastActivityAt: null,
+        groupMembers: [{ principalId: "alex", displayName: "Alex" }],
+      },
     ],
     api: (path, init) => {
       if (path.startsWith("/api/runtime-config"))
@@ -49,9 +49,9 @@ test("a colleague picked with @ is added to the chat when the message is sent", 
       if (path.startsWith("/api/directory/suggested")) return Response.json({ matches: [maya] });
       const shared = path.endsWith("/participants");
       const members = init?.method === "POST" ? [tester, josh] : [tester];
-      if (shared && path.includes(inProject.id))
-        return Response.json({ chat: { scopeId: project.scopeId, members, canAdd: false, canRemove: false } });
-      for (const session of [personal, started, inProject])
+      if (shared && path.includes(inGroup.id))
+        return Response.json({ chat: { scopeId: groupScope, members, canAdd: false, canRemove: false } });
+      for (const session of [personal, started, inGroup])
         if (path.startsWith(`/api/sessions/${session.id}`) && init?.method !== "POST" && !shared)
           return Response.json({ session, items: [], approvals: [] });
       if (init?.method === "POST" && !path.endsWith("/next-prompt")) {
@@ -124,7 +124,7 @@ test("a colleague picked with @ is added to the chat when the message is sent", 
     });
 
     await t.test("sending asks before adding them: Escape backs out, and they can be left out", async () => {
-      await h.openSession(inProject);
+      await h.openSession(inGroup);
       await h.openSession(personal);
       await settle(() => Boolean(document.querySelector(".members-button")));
       assert.match(document.querySelector(".members-button")?.getAttribute("aria-label") ?? "", /^1 member\./);
@@ -151,7 +151,7 @@ test("a colleague picked with @ is added to the chat when the message is sent", 
     });
 
     await t.test("in a private chat they join the same chat", async () => {
-      await h.openSession(inProject);
+      await h.openSession(inGroup);
       await h.openSession(personal);
       await pick();
       await submit();
@@ -178,8 +178,8 @@ test("a colleague picked with @ is added to the chat when the message is sent", 
       ]);
     });
 
-    await t.test("a project chat offers nobody: its people come from the project", async () => {
-      await h.openSession(inProject);
+    await t.test("a fixed group chat offers nobody: its people come from the group", async () => {
+      await h.openSession(inGroup);
       await settle(() => Boolean(document.querySelector(".members-button")));
       await type();
       await new Promise((resolve) => setTimeout(resolve, 50));
