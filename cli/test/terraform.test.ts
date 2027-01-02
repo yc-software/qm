@@ -226,14 +226,14 @@ test("the deploy role can inspect optional secret metadata without reading unman
   assert.match(manage, /aws_secretsmanager_secret\.contract/);
 });
 
-test("the deploy role can run and inspect only stack-scoped deployment canaries", () => {
-  const run = sid("RunDeploymentCanaries");
+test("the deploy role can run and inspect only stack-scoped core one-off tasks", () => {
+  const run = sid("RunCoreOneOffTasks");
   assert.match(run, /ecs:RunTask/);
   assert.match(run, /task-definition\/\$\{var\.services\["core"\]\.ecs_service\}:\*/);
   assert.match(run, /"ecs:cluster"\s*=\s*aws_ecs_cluster\.this\.arn/);
   assert.doesNotMatch(run, /Resource\s*= "\*"/);
 
-  const inspect = sid("InspectDeploymentCanaries");
+  const inspect = sid("InspectCoreOneOffTasks");
   assert.match(inspect, /ecs:DescribeTasks/);
   assert.match(inspect, /task\/\$\{var\.cluster_name\}\/\*/);
   assert.doesNotMatch(inspect, /Resource\s*= "\*"/);
@@ -354,7 +354,7 @@ test("terraform derives account-scoped infrastructure coordinates", () => {
   );
   assert.match(
     mainTf,
-    /"token\.actions\.githubusercontent\.com:sub" = compact\(\[[\s\S]*\$\{local\.github_subject_prefix\}:ref:\$\{var\.github_ref\}[\s\S]*\]\)/,
+    /"token\.actions\.githubusercontent\.com:sub" = \[var\.github_environment != "" \? [^\n]* : "\$\{local\.github_subject_prefix\}:ref:\$\{var\.github_ref\}"\]/,
   );
 });
 
@@ -457,7 +457,8 @@ test("AWS module reuses account OIDC, guards account and passes configured task 
   assert.match(mainTf, /Sid\s*= "InspectGithubOidcProvider"[\s\S]*iam:GetOpenIDConnectProvider/);
   assert.match(mainTf, /"lambda:RunMicrovm"[\s\S]*"lambda:CreateMicrovmAuthToken"/);
   assert.match(mainTf, /"lambda:ListMicrovmImages"/);
-  assert.match(mainTf, /resource "aws_iam_role" "microvm_build"[\s\S]*lambda\.amazonaws\.com[\s\S]*sts:TagSession/);
+  assert.match(mainTf, /resource "aws_iam_role" "microvm_build" \{\n.*\n\s*assume_role_policy\s*= local\.lambda_trust/);
+  assert.match(mainTf, /lambda_trust\s*= jsonencode\(.*lambda\.amazonaws\.com.*sts:TagSession/);
   assert.match(mainTf, /deployment\/microvm-images\/\*/);
   assert.match(
     mainTf,

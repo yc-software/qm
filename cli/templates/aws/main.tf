@@ -39,6 +39,8 @@ locals {
     [local.default_execution_role_arn],
     [for service in values(var.services) : service.execution_role_arn],
   )))
+  ecs_tasks_trust       = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Principal = { Service = "ecs-tasks.amazonaws.com" }, Action = "sts:AssumeRole" }] })
+  lambda_trust          = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Principal = { Service = "lambda.amazonaws.com" }, Action = ["sts:AssumeRole", "sts:TagSession"] }] })
   github_subject_prefix = var.github_subject_prefix != "" ? var.github_subject_prefix : "repo:${var.github_repository}"
 }
 
@@ -172,7 +174,7 @@ resource "aws_service_discovery_private_dns_namespace" "this" {
 
 resource "aws_iam_role" "task_execution" {
   name               = "${var.cluster_name}-task-execution"
-  assume_role_policy = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Principal = { Service = "ecs-tasks.amazonaws.com" }, Action = "sts:AssumeRole" }] })
+  assume_role_policy = local.ecs_tasks_trust
   tags               = local.tags
 }
 
@@ -195,13 +197,13 @@ resource "aws_iam_role_policy" "task_secrets" {
 
 resource "aws_iam_role" "task" {
   name               = "${var.cluster_name}-task"
-  assume_role_policy = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Principal = { Service = "ecs-tasks.amazonaws.com" }, Action = "sts:AssumeRole" }] })
+  assume_role_policy = local.ecs_tasks_trust
   tags               = local.tags
 }
 
 resource "aws_iam_role" "core_task" {
   name               = "${var.cluster_name}-core-task"
-  assume_role_policy = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Principal = { Service = "ecs-tasks.amazonaws.com" }, Action = "sts:AssumeRole" }] })
+  assume_role_policy = local.ecs_tasks_trust
   tags               = local.tags
 }
 
@@ -227,7 +229,7 @@ resource "aws_iam_role_policy_attachment" "ecs_load_balancer" {
 resource "aws_iam_role" "assume_role_task" {
   for_each           = local.managed_assume_role_services
   name               = "${var.cluster_name}-${each.key}-task"
-  assume_role_policy = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Principal = { Service = "ecs-tasks.amazonaws.com" }, Action = "sts:AssumeRole" }] })
+  assume_role_policy = local.ecs_tasks_trust
   tags               = local.tags
 }
 
@@ -258,7 +260,7 @@ resource "aws_cloudwatch_log_group" "microvm" {
 
 resource "aws_iam_role" "microvm_build" {
   name               = "${var.cluster_name}-microvm-build"
-  assume_role_policy = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Principal = { Service = "lambda.amazonaws.com" }, Action = ["sts:AssumeRole", "sts:TagSession"] }] })
+  assume_role_policy = local.lambda_trust
   tags               = local.tags
 }
 
@@ -288,7 +290,7 @@ resource "aws_iam_role_policy" "microvm_build" {
 
 resource "aws_iam_role" "microvm_execution" {
   name               = "${var.cluster_name}-microvm-exec"
-  assume_role_policy = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Principal = { Service = "lambda.amazonaws.com" }, Action = ["sts:AssumeRole", "sts:TagSession"] }] })
+  assume_role_policy = local.lambda_trust
   tags               = local.tags
 }
 
@@ -322,10 +324,7 @@ resource "aws_iam_role" "github_deploy" {
       Condition = {
         StringEquals = {
           "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
-          "token.actions.githubusercontent.com:sub" = compact([
-            var.github_environment != "" ? "${local.github_subject_prefix}:environment:${var.github_environment}" : "",
-            var.github_environment == "" ? "${local.github_subject_prefix}:ref:${var.github_ref}" : "",
-          ])
+          "token.actions.githubusercontent.com:sub" = [var.github_environment != "" ? "${local.github_subject_prefix}:environment:${var.github_environment}" : "${local.github_subject_prefix}:ref:${var.github_ref}"]
         }
       }
     }]
@@ -417,7 +416,7 @@ resource "aws_iam_role_policy" "github_deploy" {
         ]
       },
       {
-        Sid      = "RunCoreMigrationTask"
+        Sid      = "RunCoreOneOffTasks"
         Effect   = "Allow"
         Action   = ["ecs:RunTask"]
         Resource = ["arn:aws:ecs:${var.region}:${data.aws_caller_identity.current.account_id}:task-definition/${var.services["core"].ecs_service}:*"]
@@ -426,22 +425,7 @@ resource "aws_iam_role_policy" "github_deploy" {
         }
       },
       {
-        Sid      = "InspectMigrationTasks"
-        Effect   = "Allow"
-        Action   = ["ecs:DescribeTasks"]
-        Resource = ["arn:aws:ecs:${var.region}:${data.aws_caller_identity.current.account_id}:task/${var.cluster_name}/*"]
-      },
-      {
-        Sid      = "RunDeploymentCanaries"
-        Effect   = "Allow"
-        Action   = ["ecs:RunTask"]
-        Resource = ["arn:aws:ecs:${var.region}:${data.aws_caller_identity.current.account_id}:task-definition/${var.services["core"].ecs_service}:*"]
-        Condition = {
-          ArnEquals = { "ecs:cluster" = aws_ecs_cluster.this.arn }
-        }
-      },
-      {
-        Sid      = "InspectDeploymentCanaries"
+        Sid      = "InspectCoreOneOffTasks"
         Effect   = "Allow"
         Action   = ["ecs:DescribeTasks"]
         Resource = ["arn:aws:ecs:${var.region}:${data.aws_caller_identity.current.account_id}:task/${var.cluster_name}/*"]
