@@ -16,6 +16,7 @@ import { testConfig } from "../support/test-config.ts";
 import { startExtractionStub } from "./support/memorable-extraction-stub.ts";
 import { personalScope } from "../../src/types.ts";
 import { testCore } from "../support/build-app.ts";
+import { settle } from "../support/settle.ts";
 
 const NO_KEY = !process.env.ANTHROPIC_API_KEY;
 const DB = process.env.MEMORABLE_E2E_DB_URL;
@@ -112,13 +113,8 @@ describe("memorable provider e2e (live Pi + real memorable CLI + Postgres)", { s
     );
     assert.equal(r.http, 200);
     assert.equal(r.json.status, "ok");
-    const deadline = Date.now() + 90_000;
-    let rows = await procedures();
-    while (!rows.length && Date.now() < deadline) {
-      await new Promise((s) => setTimeout(s, 2000));
-      rows = await procedures();
-    }
-    assert.ok(rows.length >= 1, "expected memorable record to store a procedure");
+    let rows: Array<{ id: string; title: string }> = [];
+    await settle(async () => (rows = await procedures()).length > 0, 90_000);
     assert.ok(rows[0]!.id.startsWith(`${scope}/`), `procedure keyed by scope: ${rows[0]!.id}`);
     const sent = stub.requests[0] as {
       tool_calls: Array<{ name: string; input: Record<string, unknown> }>;

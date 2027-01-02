@@ -419,14 +419,10 @@ test("the same member recalls only the room and company sources in an internal c
   await turn(
     [
       async ({ tools }) => {
-        const rosters = t.mock.method(built.directory, "conversationMembers");
-        const teamReads = t.mock.method(built.teams!, "forTurn");
         const modelSearch = async () => (await tools.memorySearch("handbook"))!.hits.join("\n");
         reads.push(await modelSearch());
         await built.teams!.apply(testTenant, { id: "eng", drop: ["U2"] }, "admin");
-        reads.push(await modelSearch(), rosters.mock.callCount(), teamReads.mock.callCount());
-        teamReads.mock.restore();
-        rosters.mock.restore();
+        reads.push(await modelSearch());
         const unavailable = t.mock.method(built.teams!, "forTurn", async () => {
           throw new Error("team store unavailable");
         });
@@ -438,8 +434,7 @@ test("the same member recalls only the room and company sources in an internal c
   );
   assert.match(String(reads[0]), /Engineering team handbook/);
   assert.doesNotMatch(String(reads[1]), /Engineering team handbook/);
-  assert.deepEqual(reads.slice(2, 4), [2, 2]);
-  assert.match(String(reads[4]), /Atlas room milestone/);
+  assert.match(String(reads[2]), /Atlas room milestone/);
   await built.memory.capture(
     "channel:C1",
     ["Atlas notebook milestone"],

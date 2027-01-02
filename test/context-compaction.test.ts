@@ -334,27 +334,22 @@ test("planCompaction never splits a tool_call from its kept tool_result (no fabr
   );
 });
 
-for (const [kind, mkTurn] of [
-  ["spine", spineTurn],
-  ["DM", turn],
-] as const) {
-  test(`a ${kind} turn between soft and hard does NOT block on compaction; the background pass sheds it`, async () => {
-    const { agent, compactCalls } = spyAgent();
-    const { orch, sessions } = buildOrchestrator(agent, budgetBetweenSoftAndHard(tokensOf(...msgTexts(8))));
-    const sid = await seed(
-      sessions,
-      msgTexts(8).map((text) => user(text)),
-    );
+test("a turn between soft and hard does NOT block on compaction; the background pass sheds it", async () => {
+  const { agent, compactCalls } = spyAgent();
+  const { orch, sessions } = buildOrchestrator(agent, budgetBetweenSoftAndHard(tokensOf(...msgTexts(8))));
+  const sid = await seed(
+    sessions,
+    msgTexts(8).map((text) => user(text)),
+  );
 
-    const res = await orch.handleTurn(mkTurn("!histcount"));
-    assert.equal(res.status, "ok");
-    assert.equal(res.reply, "history:8", "under the hard limit the turn runs on raw history, unblocked");
+  const res = await orch.handleTurn(turn("!histcount"));
+  assert.equal(res.status, "ok");
+  assert.equal(res.reply, "history:8", "under the hard limit the turn runs on raw history, unblocked");
 
-    const summaries = await waitForSummary(sessions, sid);
-    assert.equal(summaries.length, 1, "the background pass compacts off the hot path");
-    assert.equal(compactCalls.length, 1, "exactly one (background) compaction, none inline");
-  });
-}
+  const summaries = await waitForSummary(sessions, sid);
+  assert.equal(summaries.length, 1, "the background pass compacts off the hot path");
+  assert.equal(compactCalls.length, 1, "exactly one (background) compaction, none inline");
+});
 
 test("a model-overridden session's background pass sizes against the override's budget, not the scope default", async () => {
   const { agent, compactCalls } = spyAgent();

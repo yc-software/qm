@@ -466,16 +466,6 @@ test("a duplicate create returns the existing record WITHOUT clobbering its live
   assert.equal((await store.list()).length, 1);
 });
 
-test("claimSlot: exactly one claimant wins a slot; the claim advances the schedule", async () => {
-  const store = newStore();
-  const cron = await store.create({ ...base, schedule: { everyMs: 60_000, firstFireAt: 1_000_000 } });
-  assert.equal(await store.claimSlot(cron.id, 1_000_000, 1_000_500), true, "the first claim wins");
-  assert.equal(await store.claimSlot(cron.id, 1_000_000, 1_000_600), false, "a second claim on the same slot loses");
-  const after = (await store.get(cron.id))!;
-  assert.equal(after.lastFiredAt, 1_000_500);
-  assert.equal(after.nextFireAt, 1_060_500, "the claim advances like markFired");
-});
-
 test("claimSlot: concurrent claimants on one slot still yield exactly one winner", async () => {
   const store = newStore();
   const cron = await store.create({ ...base, schedule: { everyMs: 60_000, firstFireAt: 1_000_000 } });
@@ -487,6 +477,8 @@ test("claimSlot: concurrent claimants on one slot still yield exactly one winner
     1,
     "a batch fired in parallel must not run one cron twice — exclusivity is the store's, not the queue's",
   );
+  const after = (await store.get(cron.id))!;
+  assert.equal(after.nextFireAt, after.lastFiredAt! + 60_000, "the claim advances like markFired");
 });
 
 test("claimSlot: refuses a stale slot, a disabled cron, and an archived cron", async () => {

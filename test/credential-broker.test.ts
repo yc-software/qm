@@ -223,19 +223,10 @@ test("WHAT method allowlist: a read bearer can't mutate", async () => {
   assert.equal(cap.calls.length, 0);
 });
 
-test("WHAT path allowlist: an out-of-allowlist path is refused", async () => {
-  const cap = captureFetch();
-  const r = await brokerCredentialCall(
-    base({ body: { credential: "x-firehose", url: "https://api.x.com/2/dm/with/victim" }, fetchImpl: cap.fetch }),
-  );
-  assert.equal(r.status, 403);
-  assert.match(JSON.stringify(r.json), /path_not_allowed/);
-  assert.equal(cap.calls.length, 0);
-});
-
 test("WHAT path allowlist: percent-encoded parent traversal never escapes the prefix", async () => {
   const mk = () => reader({ slug: "x-firehose", allowedPathPrefixes: ["/2/tweets/search"] });
   const evil = [
+    "https://api.x.com/2/dm/with/victim",
     "https://api.x.com/2/tweets/search/../secrets",
     "https://api.x.com/2/tweets/search/..%2fsecrets",
     "https://api.x.com/2/tweets/search/%2e%2e/secrets",
