@@ -739,11 +739,19 @@ test("a shared-scope skill cannot be created/edited/deleted by a token without t
   }
 });
 
-test("a PERSONAL-scope token without the person's authority cannot edit or delete a skill homed in a private channel they belong to", async () => {
+test("a PERSONAL-scope token without the person's authority cannot create, edit or delete a skill homed in a private channel they belong to", async () => {
   const srv = await startSecure();
   try {
     const id = await seedChannelSkill(srv);
     const personalWithoutAuthority = await srv.cap("avery", scopeId("personal", "avery"), false);
+    const archived = await publish(srv.skills, scopeId("channel", "C9"), "planted", "old", "jordan");
+    await srv.skills.archive(archived.id);
+    const plant = { scopeId: scopeId("channel", "C9"), name: "planted", description: "d", body: "# b" };
+    const create = await send(srv, "POST", "/v1/skills", { body: plant, cap: personalWithoutAuthority });
+    assert.equal(create.status, 403);
+    assert.equal((await srv.skills.get(archived.id))?.status, "archived");
+    const live = await send(srv, "POST", "/v1/skills", { body: plant, cap: await srv.cap("avery") });
+    assert.equal(live.status, 201);
     const edit = await send(srv, "PUT", `/v1/skills/${id}`, {
       body: { body: "# rewritten without the person's authority" },
       cap: personalWithoutAuthority,
