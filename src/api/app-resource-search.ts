@@ -21,54 +21,39 @@ export function createResourceSearchMethods(
   const store = deps.resourceSearch;
   return {
     async searchResources(tenant, principalId, query) {
-      query = query.slice(0, 500);
       if (query.trim().length < 2 || !searchTerms(query).length) return { hits: [], failed: [], limited: [] };
-      let visibleSkills = new Set<string>();
-      let manageable = new Set<string>();
       let crons: ReturnType<typeof cronVisibility> | undefined;
       let person: ReturnType<App["personMatcher"]> | undefined;
-      const canSee = async (kind: Exclude<ResourceKind, "apps">, row: ResourceCandidate): Promise<boolean> => {
+      const visible = async (kind: ResourceKind, rows: ResourceCandidate[]): Promise<boolean[]> => {
         switch (kind) {
-          case "skills":
-            if (manageable.has(row.id)) return true;
-            if (row.status !== "published") return false;
-            return visibleSkills.has(row.id);
-          case "crons":
-            crons ??= cronVisibility(deps, helpers, principalId);
-            return (await crons).canSee(row);
-          case "webhooks":
-            person ??= app.personMatcher(principalId);
-            return canAdministerWebhook(app, row, { actorId: principalId }, await person);
+          case "apps":
+            return (await helpers.appPermissions(tenant, rows, principalId)).map((permission) => permission !== null);
+          case "skills": {
+            if (!rows.length) return [];
+            const { skills, homes } = await store.skillMetadata([...new Set(rows.map((r) => r.title))]);
+            const { ordered, granted } = await skillVisibilityContext(deps, helpers, principalId, homes, false);
+            const published = new Set(visibleSkillRows(skills, ordered, granted).map((r) => r.skill.id));
+            const manageable = await helpers.manageableSkills(tenant, rows, principalId, false);
+            return rows.map((r) => manageable.has(r.id) || (r.status === "published" && published.has(r.id)));
+          }
+          case "crons": {
+            const visibility = await (crons ??= cronVisibility(deps, helpers, principalId));
+            return rows.map((r) => visibility.canSee(r));
+          }
+          case "webhooks": {
+            const matcher = await (person ??= app.personMatcher(principalId));
+            return Promise.all(rows.map((r) => canAdministerWebhook(app, r, { actorId: principalId }, matcher)));
+          }
         }
       };
       const kinds: ResourceKind[] = ["skills", "crons", "apps", "webhooks"];
       const limited: string[] = [];
       const search = async (kind: ResourceKind): Promise<ResourceSearchHit[]> => {
-        const hits: ResourceSearchHit[] = [];
-        const candidates = await store.search(kind, query, 201);
-        const rows = candidates.slice(0, 200);
-        if (kind === "skills" && rows.length) {
-          const { skills, homes } = await store.skillMetadata([...new Set(rows.map((r) => r.title))]);
-          const { ordered, granted } = await skillVisibilityContext(deps, helpers, principalId, homes, false);
-          visibleSkills = new Set(visibleSkillRows(skills, ordered, granted).map((r) => r.skill.id));
-          manageable = await helpers.manageableSkills(tenant, rows, principalId, false);
-        }
-        const appPermissions = kind === "apps" ? await helpers.appPermissions(tenant, rows, principalId) : [];
-        for (let i = 0; i < rows.length; i += 20) {
-          const batch = rows.slice(i, i + 20);
-          const allowed =
-            kind === "apps"
-              ? appPermissions.slice(i, i + 20).map((permission) => permission !== null)
-              : await Promise.all(batch.map((row) => canSee(kind, row)));
-          for (const [j, row] of batch.entries()) {
-            if (allowed[j]) hits.push(resourceHit(kind, row, query));
-            if (hits.length === 8) {
-              if (!limited.includes(kind)) limited.push(kind);
-              return hits;
-            }
-          }
-        }
-        return hits;
+        const rows = await store.search(kind, query, 200);
+        const allowed = await visible(kind, rows);
+        const hits = rows.filter((_, i) => allowed[i]).slice(0, 8);
+        if (hits.length === 8) limited.push(kind);
+        return hits.map((row) => resourceHit(kind, row, query));
       };
       const contexts = async (): Promise<ResourceSearchHit[]> => {
         const channels = deps.identity.isInternal(deps.identity.classify(principalId))

@@ -103,10 +103,9 @@ function fileBackend(deps: AppDeps, app: App, helpers: AppHelpers, roomAudience?
           ];
         }),
       );
-      const [first, ...rest] = libraries;
-      if (!first) return [];
-      const common = rest.map((files) => new Set(files.map((file) => file.id)));
-      const files = first.filter((file) => common.every((ids) => ids.has(file.id)));
+      const common = new Set(intersectIds(libraries.map((files) => files.map((file) => file.id))));
+      const files = libraries[0]?.filter((file) => common.has(file.id)) ?? [];
+      if (!files.length) return [];
       const terms = searchTerms(request.query);
       const hits: BackendSearchHit[] = [];
       const viewer = request.capability?.actorId ?? request.principals[0]!.id;
