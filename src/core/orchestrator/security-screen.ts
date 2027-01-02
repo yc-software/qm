@@ -15,7 +15,7 @@ import {
   selectOverheardToImport,
   type OverheardEntryPayload,
 } from "../../agent/replay.ts";
-import { collectBlob } from "../../persistence/blob-transfer.ts";
+import { buffer } from "node:stream/consumers";
 import { securityScreenPayloads } from "../../security/security-posture.ts";
 import type { CommandApprovalGrant } from "../../types.ts";
 import { attachmentMetadata, isVisionAttachment, type materializeInbound, withheldName } from "../attachments.ts";
@@ -344,7 +344,7 @@ async function buildInboundScreen(turn: InboundScreenTurn) {
         hasUnscreenableAttachment = true;
         continue;
       }
-      const data = await collectBlob(opened.stream).catch(swallowAs("attachment screening: read blob", null));
+      const data = await buffer(opened.stream).catch(swallowAs("attachment screening: read blob", null));
       if (!data || data.length > MAX_AUTO_ATTACHMENT_SCREEN_BYTES || data.includes(0)) {
         hasUnscreenableAttachment = true;
         continue;

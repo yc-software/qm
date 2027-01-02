@@ -1,15 +1,11 @@
+import { buffer } from "node:stream/consumers";
 import type { Readable } from "node:stream";
 import { basename, parse } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { AttachmentMeta, IncomingAttachment, OutgoingAttachment, ScopeId } from "../types.ts";
 import { isUserItem, type Item } from "../sessions/items.ts";
 import { hasParentPathSegment, type Sandbox, type SandboxHandle } from "../sandbox/sandbox.ts";
-import {
-  MAX_BLOB_BYTES,
-  BlobTooLargeError,
-  collectBlob,
-  type BlobTransferStore,
-} from "../persistence/blob-transfer.ts";
+import { MAX_BLOB_BYTES, BlobTooLargeError, type BlobTransferStore } from "../persistence/blob-transfer.ts";
 import { fileArtifactId, type FileArtifactStore, type FileDirection } from "../files/file-artifact-store.ts";
 import { swallowAs } from "../util/errors.ts";
 import { clampUtf8 } from "../util/text.ts";
@@ -243,7 +239,7 @@ export async function materializeInbound(
       skipped.get(INBOUND_ISSUES.unavailable)?.push(safeAttachmentName(a.name));
       continue;
     }
-    const bytes = await collectBlob(blob.stream);
+    const bytes = await buffer(blob.stream);
     const fullName = safeAttachmentName(a.name);
     const { name, cut } = uniqueName(fullName, usedNames, FILE_NAME_MAX_BYTES);
     usedNames.add(name);
