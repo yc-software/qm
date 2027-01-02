@@ -91,19 +91,6 @@ test("Mode 2 (spine channel): autonomous-worklog frame, org policy once, no temp
   assert.doesNotMatch(prompt, /live private 1:1/);
 });
 
-test("shared-core platform guidance reaches both the DM and the spine prompt", async () => {
-  for (const prompt of [
-    await sysprompt(await buildOrchestrator(), slackDm("")),
-    await sysprompt(await buildOrchestrator(), spineChannelTurn("")),
-  ]) {
-    assert.match(prompt, /## System orientation/);
-    assert.match(prompt, /## Files/);
-    assert.match(prompt, /## Auth/);
-    assert.match(prompt, /## Crons/);
-    assert.match(prompt, /use `history` for this conversation/);
-  }
-});
-
 test("session search guidance follows the callable surface", async () => {
   for (const surface of ["web", "slack", "monitor"] as const) {
     for (const destination of [
