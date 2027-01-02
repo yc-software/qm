@@ -1141,6 +1141,24 @@ test("an unknown or external user is refused in a DM before core sees the text",
   }
 });
 
+for (const identityEmail of ["0", "1"] as const) {
+  test(`Slack app posts naming a member do not start turns (identityEmail=${identityEmail})`, async (t) => {
+    const f = await fixture({ identityEmail });
+    t.after(f.stop);
+    const dm = { channel: "D1", channel_type: "im", user: "U1", text: "hello" };
+    await f.app.emitMessage({ ...dm, ts: "102.11", bot_id: "BAPP" });
+    await f.app.emitMessage({ ...dm, ts: "102.12", app_id: "AAPP" });
+    await f.app.emitMessage({ ...dm, ts: "102.13", subtype: "bot_message" });
+    await f.app.emitMessage({ ...dm, ts: "102.131", user: undefined, bot_id: "BUNKNOWN" });
+    assert.equal(f.client.posts.length, 0);
+    const mention = { channel: "C1", user: "U1", text: "<@UBOT> hi", ts: "102.14" };
+    await f.app.emitEvent("app_mention", { ...mention, bot_profile: {} });
+    assert.equal(f.core.turns.length, 0);
+    await f.app.emitMessage({ ...dm, ts: "102.15" });
+    assert.deepEqual(f.core.turns[0].origin, { kind: "human", messageTs: "102.15" });
+  });
+}
+
 test("a bot-authored mention can become a turn", async () => {
   const f = await fixture();
   try {
@@ -1162,6 +1180,7 @@ test("a bot-authored mention can become a turn", async () => {
     });
     assert.equal(f.core.turns.length, 1);
     assert.equal(f.core.turns[0].actor.externalId, "B1");
+    assert.equal(f.core.turns[0].botActor, true);
     assert.equal(f.core.turns[0].typedOn, undefined, "a post an app wrote is not a person's typed message");
     assert.equal(f.client.posts[0].text, "agent reply");
   } finally {
@@ -1778,7 +1797,10 @@ test("a gated account with a denyMessage answers direct approaches with it, once
     denyMessage: "I only work with Acme staff — ask your administrator.",
   });
   try {
-    await f.app.emitEvent("app_mention", { channel: "C1", user: "U2", text: "<@UBOT> help", ts: "500.1" });
+    const mention = { channel: "C1", user: "U2", text: "<@UBOT> help" };
+    await f.app.emitEvent("app_mention", { ...mention, ts: "500.0", app_id: "AAPP" });
+    assert.equal(f.client.ephemerals.length, 0);
+    await f.app.emitEvent("app_mention", { ...mention, ts: "500.1" });
     assert.equal(f.client.ephemerals.length, 1);
     assert.equal(f.client.ephemerals[0].user, "U2");
     assert.equal(f.client.ephemerals[0].text, "I only work with Acme staff — ask your administrator.");

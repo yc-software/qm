@@ -64,6 +64,14 @@ function fixture(fail?: Error, opts: { externalAccess?: boolean; externalOn?: bo
   return { cache, calls, notes, reads, readHistory };
 }
 
+test("live text refresh preserves the app author already seen by the mirror", async () => {
+  const { cache, readHistory } = fixture();
+  await cache.ingest([{ container: "C1", ts: "10.000000", text: "old", authorId: "U2", bot: true, botId: "BAPP" }]);
+  const message = (await readHistory({}, "C1")).raw.find((m) => m.ts === "10.000000");
+  assert.equal(message?.text, "earlier plan");
+  assert.equal(message?.bot_id, "BAPP");
+});
+
 async function joinedLate(cache: ReturnType<typeof createPostgresSurfaceCache>) {
   await cache.ingest([
     { container: "C1", ts: "20.000000", text: "root", authorId: "U1" },

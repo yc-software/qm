@@ -212,8 +212,11 @@ export function createSlackHistoryReader(deps: {
         for (const row of stored) if (row.deleted) deleted.add(row.ts);
       }
       const byTs = new Map<string, SlackHistoryMessage>();
-      for (const message of [...mirrored, ...page.raw])
-        if (message.ts && !deleted.has(message.ts)) byTs.set(message.ts, message);
+      for (const message of [...mirrored, ...page.raw]) {
+        if (!message.ts || deleted.has(message.ts)) continue;
+        const botId = byTs.get(message.ts)?.bot_id;
+        byTs.set(message.ts, botId && !message.bot_id ? { ...message, bot_id: botId } : message);
+      }
       return {
         raw: [...byTs.values()],
         hasMore: page.hasMore,
