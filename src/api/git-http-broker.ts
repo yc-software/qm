@@ -93,22 +93,30 @@ function responseHeaders(headers: Record<string, string> | undefined): Record<st
   return proxyHeaders(headers ?? {}, ["content-encoding", "content-length"]);
 }
 
-function recordDenied(ctx: BaseCtx, claims: CapabilityClaims, slug: string, host: string, detail: string): void {
+function recordUse(
+  ctx: BaseCtx,
+  claims: CapabilityClaims,
+  slug: string,
+  host: string,
+  use: { status: "ok" | "denied" | "error"; detail?: string; upstreamStatus?: number },
+): void {
+  const { status, detail, upstreamStatus } = use;
   ctx.deps.credentialUsage.record(tenantOf(ctx), {
     slug,
     host,
-    status: "denied",
+    status,
+    ...(upstreamStatus === undefined ? {} : { upstreamStatus }),
     scopeLabel: claims.scopeId,
     principalId: claims.actorId,
   });
   ctx.deps.auditLog.record(tenantOf(ctx), {
     at: Date.now(),
     principalId: claims.actorId,
-    action: "credential.git.denied",
+    action: `credential.git.${status === "ok" ? "use" : status}`,
     resource: slug || "(none)",
     scopeLabel: claims.scopeId,
-    status: "denied",
-    detail,
+    status,
+    ...(detail === undefined ? {} : { detail }),
   });
 }
 
@@ -122,7 +130,7 @@ function sendDenied(
   host: string,
   detail = code,
 ): void {
-  recordDenied(ctx, claims, slug, host, detail);
+  recordUse(ctx, claims, slug, host, { status: "denied", detail });
   sendJson(ctx.res, status, { error: code, message });
 }
 
@@ -284,40 +292,13 @@ export async function brokerGitHttp(ctx: BaseCtx): Promise<void> {
     if (err instanceof PrivateNetworkAddressError) {
       return sendDenied(ctx, claims, 403, "host_not_allowed", err.message, slug, rec.host);
     }
-    ctx.deps.credentialUsage.record(tenantOf(ctx), {
-      slug,
-      host: rec.host,
-      status: "error",
-      scopeLabel: claims.scopeId,
-      principalId: claims.actorId,
-    });
-    ctx.deps.auditLog.record(tenantOf(ctx), {
-      at: Date.now(),
-      principalId: claims.actorId,
-      action: "credential.git.error",
-      resource: slug,
-      scopeLabel: claims.scopeId,
-      status: "error",
-      detail: brokerAuditError(err, rec.secret),
-    });
+    recordUse(ctx, claims, slug, rec.host, { status: "error", detail: brokerAuditError(err, rec.secret) });
     return sendJson(ctx.res, UPSTREAM_UNREACHABLE.status, UPSTREAM_UNREACHABLE.json);
   }
 
-  ctx.deps.credentialUsage.record(tenantOf(ctx), {
-    slug,
-    host: rec.host,
+  recordUse(ctx, claims, slug, rec.host, {
     status: "ok",
     upstreamStatus: upstreamResp.status,
-    scopeLabel: claims.scopeId,
-    principalId: claims.actorId,
-  });
-  ctx.deps.auditLog.record(tenantOf(ctx), {
-    at: Date.now(),
-    principalId: claims.actorId,
-    action: "credential.git.use",
-    resource: slug,
-    scopeLabel: claims.scopeId,
-    status: "ok",
     ...(claims.deployment ? { detail: `deployment:${claims.deployment}` } : {}),
   });
   ctx.res.writeHead(upstreamResp.status, responseHeaders(upstreamResp.headers));

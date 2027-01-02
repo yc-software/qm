@@ -265,14 +265,18 @@ export function appHostRequest(
   return !!deps.deployGateSecret && labelOfAppHost(req.headers.host, deps.deployAppsDomain) !== undefined;
 }
 
-export function sessionCookieTenant(req: IncomingMessage, secret: string, maxAgeSeconds: number): string | undefined {
+function portalSessionCookie(cookies: string | undefined, secret: string, maxAgeSeconds: number, now: number) {
   return openSession(
-    readCookie(req.headers.cookie, "portal_session"),
+    readCookie(cookies, "portal_session"),
     deriveKey(secret, "portal.session.v1"),
-    Date.now(),
+    now,
     orgId(),
     maxAgeSeconds,
-  )?.t;
+  );
+}
+
+export function sessionCookieTenant(req: IncomingMessage, secret: string, maxAgeSeconds: number): string | undefined {
+  return portalSessionCookie(req.headers.cookie, secret, maxAgeSeconds, Date.now())?.t;
 }
 
 export function browserSessionTenant(req: IncomingMessage, deps: BrowserLaneDeps): string | undefined {
@@ -347,13 +351,7 @@ export async function browserIdentity(
     return owner;
   }
   const cookies = req.headers.cookie;
-  const session = openSession(
-    readCookie(cookies, "portal_session"),
-    deriveKey(secret, "portal.session.v1"),
-    now,
-    orgId(),
-    maxAgeSeconds,
-  );
+  const session = portalSessionCookie(cookies, secret, maxAgeSeconds, now);
   if (!session)
     return { status: 401, error: "unauthorized", message: "a sign-in session for this organization is required" };
   if ((session.t ?? bootTenant()) !== tenant?.id)

@@ -265,7 +265,7 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
       const askerId = solicited.member.principalId;
       const resolved = await conversationAudience(batch);
       if (!resolved?.some((member) => samePerson(member.externalId, askerId))) {
-        console.error(`[ambient] solicited wake has no complete roster (container=${batch.container})`);
+        degraded(batch, "solicited_without_roster", "solicited wake has no complete roster");
         solicited = undefined;
       } else {
         audience = resolved;
@@ -301,6 +301,11 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
     );
   }
 
+  function degraded(batch: AmbientBatch, code: string, message: string): void {
+    const scopeLabel = scopeId(batch.kind === "group" ? "group" : "channel", batch.container);
+    h.recordError({ category: "ambient", code, message, scopeLabel });
+  }
+
   async function startAmbientWorker(
     batch: AmbientBatch,
     decision: AmbientDecision,
@@ -312,9 +317,7 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
     const surfaceOrigin = sourceOrigin(batch, solicited?.message);
     const conversation = workerConversation(batch, threadRef, audience);
     if (decision.askedBy && !solicited)
-      console.error(
-        `[ambient] solicited wake degraded to proactive (asked_by=${decision.askedBy}, container=${batch.container})`,
-      );
+      degraded(batch, "solicited_as_proactive", `solicited wake degraded to proactive (asked_by=${decision.askedBy})`);
     const recent = solicited ? [] : recentWakeMessages(batch);
     const screened = ({ authorId, authorName, ts, text }: WakeMessage) => ({ authorId, authorName, ts, text });
     const judgeReason = decision.reason ?? null;
@@ -323,8 +326,10 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
     const omitted = recent.length - fittingEntryCount(sizes.toReversed(), screenDataOf([]).length);
     const shown = recent.slice(omitted);
     if (omitted)
-      console.error(
-        `[ambient] wake left out ${omitted} earlier messages past the content screen's input limit (container=${batch.container})`,
+      degraded(
+        batch,
+        "screen_limit",
+        `wake left out ${omitted} earlier messages past the content screen's input limit`,
       );
     const fileFields = await pullSurfaceFiles(app, batch.surface, batch.container, [
       ...new Set(
