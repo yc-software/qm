@@ -98,8 +98,9 @@ function parseModel(value: unknown, allowed: Set<string>, baseUrl: string): Gate
   let api: GatewayModel["api"] = "openai-completions";
   if (anthropic) api = "anthropic-messages";
   else if (openai) api = "openai-responses";
-  const native = resolveBuiltinModel(info.model_group.split("/").pop() ?? "");
-  const claude = anthropic || native?.api === "anthropic-messages" || /(^|\/)claude[-.]/i.test(info.model_group);
+  const name = info.model_group.split("/").pop() ?? "";
+  const native = resolveBuiltinModel(name);
+  const claude = anthropic || native?.api === "anthropic-messages" || name.startsWith("claude-");
   const cacheControl = claude && api === "openai-completions" && info.supports_prompt_caching !== false;
   const reasoning = info.supports_reasoning === true;
   const adaptive = anthropic && info.supports_adaptive_thinking === true;
