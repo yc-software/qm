@@ -3,7 +3,9 @@ import { runtimeFallback, validateRuntimeChoice, validateWebTurnModelOptions } f
 import { resolveRuntimeChoice } from "../src/agent/runtime-choice.ts";
 import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { clampThinkingLevel } from "@earendil-works/pi-ai";
+import { clampThinkingLevel, type Model } from "@earendil-works/pi-ai";
+import { stream as streamOpenAICompletions } from "@earendil-works/pi-ai/api/openai-completions";
+import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import { createGatewayCatalog } from "../src/model/gateway-catalog.ts";
 import { setGatewayModels } from "../src/model/gateway-models.ts";
 import { modelGatewayRequest } from "../src/model/provider-endpoints.ts";
@@ -420,4 +422,27 @@ test("gateway models send session-affinity headers on every API", async () => {
     );
   }
   assert.deepEqual([...apis].sort(), ["anthropic-messages", "openai-completions", "openai-responses"]);
+});
+
+test("Claude on the gateway's OpenAI-compatible route sends cache markers and prices cache tokens", async () => {
+  const claude = { providers: ["anthropic", "vertex_ai"], input_cost_per_token: 4e-6, output_cost_per_token: 2e-5 };
+  const f = fixture([group("router/claude-opus-5-6", claude), group("router/claude-next", claude), group()]);
+  await f.catalog.refresh();
+  const cost = (id: string) => resolveModel(`gateway/${id}`)!.cost;
+  assert.deepEqual(cost("router/claude-opus-5-6"), { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 });
+  assert.deepEqual(cost("router/claude-next"), { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5 });
+  const marked = async (id: string) => {
+    let body = "";
+    const fetch: typeof globalThis.fetch = async (_url, init) => {
+      body = String(init?.body);
+      return new Response("data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+    };
+    const context = normalizeContext({ systemPrompt: "system", messages: [] });
+    await streamOpenAICompletions(resolveModel(`gateway/${id}`) as Model<"openai-completions">, context, {
+      apiKey: "k",
+      fetch,
+    }).result();
+    return body.includes('"cache_control":{"type":"ephemeral"}');
+  };
+  assert.deepEqual([await marked("router/claude-opus-5-6"), await marked("vendor/new-model")], [true, false]);
 });

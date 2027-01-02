@@ -1,7 +1,7 @@
 import { isEmbeddingModel, type EmbeddingModel } from "./model-overlay.ts";
 import { gatewayRoot, type ModelGatewayTransportConfig } from "./provider-endpoints.ts";
 import { GATEWAY_MODEL_PREFIX, GATEWAY_PROVIDER, setGatewayModels, type GatewayModel } from "./gateway-models.ts";
-import { modelOfferedInWebui, selectableBaseModels } from "./pi-models.ts";
+import { modelOfferedInWebui, resolveBuiltinModel, selectableBaseModels } from "./pi-models.ts";
 import { readBoundedText } from "../util/bytes.ts";
 import { swallow } from "../util/errors.ts";
 
@@ -44,6 +44,27 @@ function advertisedThinkingLevels(value: unknown): GatewayModel["thinkingLevelMa
   return Object.fromEntries(REASONING_LEVELS.map((level) => [level, value.includes(level) ? level : null]));
 }
 
+const CLAUDE_CACHE_READ_RATIO = 0.1;
+const CLAUDE_CACHE_WRITE_RATIO = 1.25;
+
+function cachePrices(
+  info: Record<string, unknown>,
+  input: number,
+  native: ReturnType<typeof resolveBuiltinModel>,
+  claude: boolean,
+): { cacheRead: number; cacheWrite: number } {
+  const known = claude && native && native.cost.input > 0 ? native.cost : undefined;
+  const ratio = (rate: number | undefined, claudeRatio: number) => {
+    if (known && rate !== undefined && rate > 0) return (input * rate) / known.input;
+    return claude ? input * claudeRatio : input;
+  };
+  return {
+    cacheRead: perMillionTokens(info.cache_read_input_token_cost) ?? ratio(known?.cacheRead, CLAUDE_CACHE_READ_RATIO),
+    cacheWrite:
+      perMillionTokens(info.cache_creation_input_token_cost) ?? ratio(known?.cacheWrite, CLAUDE_CACHE_WRITE_RATIO),
+  };
+}
+
 function parseModel(value: unknown, allowed: Set<string>, baseUrl: string): GatewayModel | EmbeddingModel | undefined {
   const info = record(value);
   if (!info || !modelId(info.model_group) || !allowed.has(info.model_group)) return undefined;
@@ -77,6 +98,10 @@ function parseModel(value: unknown, allowed: Set<string>, baseUrl: string): Gate
   let api: GatewayModel["api"] = "openai-completions";
   if (anthropic) api = "anthropic-messages";
   else if (openai) api = "openai-responses";
+  const name = info.model_group.split("/").pop() ?? "";
+  const native = resolveBuiltinModel(name);
+  const claude = anthropic || name.startsWith("claude-");
+  const cacheControl = claude && api === "openai-completions" && info.supports_prompt_caching !== false;
   const reasoning = info.supports_reasoning === true;
   const adaptive = anthropic && info.supports_adaptive_thinking === true;
   const thinkingLevelMap =
@@ -98,12 +123,7 @@ function parseModel(value: unknown, allowed: Set<string>, baseUrl: string): Gate
     input: info.supports_vision === true ? ["text", "image"] : ["text"],
     contextWindow,
     maxTokens,
-    cost: {
-      input,
-      output,
-      cacheRead: perMillionTokens(info.cache_read_input_token_cost) ?? input,
-      cacheWrite: perMillionTokens(info.cache_creation_input_token_cost) ?? input,
-    },
+    cost: { input, output, ...cachePrices(info, input, native, claude) },
     compat: {
       supportsDeveloperRole: false,
       supportsStore: false,
@@ -111,6 +131,7 @@ function parseModel(value: unknown, allowed: Set<string>, baseUrl: string): Gate
       supportsStrictTools: false,
       forceAdaptiveThinking: adaptive,
       supportsLongCacheRetention: false,
+      ...(cacheControl ? { cacheControlFormat: "anthropic" as const } : {}),
       supportsReasoningEffort:
         Array.isArray(info.supported_openai_params) && info.supported_openai_params.includes("reasoning_effort"),
       supportsUsageInStreaming: true,
