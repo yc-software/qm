@@ -285,7 +285,7 @@ export async function supersedeEarlierApprovals(
 
 const clipped = (text: string, max: number): string => {
   const cleaned = text.trim();
-  return cleaned.length > max ? `${cleaned.slice(0, max)}…` : cleaned;
+  return cleaned.length > max ? `${headSlice(cleaned, max)}…` : cleaned;
 };
 export const quarantinePreview = (payload: string): string =>
   clipped(payload.replace(/[\s\u0000-\u001f\u007f]+/g, " "), 240);

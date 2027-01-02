@@ -20,6 +20,7 @@ import { personKey, samePerson } from "../../directory/person.ts";
 import type { AskResolutionNotice, KeychainManifestEntry } from "../../credentials/keychain.ts";
 import type { PersistedSoulRevision } from "../../resolution/config-store.ts";
 import { singleLine } from "../../util/text.ts";
+import { headSlice } from "../../../plugins/chassis/src/text.ts";
 import type { LabeledLine } from "./prompt-snapshot.ts";
 
 const memberLabel = (m: { principalId: string; displayName: string; slackId?: string }): string =>
@@ -554,7 +555,7 @@ function scheduleLabel(c: Cron): { label: string; timezone?: string } {
 }
 
 export function renderStandingObligations(crons: Cron[], webhooks: Webhook[], monitors: Monitor[]): string {
-  const summary = (text: string) => (text.length > 100 ? `${text.slice(0, 97)}…` : text);
+  const summary = (text: string) => (text.length > 100 ? `${headSlice(text, 97)}…` : text);
   const schedules = crons
     .toSorted((a, b) => a.id.localeCompare(b.id))
     .map((c) => ({ title: summary(c.title || "Untitled scheduled task"), ...scheduleLabel(c) }));
