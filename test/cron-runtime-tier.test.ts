@@ -39,6 +39,11 @@ test("a daily cron firing exactly at its scheduled time still counts seven fires
   assert.equal(firesAtMostDaily({ cron: "0 9 * * *,0", timezone: tz }, nineAm), true);
   assert.equal(firesAtMostDaily({ cron: "0 9,10 * * 0", timezone: tz }, nineAm), true);
   assert.equal(firesAtMostDaily({ cron: "0 9,10 * * 0-3", timezone: tz }, nineAm), false);
+  assert.equal(firesAtMostDaily(daily, Date.parse("2027-03-13T09:00:00-08:00")), true);
+  assert.equal(
+    firesAtMostDaily({ cron: "0 9 * * *", timezone: "Europe/London" }, Date.parse("2027-03-27T09:00:00Z")),
+    true,
+  );
 });
 
 async function setup() {
