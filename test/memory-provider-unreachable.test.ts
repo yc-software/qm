@@ -9,6 +9,7 @@ import type { TurnRequest } from "../src/types.ts";
 import { parseMemoryProviderConfig } from "../src/memory/provider-config.ts";
 import { testConfig } from "./support/test-config.ts";
 import { freePort } from "../scripts/dev/lib/proc.ts";
+import { settle } from "./support/settle.ts";
 
 test("wiring: an unreachable fail-open MCP memory provider still serves turns via the notebook floor", async () => {
   const url = `http://127.0.0.1:${await freePort()}`;
@@ -43,15 +44,11 @@ test("wiring: an unreachable fail-open MCP memory provider still serves turns vi
       text,
     });
     assert.equal((await app.turn(dm("remember my X handle is be17832773", "dm:U1:tA"))).status, "ok");
-    let reply = "";
-    for (let i = 0; i < 100; i++) {
+    await settle(async () => {
       const b = await app.turn(dm("!sysprompt", "dm:U1:tB"));
       assert.equal(b.status, "ok");
-      reply = b.reply ?? "";
-      if (/be17832773/.test(reply)) break;
-      await new Promise((r) => setTimeout(r, 20));
-    }
-    assert.match(reply, /be17832773/);
+      return /be17832773/.test(b.reply ?? "");
+    });
   } finally {
     await runtime.stop();
   }

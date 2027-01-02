@@ -1,7 +1,7 @@
 import "./support/auto-fake-sprites.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { afterEach, test } from "node:test";
 import { randomUUID } from "node:crypto";
 import { withTenant } from "../src/tenants/context.ts";
 import type { AddressInfo } from "node:net";
@@ -10,8 +10,34 @@ import { buildApp as buildProductionApp } from "../src/wiring.ts";
 import { stopAtEnd } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { testConfigStore, testMap } from "./support/test-database.ts";
-import { getRequiredModel } from "../src/model/pi-models.ts";
 import { storedItem } from "../src/sessions/items.ts";
+import {
+  createModelOverlayStore as createStore,
+  setModelOverlays,
+  validateModelOverlay,
+  type StoredModelOverlay,
+} from "../src/model/model-overlay-store.ts";
+import {
+  getRequiredModel,
+  resolveModel,
+  contextTokenBudgetForModel,
+  safeModelMetadata,
+  modelSupported,
+  modelSupportsFastMode,
+  fastModeModelIds,
+  modelOfferedInWebui,
+} from "../src/model/pi-models.ts";
+import { setCustomProviders } from "../src/model/custom-providers.ts";
+import { selectableModelCatalog } from "../src/model/model-catalog.ts";
+import { resolveIndividualAuthRouting } from "../src/core/individual-auth-routing.ts";
+import { createServer } from "node:http";
+import { oneShot, createAgent } from "../src/agent/agent-run.ts";
+import { createModelRoutes } from "../src/model/model-route.ts";
+import { setProviderBaseUrls } from "../src/model/provider-endpoints.ts";
+import { calculateCost } from "@earendil-works/pi-ai";
+import { resolveRuntimeChoice } from "../src/agent/runtime-choice.ts";
+import { wantsFastMode } from "../src/model/model-runtime.ts";
+import { personalScope } from "../src/types.ts";
 
 const buildApp = (...args: Parameters<typeof buildProductionApp>) => stopAtEnd(buildProductionApp(...args));
 
@@ -42,31 +68,10 @@ test("unknown builtin-provider model fails resolution and a live runtime selecti
     const body = await response.json();
     assert.equal(response.status, 400, JSON.stringify(body));
     assert.match(JSON.stringify(body), /model|supported/);
-    console.log(`Baseline: unknown model resolution throws; live runtime selection HTTP ${response.status}`);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
-
-import { afterEach } from "node:test";
-import {
-  createModelOverlayStore as createStore,
-  setModelOverlays,
-  validateModelOverlay,
-  type StoredModelOverlay,
-} from "../src/model/model-overlay-store.ts";
-import {
-  resolveModel,
-  contextTokenBudgetForModel,
-  safeModelMetadata,
-  modelSupported,
-  modelSupportsFastMode,
-  fastModeModelIds,
-  modelOfferedInWebui,
-} from "../src/model/pi-models.ts";
-import { setCustomProviders } from "../src/model/custom-providers.ts";
-import { selectableModelCatalog } from "../src/model/model-catalog.ts";
-import { resolveIndividualAuthRouting } from "../src/core/individual-auth-routing.ts";
 
 const createModelOverlayStore: typeof createStore = (backing, write) =>
   createStore(backing, write, async () => ({ fingerprint: "fixture", probe: async () => {} }));
@@ -315,12 +320,6 @@ test("live admin lifecycle is authorized, audited, immediately selectable and re
   }
 });
 
-import { createServer } from "node:http";
-import { oneShot, createAgent } from "../src/agent/agent-run.ts";
-import { createModelRoutes } from "../src/model/model-route.ts";
-import { setProviderBaseUrls } from "../src/model/provider-endpoints.ts";
-import { calculateCost } from "@earendil-works/pi-ai";
-
 test("Pi serves an overlay via the inherited provider endpoint and metadata drives request limits and pricing", async () => {
   let received: { model?: string; max_tokens?: number } | undefined;
   let authorized = false;
@@ -500,10 +499,6 @@ test("overlay resolution preserves canonical personal endpoints and upstream bui
     setProviderBaseUrls({});
   }
 });
-
-import { resolveRuntimeChoice } from "../src/agent/runtime-choice.ts";
-import { wantsFastMode } from "../src/model/model-runtime.ts";
-import { personalScope } from "../src/types.ts";
 
 test("runtime normalization preserves native capabilities and reflects overlay capability edits", async () => {
   const config = testConfigStore("default-org");

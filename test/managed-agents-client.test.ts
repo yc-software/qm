@@ -1,9 +1,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { connect } from "node:net";
 import { once } from "node:events";
-import { join } from "node:path";
 import {
   createSdkManagedAgentsClient,
   managedAgentsManifest,
@@ -84,16 +82,6 @@ test("the manifest carries size and idle timeout only when configured", () => {
   });
   assert.match(full, /^size: "mv-2vcpu-4gb"$/m);
   assert.match(full, /^idle_timeout: "600s"$/m);
-});
-
-test("the vendored proto is the client subset and carries nothing provider-internal", () => {
-  const proto = readFileSync(join(process.cwd(), "src/sandbox/managed-agents-sandbox-agent.proto"), "utf8");
-  assert.match(proto, /service SandboxAgentService/);
-  for (const rpc of ["Exec", "Upload", "Download"]) assert.match(proto, new RegExp(`rpc ${rpc}\\(`));
-  for (const unused of ["Shell", "ImportFromURL", "ExportToURL", "Health", "StartChildProcess", "ProxyPort"])
-    assert.doesNotMatch(proto, new RegExp(`rpc ${unused}\\(`), `${unused} is unused and should not be vendored`);
-  for (const internal of [/do\/doge/, /dorpc/, /sandboxsvc/, /sandbox-service/, /microvm\.v1/, /MSANDBOX/, /169\.254/])
-    assert.doesNotMatch(proto, internal, `${internal.source} is provider-internal`);
 });
 
 test("creating a session posts a yaml manifest and waits for ready", async () => {

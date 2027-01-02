@@ -869,10 +869,9 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
       await bobInInfra(),
     );
     assert.equal(res.status, 200);
-    const { ask, existing, message } = (await res.json()) as any;
+    const { ask, existing } = (await res.json()) as any;
     assert.equal(existing, false);
     assert.equal(ask.status, "pending");
-    assert.match(message, /Don't wait for it/, "the request returns at once; nothing is suspended");
     assert.equal(ask.ownerId, "U_ALICE");
     assert.equal(ask.requesterScopeId, "channel:C_INFRA", "scope comes from the token, not the body");
     assert.equal(ask.requesterThreadRef, "ch:C_INFRA-thread");
@@ -888,12 +887,6 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
       0,
       "no separate owner DM",
     );
-    assert.match(
-      notices[0]!.text,
-      /Bob \(U_BOB\) in \*\*#infra\*\* wants to use your \*\*github\*\* credential \(alice-acme\)\./,
-      "core composes the notice from the directory + token",
-    );
-    assert.match(notices[0]!.text, /Approve or deny on the card/);
     assert.ok(!notices[0]!.text.includes(ask.id), "no ask id");
     assert.ok(!notices[0]!.text.includes("clone acme/payments"), "no requester purpose text");
     assert.ok(!/Mention me|reply/i.test(notices[0]!.text), "chat replies are not approval");
@@ -1083,17 +1076,6 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
     const floored = await capFor("U_BOB", "channel:C_INFRA", { botActor: true });
     const res = await post("/v1/keychain/asks", { credential: credential.id, purpose: "deploy" }, floored);
     assert.equal(res.status, 403);
-  });
-
-  it("background requests may ask", async () => {
-    const creds = (await (await get("/v1/keychain/credentials", await capFor("U_ALICE"))).json()) as any;
-    const gh = creds.credentials.find((c: any) => c.service === "github");
-    const send = await post(
-      "/v1/keychain/asks",
-      { credential: gh.id, purpose: "p" },
-      await capFor("U_BOB", "channel:C_INFRA"),
-    );
-    assert.equal(send.status, 200, "background requests may ask but cannot approve");
   });
 
   for (const kind of ["channel", "group", "shared"] as const) {

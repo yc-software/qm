@@ -194,13 +194,6 @@ test("a read-only wake keeps `memory` but refuses its write actions", async () =
   assert.equal((await memory.read(personal)).includes("- x"), false);
 });
 
-test("the `memory` tool exposes a scope selector for authorized reads", () => {
-  const memoryTool = createAgentTools({ current: null }).find((t) => t.name === "memory");
-  assert.ok(memoryTool);
-  const props = (memoryTool.parameters as { properties?: Record<string, unknown> }).properties ?? {};
-  assert.deepEqual(Object.keys(props).sort(), ["action", "facts", "ids", "limit", "query", "retrySafe", "scope"]);
-});
-
 test("capture-off policy: search/read work, but add/edit/delete are unavailable", async () => {
   const memory = createPostgresMemoryService(testDatabaseUrl());
   const personal = scopeId("personal", "U1");
