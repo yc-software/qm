@@ -3,7 +3,7 @@ import { ProviderTurnError, TRANSIENT_ERROR_CODES, type ProviderErrorCode } from
 import type { ProviderErrorInfo } from "./provider-capture.ts";
 
 const AUTH_TYPES = new Set(["authentication_error", "permission_error", "invalid_api_key"]);
-const TRANSIENT_TYPES = new Set(["overloaded_error", "api_error", "timeout_error"]);
+const TRANSIENT_TYPES = new Set(["overloaded_error", "api_error", "timeout_error", "internal_server_error"]);
 const CONTEXT_CODES = new Set(["context_length_exceeded"]);
 const NOT_FOUND_CODES = new Set(["model_not_found"]);
 const REFUSAL_STOP_REASONS = new Set(["refusal", "content_filter"]);
