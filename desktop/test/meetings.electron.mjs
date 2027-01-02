@@ -11,7 +11,7 @@ const wav = path.join(directory, "talk.wav");
 app.commandLine.appendSwitch("use-fake-device-for-media-stream");
 app.commandLine.appendSwitch("use-file-for-fake-audio-capture", wav);
 const waitFor = async (check) => {
-  while (!check()) await new Promise((resolve) => setTimeout(resolve, 100));
+  while (!(await check())) await new Promise((resolve) => setTimeout(resolve, 100));
 };
 (async () => {
   const rate = 16_000;
@@ -203,7 +203,7 @@ setInterval(() => {}, 1000);
     await waitFor(pillWindow);
     const pill = pillWindow();
     const line = () => pill.webContents.executeJavaScript("document.getElementById('line').textContent");
-    while ((await line()) !== "hello") await new Promise((resolve) => setTimeout(resolve, 100));
+    await waitFor(async () => (await line()) === "hello");
     app.on("will-quit", () => {
       server.close();
       const unfinished = existsSync(path.join(directory, "meeting-unfinished.json"));
