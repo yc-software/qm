@@ -1,6 +1,6 @@
 type Query = (sql: string, args: unknown[]) => Promise<Record<string, unknown>[]>;
 
-export type TelemetryListOptions<K extends string> = {
+type TelemetryListOptions<K extends string> = {
   scope?: string;
   kinds?: K[];
   before?: number;
