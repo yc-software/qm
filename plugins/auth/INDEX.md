@@ -31,7 +31,7 @@ The built-in sign-in broker: a small OpenID Connect authorization server that th
 - Links and codes are single-use through core: `plugins/chassis/src/claims.ts#claimOnce` with ids `link:<jti>` and `code:<jti>`. When core is unreachable or answers 5xx the broker fails closed: 503 on redeem and exchange, and no link is sent (`plugins/auth/src/server.ts#ClaimStoreUnavailableError`).
 - Rate limits are fixed, per 900 s window: link sends per client IP (20) and per mailbox (5), password attempts per IP (30) and per account (10) (`plugins/auth/src/config.ts#sendLimitPerIp`, `plugins/chassis/src/claims.ts#withinRateLimit`). Password slots are taken before the password is checked, so correct attempts count too. Every limit stays within core's per-call cap of 64 slots (see `plugins/chassis/INDEX.md`).
 - Lifetimes are fixed (`plugins/auth/src/config.ts#readConfig`): link 900 s, code 120, access token 120, form token 900; remembered sessions 30 days idle and 90 days absolute. The ID token lifetime is fixed at 300 s (`plugins/auth/src/server.ts#ID_TOKEN_TTL_S`).
-- Form bodies above 8 KiB are refused (`plugins/auth/src/server.ts#MAX_FORM_BYTES`). At most 32 link deliveries run at once; more are dropped with a log line (`plugins/auth/src/server.ts#MAX_INFLIGHT_SENDS`).
+- Form bodies above 8 KiB are refused (`plugins/auth/src/server.ts#MAX_FORM_BYTES`).
 - Passwords: at least 12 characters and at most 1024 bytes when a hash is made (`plugins/auth/src/password.ts#passwordProblem`); at sign-in only the 1024-byte cap is checked. Stored form is `scrypt$<log2N>$<r>$<p>$<salt>$<key>`; `plugins/auth/src/password.ts#parsePasswordHash` accepts log2N 10 to 20, r 1 to 32, p 1 to 16.
 - Only when `NODE_ENV=production` (`plugins/auth/src/index.ts#IS_PROD`): issuer and redirect URI must be https unless loopback, `CORE_SIGNING_SECRET` is required, `SMTP_TLS=none` is refused (`plugins/auth/src/config.ts#bootProblems`). Otherwise a missing `CORE_SIGNING_SECRET` only logs a warning at start (`plugins/auth/src/index.ts#CORE_SIGNING_SECRET unset`).
 - In every environment: `AUTH_CLIENT_ID` and `AUTH_REDIRECT_URI` are required; the issuer and redirect URI may not carry a query or fragment; `AUTH_CLIENT_SECRET` and `AUTH_TOKEN_SECRET` must each be 32 characters or more and differ; `AUTH_SIGNING_JWK` must be a P-256 private JWK (`plugins/auth/src/config.ts#AUTH_SIGNING_JWK must be a P-256 private JSON Web Key`).
@@ -43,7 +43,7 @@ The built-in sign-in broker: a small OpenID Connect authorization server that th
 - ID token: ES256, signed with `AUTH_SIGNING_JWK`, key id is the JWK thumbprint (`plugins/auth/src/keys.ts#loadSigningKey`, `plugins/auth/src/tokens.ts#mintIdToken`). `sub` is a hash of issuer and email (`plugins/auth/src/tokens.ts#subjectFor`).
 - Cookie `qm_idp_session` (`plugins/auth/src/server.ts#sessionCookie`): session token plus an HMAC over issuer, client id and token (`plugins/auth/src/server.ts#cookieSignature`); HttpOnly, Secure, SameSite=Lax, path is the issuer's path.
 - Browser `sessionStorage` key `qm.signin.token`: holds the link token for the confirm page (`plugins/auth/src/pages.ts#CONFIRM_SCRIPT`).
-- In memory only: the in-flight delivery counter, the branding cache, and `CFG`, read once from `process.env` when `plugins/auth/src/index.ts` is imported.
+- In memory only: the branding cache, and `CFG`, read once from `process.env` when `plugins/auth/src/index.ts` is imported.
 - Environment: read once by `plugins/auth/src/config.ts#readConfig` (plus `NODE_ENV` in `plugins/auth/src/index.ts`).
 
 ## Already here, don't rebuild

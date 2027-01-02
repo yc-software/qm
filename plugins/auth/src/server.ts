@@ -17,7 +17,6 @@ import { confirmSignInPage, signInPage, linkSentPage, problemPage, CONFIRM_PAGE_
 
 const MAX_FORM_BYTES = 8 * 1024;
 const ID_TOKEN_TTL_S = 300;
-const MAX_INFLIGHT_SENDS = 32;
 
 export interface AuthDeps {
   cfg: AuthConfig;
@@ -138,19 +137,8 @@ export function createAuthHandler(deps: AuthDeps): (req: IncomingMessage, res: S
       ...extra,
     });
   const linkTtlMinutes = Math.max(1, Math.round(cfg.linkTtlS / 60));
-  let inFlightSends = 0;
-  const background = (task: () => Promise<void>): void => {
-    if (inFlightSends >= MAX_INFLIGHT_SENDS) {
-      console.warn("[auth] sign-in link suppressed: too many deliveries already in flight");
-      return;
-    }
-    inFlightSends++;
-    notify(
-      task().finally(() => {
-        inFlightSends--;
-      }),
-    );
-  };
+  const within = (kind: string, value: string, limit: number, nowMs: number): Promise<boolean> =>
+    withinRateLimit(claims, { secret: cfg.tokenSecret, kind, value, limit, windowS: cfg.sendWindowS, nowMs });
 
   const problem = (res: ServerResponse, status: number, heading: string, msg: string, detail?: string): void =>
     sendHtml(
@@ -172,6 +160,11 @@ export function createAuthHandler(deps: AuthDeps): (req: IncomingMessage, res: S
       "Email delivery isn't configured",
       "Your administrator needs to configure email delivery before you can request a sign-in link.",
     );
+
+  const unavailable = (res: ServerResponse, error: unknown, msg: string): void => {
+    reportBackendError(error);
+    problem(res, 503, "Sign-in is temporarily unavailable", msg);
+  };
 
   const passwordUnavailable = (res: ServerResponse): void =>
     problem(
@@ -266,13 +259,8 @@ export function createAuthHandler(deps: AuthDeps): (req: IncomingMessage, res: S
       let session: RememberedSession | null;
       try {
         session = await sessions.use(token);
-      } catch {
-        return problem(
-          res,
-          503,
-          "Sign-in is temporarily unavailable",
-          "The sign-in service cannot reach its backend. Try again in a minute.",
-        );
+      } catch (e) {
+        return unavailable(res, e, "The sign-in service cannot reach its backend. Try again in a minute.");
       }
       if (
         session &&
@@ -314,25 +302,17 @@ export function createAuthHandler(deps: AuthDeps): (req: IncomingMessage, res: S
     const nowMs = now();
     const ip = clientIpOf(req);
     try {
-      const within = async (kind: string, value: string, limit: number): Promise<boolean> =>
-        withinRateLimit(claims, { secret: cfg.tokenSecret, kind, value, limit, windowS: cfg.sendWindowS, nowMs });
-      if (!(await within("password-ip", ip, cfg.passwordLimitPerIp))) {
+      if (!(await within("password-ip", ip, cfg.passwordLimitPerIp, nowMs))) {
         console.warn("[auth] password sign-in refused: per-address attempt limit reached for the requesting client");
         return reject(429, "Too many sign-in attempts. Wait a while, then try again.");
       }
-      if (!(await within("password-account", email, cfg.passwordLimitPerEmail))) {
+      if (!(await within("password-account", email, cfg.passwordLimitPerEmail, nowMs))) {
         console.warn("[auth] password sign-in refused: per-account attempt limit reached");
         return reject(429, "Too many sign-in attempts. Wait a while, then try again.");
       }
     } catch (e) {
       if (!(e instanceof ClaimStoreUnavailableError)) throw e;
-      reportBackendError(e);
-      return problem(
-        res,
-        503,
-        "Sign-in is temporarily unavailable",
-        "The sign-in service cannot reach its backend. Try again in a minute.",
-      );
+      return unavailable(res, e, "The sign-in service cannot reach its backend. Try again in a minute.");
     }
     const matched = await verifyPassword(password, cfg.passwordUsers.get(email));
     if (!matched || !(await emailAllowed(email))) {
@@ -342,13 +322,8 @@ export function createAuthHandler(deps: AuthDeps): (req: IncomingMessage, res: S
     let session: RememberedSession & { token: string };
     try {
       session = await sessions.create(email, cfg.sessionIdleS, cfg.sessionAbsoluteS);
-    } catch {
-      return problem(
-        res,
-        503,
-        "Sign-in is temporarily unavailable",
-        "The sign-in service cannot remember this browser. Try again in a minute.",
-      );
+    } catch (e) {
+      return unavailable(res, e, "The sign-in service cannot remember this browser. Try again in a minute.");
     }
     console.log(`[auth] password sign-in for ${email}`);
     return issueCode(res, request, email, session.authTime, sessionCookie(session.token, session));
@@ -356,18 +331,16 @@ export function createAuthHandler(deps: AuthDeps): (req: IncomingMessage, res: S
 
   async function sendLink(request: AuthRequest, email: string, ip: string, sender: Mailer): Promise<void> {
     const nowMs = now();
-    const within = async (kind: string, value: string, limit: number): Promise<boolean> =>
-      withinRateLimit(claims, { secret: cfg.tokenSecret, kind, value, limit, windowS: cfg.sendWindowS, nowMs });
     if (!(await emailAllowed(email))) {
       console.warn(`[auth] sign-in link suppressed: ${email} is not on the permitted list`);
       return;
     }
     try {
-      if (!(await within("ip", ip, cfg.sendLimitPerIp))) {
+      if (!(await within("ip", ip, cfg.sendLimitPerIp, nowMs))) {
         console.warn("[auth] sign-in link suppressed: per-address rate limit reached for the requesting client");
         return;
       }
-      if (!(await within("mailbox", email, cfg.sendLimitPerEmail))) {
+      if (!(await within("mailbox", email, cfg.sendLimitPerEmail, nowMs))) {
         console.warn("[auth] sign-in link suppressed: per-mailbox rate limit reached");
         return;
       }
@@ -430,7 +403,7 @@ export function createAuthHandler(deps: AuthDeps): (req: IncomingMessage, res: S
         ttlMinutes: linkTtlMinutes,
       }),
     );
-    background(() => sendLink(request, email, ip, mailer));
+    notify(sendLink(request, email, ip, mailer));
   }
 
   function confirmVerify(res: ServerResponse): void {
@@ -460,11 +433,9 @@ export function createAuthHandler(deps: AuthDeps): (req: IncomingMessage, res: S
       linkClaimed = await claimOnce(claims, `link:${opened.jti}`, opened.expiresAtMs);
     } catch (e) {
       if (!(e instanceof ClaimStoreUnavailableError)) throw e;
-      reportBackendError(e);
-      return problem(
+      return unavailable(
         res,
-        503,
-        "Sign-in is temporarily unavailable",
+        e,
         "The sign-in service cannot reach its backend. Try again in a minute — this link stays valid.",
       );
     }
@@ -484,13 +455,8 @@ export function createAuthHandler(deps: AuthDeps): (req: IncomingMessage, res: S
     let session: RememberedSession & { token: string };
     try {
       session = await sessions.create(link.email, cfg.sessionIdleS, cfg.sessionAbsoluteS);
-    } catch {
-      return problem(
-        res,
-        503,
-        "Sign-in is temporarily unavailable",
-        "The sign-in service cannot remember this browser. Request a fresh link in a minute.",
-      );
+    } catch (e) {
+      return unavailable(res, e, "The sign-in service cannot remember this browser. Request a fresh link in a minute.");
     }
     return issueCode(res, link, link.email, session.authTime, sessionCookie(session.token, session));
   }
