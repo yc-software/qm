@@ -763,6 +763,29 @@ test("a PERSONAL-scope token without the person's authority cannot edit or delet
   }
 });
 
+test("a room's token cannot edit, archive or restore the actor's personal skill or another room's skill", async () => {
+  const srv = await startSecure();
+  try {
+    const rooms = ["C8", "C9"];
+    await storeChannels(
+      srv.directory,
+      rooms.map((c) => privateRoom(c, c)),
+      rooms.map((c) => channelPair(c, "avery")),
+    );
+    const own = await publish(srv.skills, scopeId("personal", "avery"), "mine", "v1", "avery");
+    const other = await publish(srv.skills, scopeId("channel", "C9"), "theirs", "v1", "avery");
+    const cap = await srv.cap("avery", scopeId("channel", "C8"));
+    for (const id of [own.id, other.id]) {
+      assert.equal((await send(srv, "PUT", `/v1/skills/${id}`, { body: { body: "# x" }, cap })).status, 404);
+      assert.equal((await send(srv, "DELETE", `/v1/skills/${id}`, { cap })).status, 404);
+      await srv.skills.archive(id);
+      assert.equal((await send(srv, "POST", `/v1/skills/${id}/restore`, { cap })).status, 404);
+    }
+  } finally {
+    await srv.close();
+  }
+});
+
 test("a PERSONAL-scope token without the person's authority may still edit + delete its OWNER'S OWN personal skill", async () => {
   const srv = await startSecure();
   try {
