@@ -35,68 +35,48 @@ export function withOffChatRecipients<T extends DeliveryStore>(
         signInKeys = new Set((await deps.signInMembers()).map((member) => personKey(member.principalId)));
       return ids.some((candidate) => signInKeys!.has(personKey(candidate)));
     };
-    type Planned =
-      | { kind: "direct"; input: EnqueueDeliveryInput }
-      | { kind: "member"; input: EnqueueDeliveryInput; cardRecipient?: string }
-      | { kind: "webHome"; input: EnqueueDeliveryInput; recipient: string };
-    const planned: Planned[] = [];
-    const webHomeRecipients = new Set<string>();
+    const batch: EnqueueDeliveryInput[] = [];
+    const primaryIndices: number[] = [];
+    const webEntries: { index: number; input: EnqueueDeliveryInput; recipient: string; idempotencyKey: string }[] = [];
+    const toWebHome = (input: EnqueueDeliveryInput, recipient: string, idempotencyKey: string) => {
+      webEntries.push({ index: batch.length, input, recipient, idempotencyKey });
+      batch.push(input);
+    };
     for (const input of inputs) {
+      primaryIndices.push(batch.length);
       const { destination } = input;
       if (destination.type !== "principal") {
-        planned.push({ kind: "direct", input });
+        batch.push(input);
         continue;
       }
       const card = destination.webHome === true;
       const member = chatMember(destination.target);
       if (member) {
-        if (card) webHomeRecipients.add(destination.target);
-        planned.push({
-          kind: "member",
-          input: { ...input, destination: { ...destination, target: member.principalId } },
-          ...(card ? { cardRecipient: destination.target } : {}),
-        });
-        continue;
+        batch.push({ ...input, destination: { ...destination, target: member.principalId } });
+        if (card) toWebHome(input, destination.target, `web-home:${input.idempotencyKey}`);
+      } else if (card || (await signsIn(destination.target))) {
+        toWebHome(input, destination.target, input.idempotencyKey);
+      } else {
+        batch.push(input);
       }
-      if (card || (await signsIn(destination.target))) {
-        webHomeRecipients.add(destination.target);
-        planned.push({ kind: "webHome", input, recipient: destination.target });
-        continue;
-      }
-      planned.push({ kind: "direct", input });
     }
-    const homes = webHomeRecipients.size
+    const homeRef = (recipient: string) => `web:${recipient}:direct`;
+    const recipients = [...new Set(webEntries.map((entry) => entry.recipient))];
+    const homes = recipients.length
       ? await deps.sessions.ensureWebHomes(
-          [...webHomeRecipients].map((recipient) => ({
-            threadRef: `web:${recipient}:direct`,
+          recipients.map((recipient) => ({
+            threadRef: homeRef(recipient),
             scopeId: scopeId("personal", recipient),
             principalId: recipient,
           })),
         )
       : new Map<string, string>();
-    const webHomeEntry = (
-      input: EnqueueDeliveryInput,
-      recipient: string,
-      idempotencyKey: string,
-    ): EnqueueDeliveryInput => ({
-      ...input,
-      idempotencyKey,
-      destination: withWebTranscriptText({ type: "web", target: homes.get(recipient) ?? `web:${recipient}:direct` }),
-    });
-    const batch: EnqueueDeliveryInput[] = [];
-    const primaryIndices: number[] = [];
-    for (const item of planned) {
-      primaryIndices.push(batch.length);
-      if (item.kind === "direct") {
-        batch.push(item.input);
-      } else if (item.kind === "member") {
-        batch.push(item.input);
-        if (item.cardRecipient)
-          batch.push(webHomeEntry(item.input, item.cardRecipient, `web-home:${item.input.idempotencyKey}`));
-      } else {
-        batch.push(webHomeEntry(item.input, item.recipient, item.input.idempotencyKey));
-      }
-    }
+    for (const { index, input, recipient, idempotencyKey } of webEntries)
+      batch[index] = {
+        ...input,
+        idempotencyKey,
+        destination: withWebTranscriptText({ type: "web", target: homes.get(recipient) ?? homeRef(recipient) }),
+      };
     const enqueued = await store.enqueueMany(batch);
     return primaryIndices.map((index) => enqueued[index]!);
   };
