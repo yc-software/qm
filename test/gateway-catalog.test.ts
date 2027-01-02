@@ -46,7 +46,7 @@ function fixture(models = [group()], aliases = {}) {
   let clock = 0;
   let status = 200;
   let metadata = models;
-  let listing = models.map((m) => ({ id: m.model_group }));
+  let listing: { id: unknown }[] = models.map((m) => ({ id: m.model_group }));
   const calls: Array<{ url: string; options?: RequestInit }> = [];
   const fetcher: typeof fetch = async (url, options) => {
     calls.push({ url: String(url), options });
@@ -65,7 +65,7 @@ function fixture(models = [group()], aliases = {}) {
     metadata: (next: typeof models) => {
       metadata = next;
     },
-    listing: (next: string[]) => {
+    listing: (next: unknown[]) => {
       listing = next.map((id) => ({ id }));
     },
   };
@@ -129,7 +129,7 @@ test("only models present in both responses with valid chat capabilities are sel
     group("no-output-room", { max_input_tokens: 1, max_output_tokens: 1 }),
     group("not-authorized"),
   ]);
-  f.listing(["vendor/new-model", "embed", "no-tools", "no-context", "bad-price", "bad-output", "no-output-room"]);
+  f.listing(["vendor/new-model", "embed", "no-tools", "no-context", "bad-price", "bad-output", "no-output-room", 7]);
   await f.catalog.refresh();
   assert.deepEqual(Object.keys(f.catalog.transport.models), ["gateway/vendor/new-model", "gateway/embed"]);
   assert.deepEqual(

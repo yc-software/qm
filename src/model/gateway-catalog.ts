@@ -25,10 +25,6 @@ function record(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-function modelId(value: unknown): value is string {
-  return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:/+-]*$/.test(value);
-}
-
 function tokens(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
@@ -67,7 +63,7 @@ function cachePrices(
 
 function parseModel(value: unknown, allowed: Set<string>, baseUrl: string): GatewayModel | EmbeddingModel | undefined {
   const info = record(value);
-  if (!info || !modelId(info.model_group) || !allowed.has(info.model_group)) return undefined;
+  if (!info || typeof info.model_group !== "string" || !allowed.has(info.model_group)) return undefined;
   if (info.mode === "embedding") {
     return {
       kind: "embedding",
@@ -193,13 +189,7 @@ export function createGatewayCatalog(
           readCatalog(`${baseUrl}/models`, config, fetcher),
           readCatalog(`${root}/model_group/info`, config, fetcher),
         ]);
-        const allowed = new Set(
-          listing.flatMap((entry) => {
-            const id = record(entry)?.id;
-            if (!modelId(id)) throw new Error("Invalid gateway model id");
-            return [id];
-          }),
-        );
+        const allowed = new Set(listing.map((entry) => record(entry)?.id).filter((id) => typeof id === "string"));
         const models = metadata.flatMap((entry) => {
           const model = parseModel(entry, allowed, baseUrl);
           return model ? [model] : [];
