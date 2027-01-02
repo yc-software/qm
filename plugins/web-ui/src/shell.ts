@@ -1,4 +1,4 @@
-import { loadMessageTranscript, messageLinkSeq } from "./message-link.ts";
+import { messageLinkSeq } from "./message-link.ts";
 import { initializeBrowserErrors, reportHandledError, stopBrowserErrors } from "./browser-errors";
 import { showAppShare } from "./embedder";
 import { initializeAnalytics, capturePageview, stopAnalytics } from "./product-analytics";
@@ -32,14 +32,7 @@ import {
   X,
   type IconNode,
 } from "lucide";
-import {
-  fetchRuntimeConfig,
-  fetchSessionApprovals,
-  fetchTranscript,
-  TAIL_TURNS,
-  loadChatPrefs,
-  fetchSessionRow,
-} from "./core-bridge";
+import { fetchRuntimeConfig, fetchSessionApprovals, loadChatPrefs, fetchSessionRow } from "./core-bridge";
 import { api, ApiError, setSigninRequiredHandler, type SigninRequired, webFetch, withBase } from "./core-fetch";
 import { seedRuntimeConfig } from "./runtime-config-store";
 import { appEditThreadRef } from "../../chassis/src/app-edit";
@@ -120,7 +113,7 @@ import {
 import { onCustomEmojiLoaded } from "./project-icon";
 import { filesOwnerShown, linkedFileShown, openFileLink, openFilesOwnedBy, renderFiles } from "./files";
 import { openChatSearch } from "./search";
-import { openSessionAtMessage, showLinkedSession } from "./open-message";
+import { fetchLinkedTranscript, openSessionAtMessage, showLinkedSession } from "./open-message";
 import { closeBrowse, openBrowse, sidebarDestinations } from "./browse";
 import { attachTooltip, hideTooltip, tip } from "./tooltip";
 import {
@@ -1337,7 +1330,7 @@ export async function boot(): Promise<void> {
   let transcriptUnavailable = false;
   const wantedSeq = messageLinkSeq(location.search);
   const loadLinkedTranscript = (id: string) =>
-    loadMessageTranscript((window) => fetchTranscript(id, window), wantedSeq, TAIL_TURNS).catch((error: unknown) => {
+    fetchLinkedTranscript(id, wantedSeq).catch((error: unknown) => {
       transcriptUnavailable = !(error instanceof ApiError && (error.status === 404 || error.status === 403));
       return null;
     });

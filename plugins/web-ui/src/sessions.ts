@@ -50,7 +50,7 @@ import {
   regenerateTitle,
   sharedContextLabel,
   slackThreadUrl,
-  TAIL_TURNS,
+  CURRENT_AND_PREVIOUS_TURNS,
   type TranscriptPage,
   updateSession,
   type PendingApproval,
@@ -63,8 +63,8 @@ import {
   cachedTranscript,
   clearTranscriptCache,
   dropTranscript,
-  storeTranscript,
-  transcriptChanged,
+  reconcileCachedTranscript,
+  storeOpeningWindow,
 } from "./transcript-cache";
 import { reportHandledError } from "./browser-errors";
 import {
@@ -1778,7 +1778,7 @@ export async function clearMainChatById(sessionId: string): Promise<void> {
   try {
     await clearMainChat(s.id);
     dropTranscript(s.id);
-    const page = await fetchTranscript(s.id, { tailTurns: TAIL_TURNS });
+    const page = await fetchTranscript(s.id, { tailTurns: CURRENT_AND_PREVIOUS_TURNS });
     await Promise.all(shown().map((open) => openSessionInto(open, s, Promise.resolve(page))));
     await refreshSessions({ silent: true });
   } catch (error) {
@@ -2479,9 +2479,9 @@ export async function openSessionInto(
       tracked,
       items: cached.items?.length ?? 0,
     });
-    void reconcileCachedTranscript(conv, s, cached, approvals, conv.transcriptAnchor()).catch((error: unknown) =>
-      reportHandledError("web:transcript_reconcile", error),
-    );
+    void conv
+      .applyTranscript(s, reconcileCachedTranscript(s.id, cached), approvals)
+      .catch((error: unknown) => reportHandledError("web:transcript_reconcile", error));
     return true;
   }
 
@@ -2494,7 +2494,9 @@ export async function openSessionInto(
   const isCurrent = conv.mountLoadingPane();
 
   const fetchPage = (): Promise<TranscriptPage | null> =>
-    fetchTranscript(s.id, { tailTurns: TAIL_TURNS }).catch(swallowAs("web-ui: load session transcript", null));
+    fetchTranscript(s.id, { tailTurns: CURRENT_AND_PREVIOUS_TURNS }).catch(
+      swallowAs("web-ui: load session transcript", null),
+    );
   const continuable = s.canContinue === true;
   const approvals = continuable ? (approvalsPrefetch ?? fetchSessionApprovals(s.id)) : null;
   let prefetched = false;
@@ -2533,7 +2535,7 @@ export async function openSessionInto(
     return false;
   }
 
-  storeTranscript(s.id, transcriptRes);
+  storeOpeningWindow(s.id, transcriptRes);
   mountTranscript(conv, s, transcriptRes, approvals);
   renderList();
   reportPainted();
@@ -2577,24 +2579,4 @@ function mountTranscript(
   } else {
     conv.mountReadOnlyPage(s, page);
   }
-}
-
-async function reconcileCachedTranscript(
-  conv: Conversation,
-  s: CoreSession,
-  cached: TranscriptPage,
-  approvals: Promise<{ approvals: PendingApproval[] } | null> | null,
-  mountedAnchor: number | null,
-): Promise<void> {
-  let page: TranscriptPage;
-  try {
-    page = await fetchTranscript(s.id, { tailTurns: TAIL_TURNS });
-  } catch (error) {
-    dropTranscript(s.id);
-    throw error;
-  }
-  if (!transcriptChanged(cached, page)) return;
-  storeTranscript(s.id, page);
-  if (isLiveConversation(conv) && conv.state.sessionId === s.id)
-    await conv.applyTranscript(s, page, approvals, mountedAnchor);
 }

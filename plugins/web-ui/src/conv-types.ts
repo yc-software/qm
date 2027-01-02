@@ -119,12 +119,10 @@ export interface ChatSurface {
   onDelivery(threadRef: string): void;
   applyTranscript(
     s: CoreSession,
-    page: import("./core-bridge").TranscriptPage,
+    fresh: Promise<import("./core-bridge").TranscriptPage | null>,
     approvals: Promise<{ approvals: PendingApproval[] } | null> | null,
-    mountedAnchor: number | null,
   ): Promise<void>;
   mountReadOnlyPage(s: CoreSession, page: import("./core-bridge").TranscriptPage): void;
-  transcriptAnchor(): number | null;
   resumeIfIdle(): void;
   catchUp(): void;
   redraw(): void;

@@ -1,7 +1,8 @@
 import { LRUCache } from "lru-cache";
-import { swallow } from "../../chassis/src/errors";
-import { api } from "./core-fetch";
-import { fetchTranscript, TAIL_TURNS, type TranscriptPage } from "./core-bridge";
+import { swallow } from "../../chassis/src/errors.ts";
+import { api } from "./core-fetch.ts";
+import { fetchTranscript, CURRENT_AND_PREVIOUS_TURNS, type TranscriptPage } from "./core-bridge.ts";
+import { isUserMessage } from "./items.ts";
 
 export type CachedTranscript = TranscriptPage & { hasEarlier?: boolean };
 
@@ -39,8 +40,18 @@ export function cachedTranscript(id: string): CachedTranscript | undefined {
   return cache.get(id);
 }
 
-export function storeTranscript(id: string, page: TranscriptPage): void {
-  cache.set(id, page);
+export function storeTranscript(id: string, page: TranscriptPage, previous?: TranscriptPage): void {
+  if (!previous || cache.peek(id) === previous) cache.set(id, page);
+}
+
+function latestTurns(page: TranscriptPage, turns: number): TranscriptPage {
+  const start = page.items.findLastIndex((item) => isUserMessage(item) && --turns === 0);
+  if (start <= 0) return page;
+  return { ...page, items: page.items.slice(start), earlierItems: (page.earlierItems ?? 0) + start };
+}
+
+export function storeOpeningWindow(id: string, page: TranscriptPage): void {
+  storeTranscript(id, latestTurns(page, CURRENT_AND_PREVIOUS_TURNS));
 }
 
 export function dropTranscript(id: string): void {
@@ -54,22 +65,40 @@ export function clearTranscriptCache(): void {
   cache.clear();
 }
 
+function keepFilledWindow(cached: CachedTranscript, fresh: TranscriptPage): TranscriptPage {
+  const anchor = pageAnchor(fresh);
+  const overlap = (fresh.earlierItems ?? 0) - (cached.earlierItems ?? 0);
+  if (cached.hasEarlier || anchor === null || overlap <= 0 || cached.items[overlap]?.seq !== anchor) return fresh;
+  const turns = cached.items.filter(isUserMessage).length;
+  if (turns <= CURRENT_AND_PREVIOUS_TURNS) return fresh;
+  return latestTurns(withEarlierItems(fresh, cached, anchor), turns);
+}
+
+export async function reconcileCachedTranscript(id: string, cached: CachedTranscript): Promise<TranscriptPage | null> {
+  let fresh: TranscriptPage;
+  try {
+    fresh = await fetchTranscript(id, { tailTurns: CURRENT_AND_PREVIOUS_TURNS });
+  } catch (error) {
+    if (cache.peek(id) === cached) dropTranscript(id);
+    throw error;
+  }
+  if (!transcriptChanged(cached, fresh)) return null;
+  const page = keepFilledWindow(cached, fresh);
+  storeTranscript(id, page, cached);
+  return page;
+}
+
 export function refreshCachedTranscript(id: string): void {
   if (!cache.has(id) || pendingRefreshes.has(id)) return;
   pendingRefreshes.set(
     id,
     setTimeout(() => {
       pendingRefreshes.delete(id);
-      if (!cache.has(id)) return;
-      fetchTranscript(id, { tailTurns: TAIL_TURNS }).then(
-        (page) => {
-          if (cache.has(id)) cache.set(id, page);
-        },
-        (error: unknown) => {
-          cache.delete(id);
-          swallow("web-ui: refresh cached transcript", error);
-        },
-      );
+      const cached = cache.peek(id);
+      if (cached)
+        void reconcileCachedTranscript(id, cached).catch((error: unknown) =>
+          swallow("web-ui: refresh cached transcript", error),
+        );
     }, CACHE_REFRESH_DEBOUNCE_MS),
   );
 }

@@ -2,6 +2,8 @@ import { item } from "./item-fixture.ts";
 import assert from "node:assert/strict";
 import test, { after, beforeEach } from "node:test";
 import { browserEnv } from "./browser-env.ts";
+import { isUserMessage } from "../src/items.ts";
+import { transcriptChanged } from "../src/transcript-cache.ts";
 import type { TranscriptPage } from "../src/core-bridge.ts";
 
 const entry = (seq: number, text: string) =>
@@ -10,10 +12,10 @@ const page = (...seqs: number[]): TranscriptPage => ({ items: seqs.map((seq) => 
 
 const pin = (id: string) => ({ id, addedBy: "tester", createdAt: 1 });
 
-const TAIL = 6;
 const transcripts = new Map<string, ReturnType<typeof entry>[]>();
 const approvals = new Map<string, Array<{ requestId: string; command: string; reason: string }>>();
 const requests: string[] = [];
+let holdTail: Promise<void> | undefined;
 const failing = new Set<string>();
 const env = await browserEnv({
   fetch: async (input) => {
@@ -42,8 +44,13 @@ const env = await browserEnv({
     if (id) {
       const all = transcripts.get(decodeURIComponent(id)) ?? [];
       const since = Number(url.searchParams.get("sinceSeq") ?? 0);
-      const items = all.filter((e) => e.seq >= since).slice(-TAIL);
-      return Response.json({ items, earlierItems: all.length - items.length });
+      const before = Number(url.searchParams.get("beforeSeq") ?? Infinity);
+      const turns = Number(url.searchParams.get("tailTurns") ?? Infinity);
+      if (holdTail && before === Infinity) await holdTail;
+      const available = all.filter((e) => e.seq < before);
+      const start = available.filter(isUserMessage).at(-turns)?.seq ?? 0;
+      const items = available.filter((e) => e.seq >= Math.max(since, start));
+      return Response.json({ items, earlierItems: available.length - items.length });
     }
     return Response.json({ contexts: [], items: [], crons: [] });
   },
@@ -67,6 +74,7 @@ beforeEach(async () => {
   shell.appState.currentView = "chats";
   shell.appState.mainEl = document.querySelector("main");
   requests.length = 0;
+  holdTail = undefined;
   transcripts.clear();
   approvals.clear();
   failing.clear();
@@ -110,12 +118,12 @@ test("the cache also bounds the characters it holds", () => {
 
 test("a page changes when it brings a new entry, pins, goal or runtime", () => {
   const base = { ...page(1, 2, 3), pins: [pin("p")] } as TranscriptPage;
-  assert.equal(cache.transcriptChanged(base, { ...page(1, 2, 3), pins: [pin("p")] } as TranscriptPage), false);
-  assert.equal(cache.transcriptChanged(base, page(2, 3)), true, "pins dropped");
-  assert.equal(cache.transcriptChanged({ ...page(1, 2, 3) } as TranscriptPage, page(2, 3)), false, "a trimmed tail");
-  assert.equal(cache.transcriptChanged(base, { ...page(2, 3, 4), pins: [pin("p")] } as TranscriptPage), true);
+  assert.equal(transcriptChanged(base, { ...page(1, 2, 3), pins: [pin("p")] } as TranscriptPage), false);
+  assert.equal(transcriptChanged(base, page(2, 3)), true, "pins dropped");
+  assert.equal(transcriptChanged(page(1, 2, 3), page(2, 3)), false, "a trimmed tail");
+  assert.equal(transcriptChanged(base, { ...page(2, 3, 4), pins: [pin("p")] } as TranscriptPage), true);
   assert.equal(
-    cache.transcriptChanged(base, { ...page(1, 2, 3), pins: [pin("p")], goal: { objective: "x" } } as TranscriptPage),
+    transcriptChanged(base, { ...page(1, 2, 3), pins: [pin("p")], goal: { objective: "x" } } as TranscriptPage),
     true,
   );
 });
@@ -148,6 +156,65 @@ test("the latest rows paint before older cached history without losing the full 
   assert.match(stack(), /message 0[\s\S]*message 5/);
 });
 
+test("a switch loads the current and previous turns, then pages back on demand", async () => {
+  transcripts.set("a", page(0, 1, 2, 3, 4, 5, 6).items);
+  await sessions.openSession(session("a"));
+  assert.doesNotMatch(mounted(), /message 3/);
+  assert.match(mounted(), /message 4.*message 5.*message 6/);
+  document.querySelector<HTMLButtonElement>(".earlier-messages-btn")!.click();
+  await settle();
+  assert.ok(requests.includes("/api/sessions/a?tailTurns=25&beforeSeq=4"));
+  assert.match(mounted(), /message 0.*message 3.*message 4.*message 6/);
+});
+
+test("a message link opens its target without making later switches replay that history", async () => {
+  const { openSessionAtMessage } = await env.vite.ssrLoadModule("/src/open-message.ts");
+  transcripts.set("a", page(0, 1, 2, 3, 4, 5, 6, 7).items);
+  transcripts.set("other", [entry(0, "other chat")]);
+  await openSessionAtMessage("a", 0, async () => session("a"));
+  assert.match(mounted(), /message 0.*message 7/);
+  await sessions.openSession(session("other"));
+  await sessions.openSession(session("a"));
+  assert.doesNotMatch(mounted(), /message 3/);
+  assert.match(mounted(), /message 4.*message 7/);
+  document.querySelector<HTMLButtonElement>(".earlier-messages-btn")!.click();
+  await settle();
+  assert.match(mounted(), /message 0.*message 7/);
+});
+
+test("a short cached view fills from the refreshed tail without losing the newest reply", async () => {
+  transcripts.set("a", page(0, 1, 2, 3, 4, 5, 6, 7).items);
+  await visitThenLeave("a");
+  transcripts.get("a")!.push(...page(8, 9).items);
+  const held = Promise.withResolvers<void>();
+  holdTail = held.promise;
+  await sessions.openSession(session("a"));
+  const scroller = document.querySelector(".chat-scroll")!;
+  Object.defineProperties(scroller, {
+    clientHeight: { value: 300 },
+    scrollHeight: { get: () => scroller.querySelectorAll(".user-row").length * 100 },
+  });
+  await settle();
+  assert.match(mounted(), /message 7/);
+  assert.ok(!requests.some((path) => path.includes("beforeSeq=")));
+  held.resolve();
+  await settle();
+  assert.deepEqual(
+    requests.filter((path) => path.includes("beforeSeq=")),
+    ["/api/sessions/a?tailTurns=2&beforeSeq=6"],
+  );
+  assert.match(mounted(), /message 2.*message 5.*message 6.*message 9/);
+  await sessions.openSession(session("other"));
+  transcripts.get("a")!.push(...page(10, 11).items);
+  requests.length = 0;
+  await sessions.openSession(session("a"));
+  assert.match(mounted(), /message 2.*message 9/, "the next switch reuses the filled viewport");
+  await settle();
+  assert.match(mounted(), /message 4.*message 7.*message 8.*message 11/);
+  assert.doesNotMatch(mounted(), /message 2/);
+  assert.ok(!requests.some((path) => path.includes("beforeSeq=")));
+});
+
 test("revisiting a session mounts from cache at once, then refreshes the tail in the background", async () => {
   transcripts.set("a", [entry(0, "first question"), entry(1, "first answer")]);
   await visitThenLeave("a");
@@ -162,7 +229,7 @@ test("revisiting a session mounts from cache at once, then refreshes the tail in
 
   assert.deepEqual(
     requests.filter((path) => path.startsWith("/api/sessions/a?")),
-    ["/api/sessions/a?tailTurns=25"],
+    ["/api/sessions/a?tailTurns=2"],
   );
   assert.match(mounted(), /fresh answer/);
   assert.match(mounted(), /first answer/);
@@ -210,13 +277,16 @@ test("a read-only session mounts from cache and remounts with the refreshed tail
   await opening;
   await settle();
   assert.match(document.body.textContent ?? "", /late arrival/);
-  assert.equal(cache.cachedTranscript("ro").items.length, TAIL, "the cache holds the server's tail window");
+  assert.deepEqual(
+    cache.cachedTranscript("ro").items.map((e: { seq: number }) => e.seq),
+    [8, 9, 10],
+  );
 });
 
 test("a failed refresh keeps the cached view and drops the cache entry", async () => {
   transcripts.set("a", [entry(0, "first question"), entry(1, "first answer")]);
   await visitThenLeave("a");
-  failing.add("/api/sessions/a?tailTurns=25");
+  failing.add("/api/sessions/a?tailTurns=2");
 
   await sessions.openSession(session("a"));
   assert.match(mounted(), /first answer/);
@@ -226,7 +296,7 @@ test("a failed refresh keeps the cached view and drops the cache entry", async (
   assert.equal(cache.cachedTranscript("a"), undefined, "retry opens cold");
 });
 
-test("the first click paints the warmed turn synchronously then loads history and newer replies", async () => {
+test("the first click paints the warmed turn synchronously then reconciles newer replies", async () => {
   transcripts.set("a", [entry(0, "start"), entry(1, "one"), entry(2, "next"), entry(3, "two")]);
   await cache.warmTranscripts(["a"]);
   transcripts.get("a")!.push(entry(4, "new question"), entry(5, "three"));
@@ -235,7 +305,7 @@ test("the first click paints the warmed turn synchronously then loads history an
   assert.doesNotMatch(mounted(), /new question/);
   await opening;
   await settle();
-  assert.match(mounted(), /start.*three/);
+  assert.match(mounted(), /next.*two.*new question.*three/);
 });
 
 test("signing out clears the cache", async () => {
@@ -264,7 +334,7 @@ test("a burst of nudges for a cached chat refreshes its tail once, a second late
   await new Promise((resolve) => setTimeout(resolve, 1_100));
   await settle();
 
-  assert.deepEqual(fetched(), ["/api/sessions/a?tailTurns=25"]);
+  assert.deepEqual(fetched(), ["/api/sessions/a?tailTurns=2"]);
   assert.deepEqual(
     cache.cachedTranscript("a").items.map((e: { seq: number }) => e.seq),
     [0, 1, 2, 3],
@@ -287,7 +357,7 @@ test("a refresh fetches only entries after the loaded window and keeps that wind
     requests.filter((path) => path.startsWith("/api/sessions/a?")),
     ["/api/sessions/a?sinceSeq=8"],
   );
-  assert.match(mounted(), /message 2[\s\S]*late reply/);
+  assert.match(mounted(), /message 4[\s\S]*late reply/);
   assert.equal(mounted().includes("message 7"), false);
-  assert.equal(conv.state.transcriptAnchorSeq, 2);
+  assert.equal(conv.state.transcriptAnchorSeq, 4);
 });
