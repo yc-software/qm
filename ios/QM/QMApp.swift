@@ -174,19 +174,13 @@ struct RootView: View {
       "Sign out of QM?", isPresented: $confirmingSignOut, titleVisibility: .visible
     ) {
       Button("Sign out", role: .destructive) {
-        selectedConversation = nil
-        homePath = []
-        showingConversations = true
+        closeConversation()
         model.signOut()
       }
     } message: {
       Text("Signing out clears unsent drafts for this account on this device.")
     }
-    .onChange(of: model.client?.baseURL) {
-      selectedConversation = nil
-      homePath = []
-      showingConversations = true
-    }
+    .onChange(of: model.client?.baseURL) { closeConversation() }
     .onChange(of: selectedConversation?.threadRef) { _, threadRef in
       if threadRef != model.hiddenThread { model.clearHiddenChat() }
     }
@@ -206,12 +200,16 @@ struct RootView: View {
     }
     .onChange(of: model.client?.hasSession) { _, hasSession in
       if hasSession == false {
-        selectedConversation = nil
-        homePath = []
-        showingConversations = true
+        closeConversation()
         model.resetAfterSessionLoss()
       }
     }
+  }
+
+  private func closeConversation() {
+    selectedConversation = nil
+    homePath = []
+    showingConversations = true
   }
 
   private func open(_ conversation: Conversation) {
