@@ -20,7 +20,13 @@ import {
   putAdminSessionPersona,
   unlockSessions,
 } from "./admin/sessions.ts";
-import { downloadAdminFile, listAdminFiles, readAdminFile, uploadAdminFile } from "./admin/files.ts";
+import {
+  downloadAdminFile,
+  listAdminFiles,
+  listSessionArchives,
+  readAdminFile,
+  uploadAdminFile,
+} from "./admin/files.ts";
 import {
   archiveAdminSkill,
   getAdminSkill,
@@ -657,6 +663,13 @@ const routes: Route<ApiCtx>[] = [
     },
   ]).map((route) => ({ ...route, browser: "self" as const })),
   ...withAdmin([
+    {
+      method: "GET",
+      path: "/v1/admin/session-archives",
+      auth: "either",
+      admin: { privateRead: "always" },
+      handle: listSessionArchives,
+    },
     {
       method: "GET",
       path: "/v1/admin/deliveries/shadow",

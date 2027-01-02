@@ -120,6 +120,7 @@ const NOT_ADMIN_PAGES = [
   "GET /v1/admin/sandboxes/:scopeId",
   "POST /v1/admin/sandboxes/:scopeId",
   "GET /v1/admin/security/flags",
+  "GET /v1/admin/session-archives",
   "GET /v1/admin/watchers",
   "POST /v1/admin/watchers",
 ];

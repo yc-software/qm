@@ -1073,6 +1073,12 @@ const FAMILIES: AgentApiFamily[] = [
       },
       {
         method: "GET",
+        path: "/v1/admin/session-archives?since=",
+        summary:
+          "every saved coding-session log across the org since an ISO time or epoch ms: owner scope, requester, time, report and logs file ids; &limit= (max 500), &cursor= from nextCursor (DM or effective Open sharing)",
+      },
+      {
+        method: "GET",
         path: "/v1/admin/crons|apps|skills?scope=",
         summary: "artifacts by owning scope (DM or effective Open sharing)",
       },

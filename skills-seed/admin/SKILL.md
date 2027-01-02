@@ -180,6 +180,7 @@ The self-API alone serves:
 GET /v1/admin/sessions/<id>/items/<seq>?scope= → one transcript item in full
 GET /v1/admin/sessions/<id>/llm?scope=        → full captured provider requests
 GET /v1/admin/files/download?id=&scope=       → a file's binary content
+GET /v1/admin/session-archives?since=         → every saved coding-session log in the org since then
 ```
 
 ## Observability

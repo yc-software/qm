@@ -28,9 +28,13 @@ const computer = {
 const requested = { ...computer, id: "box-3" };
 let clock = Date.now();
 
-function archives(retentionDays: number) {
-  const files = createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore());
-  const expiries = testMap<ArchiveExpiry>();
+function archives(
+  retentionDays: number,
+  { files, expiries } = {
+    files: createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore()),
+    expiries: testMap<ArchiveExpiry>(),
+  },
+) {
   const service = createSessionArchives({
     files,
     expiries,
@@ -83,7 +87,7 @@ function archives(retentionDays: number) {
         : [],
     collectorSource: async () => readFileSync("skills-seed/harness/scripts/collect-logs.mjs", "utf8"),
   });
-  return { files, service, sweep: () => sweepExpiredArchives({ files, expiries }, clock) };
+  return { files, expiries, service, sweep: () => sweepExpiredArchives({ files, expiries }, clock) };
 }
 
 test("an archive is saved once, without a post, and deleted when its retention runs out", async () => {
@@ -158,4 +162,52 @@ test("a release notice from the computer's provider saves its logs; anyone else 
     [{ title: "Fix the page", tool: "execute", command: "ls", code: 2, result: "nope\n[exit 2]" }],
   );
   assert.equal(await service.beforeRetire({ ...requested, backend: "plain" } as SandboxResource), undefined);
+});
+
+test("an admin lists the org's archives saved since a time, across owners, pages and retention changes", async () => {
+  const before = archives(30);
+  const { service, sweep } = archives(365, before);
+  const save = (svc: typeof service, ownerScopeId: typeof owner, createdBy: string, logs: boolean) =>
+    svc.save({
+      ownerScopeId,
+      createdBy,
+      body: {
+        archiveId: randomUUID(),
+        report: "# Session report",
+        ...(logs ? { logs: Buffer.from("tarball").toString("base64") } : {}),
+      },
+    });
+  const dm = scopeId("personal", "U2");
+  clock = Date.now();
+  const early = await save(before.service, owner, "U1", true);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const since = Date.now();
+  const fromChannel = await save(before.service, owner, "U1", true);
+  const fromDm = await save(service, dm, "U2", false);
+
+  const mine = (page: Awaited<ReturnType<typeof service.listSince>>) =>
+    page.archives.filter((a) => [early, fromChannel, fromDm].some((s) => s.report.id === a.report.id));
+  const all = await service.listSince(since, { limit: 500 });
+  assert.deepEqual(
+    mine(all).map((a) => ({ scope: a.ownerScopeId, by: a.createdBy, report: a.report.id, logs: a.logs?.id })),
+    [
+      { scope: owner, by: "U1", report: fromChannel.report.id, logs: fromChannel.logs!.id },
+      { scope: dm, by: "U2", report: fromDm.report.id, logs: undefined },
+    ],
+  );
+  assert.ok(mine(all).every((a) => a.report.url?.startsWith("https://qm.example/") && a.createdAt >= since));
+  assert.equal(mine(await service.listSince(since - 60_000, { limit: 500 })).length, 3);
+
+  const seen: string[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await service.listSince(since, { limit: 1, ...(cursor ? { cursor } : {}) });
+    seen.push(...mine(page).map((a) => a.report.id));
+    cursor = page.nextCursor;
+  } while (cursor);
+  assert.deepEqual(seen, [fromChannel.report.id, fromDm.report.id]);
+
+  clock = Date.now() + 366 * 86_400_000;
+  await sweep();
+  assert.deepEqual(mine(await service.listSince(0, { limit: 500 })), []);
 });

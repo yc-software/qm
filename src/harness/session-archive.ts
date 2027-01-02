@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { fileArtifactId, type FileArtifactStore } from "../files/file-artifact-store.ts";
+import {
+  fileArtifactId,
+  loadAuthorizedArtifacts,
+  type FileArtifact,
+  type FileArtifactStore,
+} from "../files/file-artifact-store.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { Sandbox } from "../sandbox/sandbox.ts";
 import type { ComputerToolCall } from "../sessions/session-store.ts";
@@ -71,6 +76,24 @@ export interface SavedArchive {
 export interface ArchiveExpiry {
   fileIds: string[];
   expiresAt: number;
+}
+
+interface ListedArchiveFile extends SavedArchiveFile {
+  name: string;
+  size: number;
+}
+
+interface ListedArchive {
+  ownerScopeId: ScopeId;
+  createdBy: string;
+  createdAt: number;
+  report: ListedArchiveFile;
+  logs?: ListedArchiveFile;
+}
+
+interface ArchivePage {
+  archives: ListedArchive[];
+  nextCursor?: string;
 }
 
 export interface SessionArchivesDeps {
@@ -210,7 +233,43 @@ export function createSessionArchives(deps: SessionArchivesDeps) {
     return logPaths ? archiveComputer(computer, "retired by QM", logPaths) : undefined;
   }
 
-  return { save, releaseNotice, beforeRetire, collectorSource: deps.collectorSource };
+  async function listSince(since: number, page: { cursor?: string; limit: number }): Promise<ArchivePage> {
+    const entries = await deps.expiries.selectEntries({
+      afterId: page.cursor ?? String(Math.max(0, since)).padStart(15, "0"),
+      limit: page.limit,
+    });
+    const { artifacts, failed } = await loadAuthorizedArtifacts(
+      deps.files,
+      entries.flatMap(([, entry]) => entry.fileIds),
+      () => true,
+    );
+    if (failed.size)
+      throw new Error(`session archives: could not load ${failed.size} archive files: ${[...failed].join(", ")}`);
+    const listed = (artifact: FileArtifact | undefined): ListedArchiveFile | undefined => {
+      if (!artifact) return undefined;
+      const url = fileWebUrl(deps.webUrl, artifact.id);
+      return { id: artifact.id, name: artifact.name, size: artifact.sizeBytes, ...(url ? { url } : {}) };
+    };
+    const archives = entries.flatMap(([, entry]): ListedArchive[] => {
+      const [reportFile, logsFile] = entry.fileIds.map((id) => artifacts.get(id));
+      const report = listed(reportFile);
+      if (!reportFile || !report || reportFile.createdAt < since) return [];
+      const logs = listed(logsFile);
+      return [
+        {
+          ownerScopeId: reportFile.ownerScopeId,
+          createdBy: reportFile.createdBy,
+          createdAt: reportFile.createdAt,
+          report,
+          ...(logs ? { logs } : {}),
+        },
+      ];
+    });
+    const last = entries.at(-1);
+    return { archives, ...(entries.length === page.limit && last ? { nextCursor: last[0] } : {}) };
+  }
+
+  return { save, releaseNotice, beforeRetire, listSince, collectorSource: deps.collectorSource };
 }
 
 export async function sweepExpiredArchives(

@@ -4,14 +4,16 @@ import { fileArtifactId, openAuthorizedArtifact, type FileArtifact } from "../..
 import { MAX_ATTACHMENT_BYTES, mimeFromName, safeAttachmentName } from "../../../core/attachments.ts";
 import { contentDispositionAttachment, contentTypeWithUtf8Charset, sendJson } from "../../http.ts";
 import { relayStream } from "../../../../plugins/chassis/src/http.ts";
-import { audit, authorizeAdmin, requireScopedAdmin } from "../shared.ts";
+import { audit, authorizeAdmin, orgScope, requireOrgAdmin, requireScopedAdmin } from "../shared.ts";
 import { browserUploadFields, stageBrowserUpload } from "../blobs.ts";
 import { usesBrowserSession } from "../route.ts";
 import { tenantOf, type ApiCtx } from "../route.ts";
 import { discoverScopes, FILES_PAGE_SIZE } from "./common.ts";
+import { archivesOff } from "../harness-sessions.ts";
 
 const FILE_PREVIEW_MAX_BYTES = 256 * 1024;
 const FILES_LIST_MAX = 2000;
+const SESSION_ARCHIVES_PAGE_MAX = 500;
 const INLINE_MIMES = new Set([
   "image/png",
   "image/jpeg",
@@ -125,6 +127,29 @@ export async function listAdminFiles(ctx: ApiCtx): Promise<void> {
     cursor = page.nextCursor;
   } while (cursor && files.length < FILES_LIST_MAX);
   return sendJson(res, 200, { scopeId: scope, files });
+}
+
+export async function listSessionArchives(ctx: ApiCtx): Promise<void> {
+  const { res, deps, url } = ctx;
+  const actor = await requireOrgAdmin(ctx);
+  if (!actor) return;
+  if (!deps.sessionArchives) return archivesOff(ctx);
+  const rawSince = url.searchParams.get("since") ?? "";
+  const since = /^\d+$/.test(rawSince) ? Number(rawSince) : Date.parse(rawSince);
+  if (!Number.isFinite(since))
+    return sendJson(res, 400, { error: "bad_request", message: "since must be an ISO time or epoch milliseconds" });
+  const limit = Math.min(
+    SESSION_ARCHIVES_PAGE_MAX,
+    Math.max(1, Math.floor(Number(url.searchParams.get("limit"))) || SESSION_ARCHIVES_PAGE_MAX),
+  );
+  const cursor = url.searchParams.get("cursor") || undefined;
+  audit(ctx, {
+    principalId: actor.id,
+    action: "session-archives.read",
+    resource: "session-archives",
+    scopeLabel: orgScope(deps),
+  });
+  return sendJson(res, 200, await deps.sessionArchives.listSince(since, { limit, ...(cursor ? { cursor } : {}) }));
 }
 
 export async function uploadAdminFile(ctx: ApiCtx): Promise<void> {
