@@ -8,6 +8,7 @@ import { isWebThread } from "../sessions/session-store.ts";
 import { isSharedChat, isSharedChatScope, sharedChatScope } from "../sessions/shared-chat.ts";
 import type { AppDeps } from "./app-types.ts";
 import type { AppHelpers } from "./app-helpers.ts";
+import { reportFailureAs } from "../util/errors.ts";
 
 interface RosterAccess {
   audience: Principal[];
@@ -52,7 +53,9 @@ export async function conversationWriteAccess(
       req.conversation.kind === "group" ||
       req.conversation.isPrivate === true ||
       (req.conversation.kind === "channel" &&
-        (await deps.directory.channelPrivacy?.(ref).catch(() => undefined)) === true) ||
+        (await deps.directory
+          .channelPrivacy?.(ref)
+          .catch(reportFailureAs("write_access.channel_privacy", undefined))) === true) ||
       (await deps.directory.channelMembership(ref, actor.id)) === false;
     if (checkScope && !(await h.mayUseSharedScope(req.conversation.kind, ref, actor))) return NOT_A_MEMBER;
   }
@@ -78,7 +81,7 @@ export async function conversationWriteAccess(
     if (existing.scopeId !== claimed && !entering) return elsewhere;
     if (!(await h.mayWriteSession(actor.id, existing)))
       return { ok: false, reason: "you can't continue that conversation from the web" };
-  } else if (threadRef.startsWith("web:") && !ownsWebThread(threadRef, actor.id)) {
+  } else if (isWebThread(threadRef) && !ownsWebThread(threadRef, actor.id)) {
     return { ok: false, reason: "you can only start a new conversation on your own thread" };
   }
   return access;
