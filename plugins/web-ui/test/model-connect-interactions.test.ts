@@ -1,33 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { JSDOM } from "jsdom";
-import { testViteServer } from "./vite-server.ts";
+import { browserEnv } from "./browser-env.ts";
 
 test("AI access", async (t) => {
-  const dom = new JSDOM("<!doctype html><body></body>", { url: "http://localhost/settings", pretendToBeVisual: true });
-  Object.defineProperty(dom.window, "matchMedia", {
-    value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-  });
-  for (const [key, value] of Object.entries({
-    window: dom.window,
-    document: dom.window.document,
-    location: dom.window.location,
-    history: dom.window.history,
-    navigator: dom.window.navigator,
-    localStorage: dom.window.localStorage,
-    HTMLElement: dom.window.HTMLElement,
-    Element: dom.window.Element,
-    Node: dom.window.Node,
-    customElements: dom.window.customElements,
-    Event: dom.window.Event,
-    CustomEvent: dom.window.CustomEvent,
-    requestAnimationFrame: (cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 0),
-    cancelAnimationFrame: clearTimeout,
-    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
-  }))
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-  const vite = await testViteServer({ root: fileURLToPath(new URL("..", import.meta.url)) });
+  const { dom, vite, close } = await browserEnv({ dom: { url: "http://localhost/settings" } });
   await vite.ssrLoadModule("/src/model-connect.ts");
   const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
   appState.me = { user: "alice", personalScope: "personal:alice", org: "acme" };
@@ -121,8 +97,7 @@ test("AI access", async (t) => {
   const oauth = (provider: string) => ({ provider, kind: "oauth" });
   t.after(async () => {
     doc.querySelector("qm-model-connect")?.remove();
-    await vite.close();
-    dom.window.close();
+    await close();
   });
 
   await t.test("a failed first load shows no sources until a retry succeeds", async () => {

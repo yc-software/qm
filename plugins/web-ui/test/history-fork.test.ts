@@ -65,53 +65,31 @@ test("inherited transcript requires complete provenance", () => {
   });
 });
 
-test("inherited expansion pages backward to the start and preserves transcript order", async () => {
+test("inherited expansion pages backward to seq 0 and preserves transcript order", async () => {
   const session = { id: "fork", forkedFrom: { sessionId: "source" }, forkBoundarySeq: 50 };
+  const zero = item("UserMessage", { createdAt: 0, seq: 0, text: "zero" }) as Item;
   const first = item("UserMessage", { createdAt: 1, seq: 1, text: "first" }) as Item;
   const middle = item("AgentMessage", { createdAt: 2, seq: 25, text: "middle" }) as Item;
   const last = item("UserMessage", { createdAt: 3, seq: 50, text: "last" }) as Item;
+  const pages: Record<number, { items: Item[]; earlierItems: number }> = {
+    51: { items: [middle, last], earlierItems: 2 },
+    25: { items: [first], earlierItems: 1 },
+    1: { items: [zero], earlierItems: 0 },
+  };
   const calls: unknown[] = [];
   const fetcher = async (id: string, window?: { tailTurns?: number; beforeSeq?: number }) => {
     calls.push({ id, window });
-    return window?.beforeSeq === 51 ? { items: [middle, last], earlierItems: 1 } : { items: [first], earlierItems: 0 };
+    return pages[window?.beforeSeq ?? -1]!;
   };
-  assert.deepEqual(await loadInheritedTranscript(session, [], fetcher), [first, middle, last]);
+  assert.deepEqual(await loadInheritedTranscript(session, [], fetcher), [zero, first, middle, last]);
   assert.deepEqual(calls, [
     { id: "fork", window: { beforeSeq: 51, tailTurns: 25 } },
     { id: "fork", window: { beforeSeq: 25, tailTurns: 25 } },
+    { id: "fork", window: { beforeSeq: 1, tailTurns: 25 } },
   ]);
   calls.length = 0;
   assert.deepEqual(await loadInheritedTranscript(session, [last], fetcher), [last]);
   assert.deepEqual(calls, []);
-});
-
-test("inherited expansion reaches entry seq 0 (0-based sequences)", async () => {
-  const session = { id: "fork", forkedFrom: { sessionId: "source" }, forkBoundarySeq: 2 };
-  const pages: Record<number, { items: Item[]; earlierItems: number }> = {
-    3: {
-      items: [item("AgentMessage", { createdAt: 3, seq: 2, text: "two" }) as Item],
-      earlierItems: 2,
-    },
-    2: {
-      items: [item("UserMessage", { createdAt: 2, seq: 1, text: "one" }) as Item],
-      earlierItems: 1,
-    },
-    1: {
-      items: [item("UserMessage", { createdAt: 1, seq: 0, text: "zero" }) as Item],
-      earlierItems: 0,
-    },
-  };
-  const calls: number[] = [];
-  const fetcher = async (_id: string, window?: { beforeSeq?: number }) => {
-    calls.push(window?.beforeSeq ?? -1);
-    return pages[window?.beforeSeq ?? -1]!;
-  };
-  const inherited = await loadInheritedTranscript(session, [], fetcher as never);
-  assert.deepEqual(calls, [3, 2, 1]);
-  assert.deepEqual(
-    inherited.map((entry) => entry.seq),
-    [0, 1, 2],
-  );
 });
 
 test("currentEarlierCount hides inherited items from the earlier-messages count", () => {

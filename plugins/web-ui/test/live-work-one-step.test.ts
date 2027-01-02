@@ -5,6 +5,16 @@ import { test } from "node:test";
 import { harness, SESSION } from "./deep-link-boot-fixture.ts";
 import { until } from "./until.ts";
 
+function liveRunApi(startedAt: number, activity: readonly RunActivityEntry[]) {
+  const run = () => ({ status: "running", alive: true, startedAt, attempt: 1, activity, result: null });
+  return (path: string) => {
+    if (path.includes("/api/runs/active")) return Response.json({ runId: "r1", run: run(), queued: [] });
+    if (path.startsWith("/api/runs/r1/events")) throw new TypeError("no sse");
+    if (path === "/api/runs/r1") return Response.json(run());
+    return undefined;
+  };
+}
+
 test("a live turn shows only the current step in a closed fold that remembers being opened", async () => {
   const startedAt = Date.now() - 12_000;
   const activity: RunActivityEntry[] = [
@@ -36,17 +46,11 @@ test("a live turn shows only the current step in a closed fold that remembers be
       }),
     },
   ];
-  const run = () => ({ status: "running", alive: true, startedAt, attempt: 1, activity, result: null });
   const h = await harness({
     path: `/s/${SESSION.id}`,
     listSessions: [SESSION],
     items: [item("UserMessage", { seq: 1, createdAt: startedAt - 1000, text: "run the tests" })],
-    api: (path) => {
-      if (path.includes("/api/runs/active")) return Response.json({ runId: "r1", run: run(), queued: [] });
-      if (path.startsWith("/api/runs/r1/events")) throw new TypeError("no sse");
-      if (path === "/api/runs/r1") return Response.json(run());
-      return undefined;
-    },
+    api: liveRunApi(startedAt, activity),
   });
   try {
     h.releaseSessions();
@@ -129,7 +133,6 @@ test("a live turn shows only the current step in a closed fold that remembers be
 
 test("a step-less live turn draws one Thinking line that redraws of earlier work heads never animate", async () => {
   const startedAt = Date.now() - 3_000;
-  const run = () => ({ status: "running", alive: true, startedAt, attempt: 1, activity: [], result: null });
   const h = await harness({
     path: `/s/${SESSION.id}`,
     listSessions: [SESSION],
@@ -173,12 +176,7 @@ test("a step-less live turn draws one Thinking line that redraws of earlier work
       }),
       item("UserMessage", { seq: 5, createdAt: startedAt - 1000, text: "testing" }),
     ],
-    api: (path) => {
-      if (path.includes("/api/runs/active")) return Response.json({ runId: "r1", run: run(), queued: [] });
-      if (path.startsWith("/api/runs/r1/events")) throw new TypeError("no sse");
-      if (path === "/api/runs/r1") return Response.json(run());
-      return undefined;
-    },
+    api: liveRunApi(startedAt, []),
   });
   const animateBefore = Element.prototype.animate;
   let animations = 0;
@@ -245,17 +243,11 @@ test("text the agent says mid-turn stays visible between work folds while the li
       }),
     },
   ];
-  const run = () => ({ status: "running", alive: true, startedAt, attempt: 1, activity, result: null });
   const h = await harness({
     path: `/s/${SESSION.id}`,
     listSessions: [SESSION],
     items: [item("UserMessage", { seq: 1, createdAt: startedAt - 1000, text: "find bugs" })],
-    api: (path) => {
-      if (path.includes("/api/runs/active")) return Response.json({ runId: "r1", run: run(), queued: [] });
-      if (path.startsWith("/api/runs/r1/events")) throw new TypeError("no sse");
-      if (path === "/api/runs/r1") return Response.json(run());
-      return undefined;
-    },
+    api: liveRunApi(startedAt, activity),
   });
   try {
     h.releaseSessions();
@@ -317,17 +309,11 @@ test("a thinking row reads Thought once later work follows it, and Thinking only
     [followed, "Thought"],
     [[{ item: thought }], "Thinking"],
   ] as const) {
-    const run = () => ({ status: "running", alive: true, startedAt, attempt: 1, activity, result: null });
     const h = await harness({
       path: `/s/${SESSION.id}`,
       listSessions: [SESSION],
       items: [item("UserMessage", { seq: 1, createdAt: startedAt - 1000, text: "did you do that?" })],
-      api: (path) => {
-        if (path.includes("/api/runs/active")) return Response.json({ runId: "r1", run: run(), queued: [] });
-        if (path.startsWith("/api/runs/r1/events")) throw new TypeError("no sse");
-        if (path === "/api/runs/r1") return Response.json(run());
-        return undefined;
-      },
+      api: liveRunApi(startedAt, activity),
     });
     try {
       h.releaseSessions();
