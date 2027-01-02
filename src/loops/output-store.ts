@@ -17,13 +17,6 @@ export interface CaptureOutputInput {
   summary?: string;
 }
 
-interface ClassifyOutputInput {
-  title?: string;
-  summary?: string;
-  label?: string;
-  externalRef?: string;
-}
-
 interface DecideOutputInput {
   actorId: string;
   note?: string;
@@ -35,7 +28,6 @@ export interface LoopOutputStore {
   byLoop(loopId: string): Promise<LoopOutput[]>;
   byItem(itemId: string | readonly string[]): Promise<LoopOutput[]>;
   awaitingReview(loopId: string): Promise<LoopOutput[]>;
-  classify(id: string, input: ClassifyOutputInput): Promise<LoopOutput | null>;
   promoteAttempt(itemId: string, attemptId: string): Promise<LoopOutput[]>;
   supersedeAttempt(itemId: string, attemptId: string): Promise<LoopOutput[]>;
   supersedeActiveSiblings(itemId: string | readonly string[], exceptOutputId: string): Promise<LoopOutput[]>;
@@ -51,7 +43,6 @@ export interface LoopOutputStore {
   ): Promise<LoopOutput | null>;
   failShipping(id: string, claimToken: string): Promise<LoopOutput | null>;
   returnToLoop(id: string, input: DecideOutputInput): Promise<LoopOutput | null>;
-  expireOlderThan(loopId: string, cutoff: number): Promise<LoopOutput[]>;
   deleteByLoop(loopId: string): Promise<void>;
 }
 
@@ -172,13 +163,6 @@ export function createLoopOutputStore(
         .filter((output) => output.state === "ready")
         .sort((a, b) => a.createdAt - b.createdAt);
     },
-    async classify(id, input) {
-      return applyIf(
-        id,
-        () => true,
-        (output, now) => ({ ...output, ...input, updatedAt: now }),
-      );
-    },
     async promoteAttempt(itemId, attemptId) {
       return applyAll(
         await byAttempt(itemId, attemptId),
@@ -269,13 +253,6 @@ export function createLoopOutputStore(
           updatedAt: now,
           ...(input.note !== undefined ? { decisionNote: input.note } : {}),
         }),
-      );
-    },
-    async expireOlderThan(loopId, cutoff) {
-      return applyAll(
-        (await forLoop(loopId)).filter((output) => output.createdAt < cutoff),
-        (output) => output.state === "ready",
-        (output, now) => ({ ...output, state: "expired", updatedAt: now }),
       );
     },
     async deleteByLoop(loopId) {
