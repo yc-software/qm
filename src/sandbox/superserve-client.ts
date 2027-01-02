@@ -1,3 +1,4 @@
+import { Sandbox } from "@superserve/sdk";
 import { errMessage } from "../util/errors.ts";
 import { clampUtf8 } from "../util/text.ts";
 
@@ -101,18 +102,19 @@ export function createSdkSuperserveClient(opts: SdkSuperserveClientOptions): Sup
   const maxCommandMs = opts.maxCommandMs ?? DEFAULT_MAX_COMMAND_MS;
   const connection = { apiKey: opts.apiKey, ...(opts.baseUrl ? { baseUrl: opts.baseUrl } : {}) };
 
-  type Sdk = typeof import("@superserve/sdk");
-  let sdk: Promise<Sdk> | null = null;
-  const loadSdk = (): Promise<Sdk> =>
-    (sdk ??= import("@superserve/sdk").catch((e: unknown) => {
-      sdk = null;
-      throw e;
-    }));
-
-  type SdkSandbox = Awaited<ReturnType<Sdk["Sandbox"]["create"]>>;
+  type SdkSandbox = Awaited<ReturnType<typeof Sandbox.create>>;
 
   const gone = (id: string, err: unknown): never => {
     throw new SuperserveSandboxGoneError(id, errMessage(err));
+  };
+
+  const guard = async <T>(id: string, fn: () => Promise<T>): Promise<T> => {
+    try {
+      return await fn();
+    } catch (err) {
+      if (isGoneError(err)) gone(id, err);
+      throw err;
+    }
   };
 
   const wrap = (sbx: SdkSandbox): SuperserveSession => ({
@@ -120,36 +122,22 @@ export function createSdkSuperserveClient(opts: SdkSuperserveClientOptions): Sup
     async run(command, runOpts): Promise<SuperserveCommandResult> {
       const timeoutMs = runOpts?.timeoutMs ?? maxCommandMs;
       const cap = runOpts?.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
-      try {
-        const r = await sbx.commands.run(command, {
-          timeoutMs,
-          onStdout: () => undefined,
-        });
-        return {
-          stdout: clampUtf8(r.stdout, cap),
-          stderr: clampUtf8(r.stderr, cap),
-          exitCode: r.exitCode,
-          ...(r.truncated || Buffer.byteLength(r.stdout, "utf8") > cap || Buffer.byteLength(r.stderr, "utf8") > cap
-            ? { truncated: true }
-            : {}),
-        };
-      } catch (err) {
-        if (isGoneError(err)) gone(sbx.id, err);
-        throw err;
-      }
+      const r = await guard(sbx.id, () => sbx.commands.run(command, { timeoutMs, onStdout: () => undefined }));
+      return {
+        stdout: clampUtf8(r.stdout, cap),
+        stderr: clampUtf8(r.stderr, cap),
+        exitCode: r.exitCode,
+        ...(r.truncated || Buffer.byteLength(r.stdout, "utf8") > cap || Buffer.byteLength(r.stderr, "utf8") > cap
+          ? { truncated: true }
+          : {}),
+      };
     },
     async readFileBytes(absPath): Promise<Uint8Array | null> {
       try {
         return await sbx.files.read(absPath);
       } catch (err) {
         if (hasStatus(err, 404)) {
-          let status: string;
-          try {
-            status = (await sbx.getInfo()).status;
-          } catch (infoErr) {
-            if (isGoneError(infoErr)) gone(sbx.id, infoErr);
-            throw infoErr;
-          }
+          const { status } = await guard(sbx.id, () => sbx.getInfo());
           if (GONE_STATES.has(status)) gone(sbx.id, err);
           return null;
         }
@@ -158,28 +146,13 @@ export function createSdkSuperserveClient(opts: SdkSuperserveClientOptions): Sup
       }
     },
     async writeFileBytes(absPath, data): Promise<void> {
-      try {
-        await sbx.files.write(absPath, data);
-      } catch (err) {
-        if (isGoneError(err)) gone(sbx.id, err);
-        throw err;
-      }
+      await guard(sbx.id, () => sbx.files.write(absPath, data));
     },
     async update(patch): Promise<void> {
-      try {
-        await sbx.update(patch);
-      } catch (err) {
-        if (isGoneError(err)) gone(sbx.id, err);
-        throw err;
-      }
+      await guard(sbx.id, () => sbx.update(patch));
     },
     async pause(): Promise<void> {
-      try {
-        await sbx.pause();
-      } catch (err) {
-        if (isGoneError(err)) gone(sbx.id, err);
-        throw err;
-      }
+      await guard(sbx.id, () => sbx.pause());
     },
     async kill(): Promise<void> {
       await sbx.kill().catch((err) => {
@@ -212,7 +185,6 @@ export function createSdkSuperserveClient(opts: SdkSuperserveClientOptions): Sup
 
   return {
     async create(createOpts): Promise<SuperserveSession> {
-      const { Sandbox } = await loadSdk();
       const sbx = await Sandbox.create({
         ...connection,
         name: createOpts.name,
@@ -226,45 +198,27 @@ export function createSdkSuperserveClient(opts: SdkSuperserveClientOptions): Sup
       return wrap(sbx);
     },
     async update(sandboxId, patch): Promise<void> {
-      const { Sandbox } = await loadSdk();
-      try {
-        await Sandbox.updateById(sandboxId, patch, connection);
-      } catch (err) {
-        if (isGoneError(err)) gone(sandboxId, err);
-        throw err;
-      }
+      await guard(sandboxId, () => Sandbox.updateById(sandboxId, patch, connection));
     },
     async connect(sandboxId): Promise<SuperserveSession> {
-      const { Sandbox } = await loadSdk();
-      try {
-        return wrap(await Sandbox.connect(sandboxId, connection));
-      } catch (err) {
-        if (isGoneError(err)) gone(sandboxId, err);
-        throw err;
-      }
+      return wrap(await guard(sandboxId, () => Sandbox.connect(sandboxId, connection)));
     },
     async info(sandboxId, scopeMetadata): Promise<SuperserveSandboxInfo> {
-      const { Sandbox } = await loadSdk();
       const scoped = scopeMetadata && Object.keys(scopeMetadata).length ? scopeMetadata : undefined;
-      try {
-        const listed = await Sandbox.list({ ...connection, ...(scoped ? { metadata: scoped } : {}) });
-        const hit = listed.find((s) => s.id === sandboxId);
-        if (!hit || GONE_STATES.has(hit.status)) throw new SuperserveSandboxGoneError(sandboxId, "not listed");
-        return toInfo(hit);
-      } catch (err) {
-        if (isGoneError(err)) gone(sandboxId, err);
-        throw err;
-      }
+      const listed = await guard(sandboxId, () =>
+        Sandbox.list({ ...connection, ...(scoped ? { metadata: scoped } : {}) }),
+      );
+      const hit = listed.find((s) => s.id === sandboxId);
+      if (!hit || GONE_STATES.has(hit.status)) throw new SuperserveSandboxGoneError(sandboxId, "not listed");
+      return toInfo(hit);
     },
     async list(metadata): Promise<SuperserveSandboxSummary[]> {
-      const { Sandbox } = await loadSdk();
       const listed = await Sandbox.list({ ...connection, ...(Object.keys(metadata).length ? { metadata } : {}) });
       return listed
         .filter((s) => !GONE_STATES.has(s.status))
         .map((s) => ({ id: s.id, name: s.name, status: s.status, metadata: s.metadata ?? {} }));
     },
     async kill(sandboxId): Promise<void> {
-      const { Sandbox } = await loadSdk();
       await Sandbox.killById(sandboxId, connection).catch((err) => {
         if (!isGoneError(err)) throw err;
       });
