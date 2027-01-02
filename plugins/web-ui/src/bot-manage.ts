@@ -74,9 +74,7 @@ export function focusManageField(field: ManageField): void {
   el.focus();
 }
 
-const isMe = (grant: Pick<PersonaGrant, "scopeId">): boolean =>
-  grant.scopeId === appState.me?.personalScope ||
-  (grant.scopeId.startsWith("personal:") && grant.scopeId.slice("personal:".length) === appState.me?.user);
+const isMe = (grant: Pick<PersonaGrant, "scopeId">): boolean => grant.scopeId === appState.me?.personalScope;
 
 function grantLabel(grant: PersonaGrant): string {
   return isMe(grant) ? "You" : scopeIdentity(grant.scopeId, grant.label).label;

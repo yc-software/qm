@@ -157,7 +157,7 @@ const CONNECTOR_LOGOS: Record<string, Logo> = {
 
 export function connectorLogo(id: string, logoUrl?: string): TemplateResult {
   const logo = CONNECTOR_LOGOS[id];
-  if (!logo && logoUrl && /^https:\/\/logos\.composio\.dev\/api\/[a-z0-9_-]{1,100}$/.test(logoUrl)) {
+  if (!logo && logoUrl && URL.canParse(logoUrl) && new URL(logoUrl).origin === "https://logos.composio.dev") {
     return html`<span class="connector-logo connector-logo-remote" aria-hidden="true"
       >${icon(Plug, 18)}<img
         src=${logoUrl}

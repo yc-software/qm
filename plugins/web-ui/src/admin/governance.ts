@@ -572,7 +572,7 @@ async function simulate() {
 }
 
 function review(key: string, body: Record<string, any>) {
-  if (!key.endsWith("-posture")) return Promise.resolve(true);
+  if (key !== "security-posture" && key !== "sharing-posture") return Promise.resolve(true);
   const before = JSON.parse(states.get(key)!.baseline).posture;
   const facts: [string, string][] = [
     ["Scope", scopeName()],
@@ -592,20 +592,17 @@ function review(key: string, body: Record<string, any>) {
       danger: dangerous,
     });
   }
-  if (key === "sharing-posture") {
-    const open = body.posture === "open";
-    return reviewChange({
-      title: open ? "Enable Open sharing?" : "Return to Isolated sharing?",
-      subtitle: "This applies to future turns in the selected scope.",
-      facts,
-      warning: open
-        ? "Open can reveal a speaker's private information in shared replies. It does not carry credentials, history, writes, or another person's resources. Organization, personal, and room policy must all allow it."
-        : "Cross-context resources will again require explicit shares or grants.",
-      confirmLabel: open ? "Enable Open" : "Use Isolated",
-      danger: open,
-    });
-  }
-  return Promise.resolve(true);
+  const open = body.posture === "open";
+  return reviewChange({
+    title: open ? "Enable Open sharing?" : "Return to Isolated sharing?",
+    subtitle: "This applies to future turns in the selected scope.",
+    facts,
+    warning: open
+      ? "Open can reveal a speaker's private information in shared replies. It does not carry credentials, history, writes, or another person's resources. Organization, personal, and room policy must all allow it."
+      : "Cross-context resources will again require explicit shares or grants.",
+    confirmLabel: open ? "Enable Open" : "Use Isolated",
+    danger: open,
+  });
 }
 
 function guard(scope: string, token: number) {
