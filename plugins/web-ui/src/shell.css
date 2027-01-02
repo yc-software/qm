@@ -2761,9 +2761,6 @@ qm-markdown .tok-in {
   min-width: 2ch;
   text-align: right;
 }
-.work-prestep > .work-head {
-  cursor: default;
-}
 .work-prestep > .work-head .activity-chevron {
   visibility: hidden;
 }
@@ -2896,9 +2893,6 @@ qm-markdown .tok-in {
   min-width: 0;
   font-size: max(min(12px, calc(var(--chat-font-size) - 1px)), calc((var(--chat-font-size) - 1px) * var(--text-scale)));
   line-height: 1.35;
-  color: var(--muted-foreground);
-}
-.tool-row.tool-running {
   color: var(--muted-foreground);
 }
 .tool-row .tool-summary {
@@ -3439,7 +3433,6 @@ qm-markdown .tok-in {
 }
 @media (max-width: 860px) {
   :where(html:not(.desktop-embed)) .suggested-activities {
-    padding: 0 2px;
     margin-top: 12px;
   }
 }
@@ -5131,10 +5124,9 @@ a.connector-widget:focus-visible {
     min-height: 44px;
   }
   :where(html:not(.desktop-embed)) .chat-topbar {
-    padding: var(--surface-safe-top) max(10px, env(safe-area-inset-right)) 0 max(10px, env(safe-area-inset-left));
+    padding: var(--surface-safe-top) max(6px, env(safe-area-inset-right)) 0
+      calc(max(4px, env(safe-area-inset-left)) + 48px);
     height: calc(52px + var(--surface-safe-top));
-    padding-left: calc(max(4px, env(safe-area-inset-left)) + 48px);
-    padding-right: max(6px, env(safe-area-inset-right));
     gap: 6px;
   }
   :where(html:not(.desktop-embed)) .session-tool span {
