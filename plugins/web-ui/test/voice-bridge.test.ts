@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { VOICE_PROMPTS as P } from "../../chassis/src/voice-prompts.ts";
-import { VoiceBridge, clipTokens, voiceBriefing, voiceResult } from "../src/voice/bridge.ts";
+import { VoiceBridge, clipChars, voiceBriefing, voiceResult } from "../src/voice/bridge.ts";
 
 const heard = (text: string, start: number, end: number) => ({
   type: "session.input_transcript.delta",
@@ -181,7 +181,7 @@ test("appends and the briefing stay bounded", () => {
   bridge.say(long, null);
   const said = String(bridge.takeOutgoing(true)[0]!.content);
   assert.ok(said.endsWith(P.clipped) && said.length < long.length / 4);
-  assert.equal(clipTokens("short text", 400, "…"), "short text");
+  assert.equal(clipChars("short text", 1_600, "…"), "short text");
   const messages = Array.from({ length: 200 }, (_, index) => ({
     user: index % 2 === 0,
     text: `Message ${index} ${long}`,

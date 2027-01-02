@@ -19,9 +19,9 @@ interface Heard {
 
 const SETTLE_SECONDS = 0.35;
 const REMARK_SECONDS = 3.5;
-const APPEND_TOKENS = 400;
-const BRIEFING_TOKENS_BILLED_ON_EVERY_SPOKEN_RESPONSE = 1500;
-const BRIEFING_MESSAGE_TOKENS = 150;
+const APPEND_CHARS = 1_600;
+const BRIEFING_CHARS_BILLED_ON_EVERY_SPOKEN_RESPONSE = 6_000;
+const BRIEFING_MESSAGE_CHARS = 600;
 
 function fill(template: string, slot: string, value: string): string {
   return template.replaceAll(`{${slot}}`, () => value);
@@ -210,7 +210,7 @@ export class VoiceBridge {
     this.outgoing.push({
       ...this.event(type),
       delegation_id: delegation,
-      content: clipTokens(content, APPEND_TOKENS, this.prompts.clipped),
+      content: clipChars(content, APPEND_CHARS, this.prompts.clipped),
     });
   }
 }
@@ -242,16 +242,16 @@ export function voiceBriefing(
   working: boolean,
 ): string | null {
   const lines: string[] = [];
-  let budget = BRIEFING_TOKENS_BILLED_ON_EVERY_SPOKEN_RESPONSE;
+  let budget = BRIEFING_CHARS_BILLED_ON_EVERY_SPOKEN_RESPONSE;
   for (const message of messages.toReversed()) {
     const text = collapseWhitespace(message.text);
     if (!text) continue;
     const line = fill(
       message.user ? prompts.briefingLine.user : prompts.briefingLine.voice,
       "text",
-      clipTokens(text, BRIEFING_MESSAGE_TOKENS, prompts.briefingCut),
+      clipChars(text, BRIEFING_MESSAGE_CHARS, prompts.briefingCut),
     );
-    const cost = tokenCount(line);
+    const cost = [...line].length;
     if (cost > budget) break;
     lines.unshift(line);
     budget -= cost;
@@ -281,50 +281,12 @@ function spoken(prompts: VoicePrompts, text: string): string {
   return said;
 }
 
-const isAsciiLetter = (char: string): boolean => (char >= "a" && char <= "z") || (char >= "A" && char <= "Z");
 const isSpace = (char: string): boolean => char.trim() === "";
 
-function runEnd(chars: readonly string[], index: number, same: (char: string) => boolean): number {
-  let next = index + 1;
-  while (next < chars.length && same(chars[next]!)) next += 1;
-  return next;
-}
-
-function tokenRun(chars: readonly string[], index: number): { next: number; cost: number } {
-  const first = chars[index]!;
-  if (isAsciiLetter(first)) {
-    const next = runEnd(chars, index, isAsciiLetter);
-    const run = chars.slice(index, next);
-    const camel = run.some((char, at) => at > 0 && char >= "A" && char <= "Z" && run[at - 1]! >= "a");
-    return { next, cost: Math.ceil(run.length / (camel ? 2 : 4)) };
-  }
-  if (isSpace(first)) {
-    const next = runEnd(chars, index, isSpace);
-    return { next, cost: chars.slice(index, next).includes("\n") ? 1 : 0 };
-  }
-  return { next: index + 1, cost: first.charCodeAt(0) < 128 ? 1 : 2 };
-}
-
-function tokenPrefix(chars: readonly string[], limit: number): { end: number; tokens: number } {
-  let tokens = 0;
-  let end = 0;
-  while (end < chars.length) {
-    const { next, cost } = tokenRun(chars, end);
-    if (tokens + cost > limit) break;
-    tokens += cost;
-    end = next;
-  }
-  return { end, tokens };
-}
-
-function tokenCount(text: string): number {
-  return tokenPrefix([...text], Infinity).tokens;
-}
-
-export function clipTokens(text: string, limit: number, marker: string): string {
+export function clipChars(text: string, limit: number, marker: string): string {
   const chars = [...text];
-  if (tokenPrefix(chars, limit).end === chars.length) return text;
-  return chars.slice(0, tokenPrefix(chars, Math.max(0, limit - tokenCount(marker))).end).join("") + marker;
+  if (chars.length <= limit) return text;
+  return chars.slice(0, Math.max(0, limit - [...marker].length)).join("") + marker;
 }
 
 function wireNumber(value: unknown): number | null {
