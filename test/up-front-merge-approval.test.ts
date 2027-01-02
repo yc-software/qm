@@ -13,6 +13,7 @@ import type { ApiCtx } from "../src/api/routes/route.ts";
 import { credentialHandle } from "../src/credentials/keychain.ts";
 import { DEFAULT_RETENTION_MS } from "../src/idempotency/idempotency-store.ts";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
+import type { CronSchedule } from "../src/triggers/types.ts";
 import { scopeId } from "../src/types.ts";
 
 const ASKED = "Build it and merge it when green";
@@ -35,13 +36,16 @@ test("a merge asked for with the work approves the PR it opened, once", async (t
   let compared = "";
   let comparisons = 0;
   let asks = 0;
+  let isMergeQueueEnabled = false;
   let reviewing: (() => Promise<unknown>) | undefined;
   const brokerFetch: BrokerFetch = async (url, init) => {
     const repo = { full_name: "o/r" };
     if (init.method === "PUT") writes++;
     const files = [{ filename: "a.ts", status: "added", patch: "+1" }];
     let answer: object = { merge_base_commit: { sha: from }, files };
-    if (url.endsWith("/graphql")) answer = githubPull(sha, from);
+    if (url.endsWith("/graphql")) answer = githubPull(sha, from, isMergeQueueEnabled);
+    if (init.body?.includes("enqueuePullRequest"))
+      answer = { data: { enqueuePullRequest: { mergeQueueEntry: { id: "entry" } } } };
     const created = init.method === "POST" && url.endsWith("/pulls");
     if (created) answer = { number, state: "open", draft: true, base: { repo }, head: { repo, sha } };
     return { status: created ? 201 : 200, text: async () => JSON.stringify(answer) };
@@ -133,14 +137,14 @@ test("a merge asked for with the work approves the PR it opened, once", async (t
       run: first.run,
       put,
       start,
-      arm: async () => {
+      arm: async (schedule: CronSchedule = { firstFireAt: Date.now() + 60_000 }) => {
         const owned = { owner: actor.id, createdBy: actor.id, ownerScopeId: scope, sessionRef: threadRef };
         const head = { watchKey: `github.com/o/r#${number}`, watchSubmitSha: sha, continuesRunId: first.run.id };
         const watch = await built.crons.create({
           ...owned,
           ...head,
           action: "Check CI",
-          schedule: { firstFireAt: Date.now() + 60_000 },
+          schedule,
         });
         return async (continuesRunId = first.run.id) => {
           const automation = { surface: "cron", origin: { kind: "automation" }, continuesRunId };
@@ -281,7 +285,12 @@ test("a merge asked for with the work approves the PR it opened, once", async (t
   await green.say("use blue");
   const check = await green.arm();
   assert.match(await check("another-run"), /held: .*not the scheduled check/, "only its own run carries the request");
-  assert.equal(await check(), "merged", "a scheduled check can use the approval");
+  isMergeQueueEnabled = true;
+  assert.match(await check(), /held: .*last run/, "a queue needs a later check");
+  const queued = await (await kickoff(ASKED)).arm({ everyMs: 600_000, until: Date.now() + 1_800_000 });
+  assert.equal(await queued(), "merged", "then the approval covers joining it");
+  isMergeQueueEnabled = false;
+  assert.equal(await check(), "merged", "a scheduled check can use the approval, unspent by the queue refusal");
   assert.match(await check(), /held: .*already attempted/, "once");
   for (const [said, later, why] of [
     [ASKED, (chat) => chat.say("looks good"), /held: .*new instructions/],
