@@ -110,16 +110,23 @@ test("an untitled cron is listed by its clipped task text, a titled one by its t
   );
 });
 
-test("the schedule picker saves a weekday preset as a calendar schedule in the cron's timezone", async () => {
+test("the schedule picker carries edits between a preset and Custom and saves in the cron's timezone", async () => {
   const main = await openCronsPage("c1");
   assert.equal(main.querySelector(".cron-when-main")?.textContent?.trim(), "Every day at 9:00 AM");
   main.querySelector<HTMLButtonElement>(".cron-when .btn")!.click();
-  [...main.querySelectorAll<HTMLButtonElement>(".cron-segments button")]
-    .find((b) => b.textContent?.trim() === "Weekdays")!
-    .click();
+  const [, , weekdays, , custom] = main.querySelectorAll<HTMLButtonElement>(".cron-segments button");
+  weekdays?.click();
+  custom?.click();
+  const expression = main.querySelector<HTMLInputElement>(".cron-expression input");
+  assert.equal(expression?.value, "0 9 * * 1-5");
+  assert.ok(expression);
+  expression.value = "30 6 * * 1-5";
+  expression.dispatchEvent(new window.Event("change"));
+  main.querySelectorAll<HTMLButtonElement>(".cron-segments button")[2]?.click();
+  assert.equal(main.querySelector<HTMLInputElement>('.cron-schedule-fields input[type="time"]')?.value, "06:30");
   main.querySelector<HTMLFormElement>(".cron-schedule-form")!.requestSubmit();
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.deepEqual(patches.at(-1), { schedule: { cron: "0 9 * * 1-5", timezone: "America/Los_Angeles" } });
+  assert.deepEqual(patches.at(-1), { schedule: { cron: "30 6 * * 1-5", timezone: "America/Los_Angeles" } });
 });
 
 test("a one-time cron's schedule card offers Change with QM instead of the calendar picker", async () => {
