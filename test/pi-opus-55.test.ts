@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { getRequiredModel, modelSupportsFastMode } from "../src/model/pi-models.ts";
 import { buildModelRuntime, probeModel } from "../src/model/model-runtime.ts";
+import { recordRequests } from "./support/gateway-stream.ts";
 
 const bindingBeta = "thinking-binding-controls-2026-08-01";
 const ADAPTIVE_BOUND = {
@@ -16,61 +17,33 @@ for (const modelId of ["claude-opus-5-5", "claude-sonnet-5-5"])
     assertMandatoryThinkingWire(t, modelId));
 
 test("claude-haiku-5-5 wire requests bind adaptive thinking at every effort and turn thinking off only without one", async (t) => {
-  const requests = captureRequests(t, "claude-haiku-5-5");
+  const requests = recordRequests(t, "OK");
   const model = getRequiredModel("claude-haiku-5-5", false);
   const runtime = await buildModelRuntime({ anthropic: "sk-offline-test-key" });
   for (const effort of ["low", "medium", "high", "xhigh", "max"] as const) {
     const response = await runtime.streamSimple(model, context, { reasoning: effort, maxRetries: 0 }).result();
     assert.equal(response.stopReason, "stop", response.errorMessage);
-    const request = requests.at(-1)!;
+    const request = last(requests);
     assert.ok(request.headers.get("anthropic-beta")?.includes(bindingBeta));
     assert.deepEqual(request.body.thinking, ADAPTIVE_BOUND);
     assert.deepEqual(request.body.output_config, { effort });
     assert.equal(request.body.temperature, undefined);
   }
   await probeModel(model, { anthropic: "sk-offline-test-key" }, AbortSignal.timeout(10_000), false);
-  const probe = requests.at(-1)!;
+  const probe = last(requests);
   assert.deepEqual(probe.body.thinking, { type: "disabled" });
   assert.equal(probe.body.output_config, undefined);
   assert.equal(probe.body.speed, undefined);
   assert.ok(!probe.headers.get("anthropic-beta")?.includes("fast-mode-2026-02-01"));
 });
 
-function captureRequests(t: TestContext, modelId: string) {
-  const requests: Array<{ headers: Headers; body: Record<string, unknown> }> = [];
-  t.mock.method(globalThis, "fetch", async (_url: string | URL | Request, init?: RequestInit) => {
-    requests.push({ headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)) });
-    return okStream(modelId);
-  });
-  return requests;
-}
-
-function okStream(modelId: string): Response {
-  const events = [
-    {
-      type: "message_start",
-      message: {
-        id: "msg_test",
-        type: "message",
-        role: "assistant",
-        model: modelId,
-        content: [],
-        usage: { input_tokens: 1, output_tokens: 0 },
-      },
-    },
-    { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-    { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "OK" } },
-    { type: "content_block_stop", index: 0 },
-    { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } },
-    { type: "message_stop" },
-  ];
-  return new Response(events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""), {
-    headers: { "content-type": "text/event-stream" },
-  });
+function last(requests: ReturnType<typeof recordRequests>): { headers: Headers; body: Record<string, unknown> } {
+  const request = requests.at(-1)!;
+  return { headers: request.headers, body: JSON.parse(request.body) };
 }
 
 async function assertMandatoryThinkingWire(t: TestContext, modelId: string): Promise<void> {
-  const requests = captureRequests(t, modelId);
+  const requests = recordRequests(t, "OK");
   const model = { ...getRequiredModel(modelId, false), headers: { "anthropic-beta": "prior-beta" } };
   const runtime = await buildModelRuntime({ anthropic: "sk-offline-test-key" });
   for (const effort of [undefined, "low", "xhigh", "max"] as const) {
@@ -82,7 +55,7 @@ async function assertMandatoryThinkingWire(t: TestContext, modelId: string): Pro
       })
       .result();
     assert.equal(response.stopReason, "stop", response.errorMessage);
-    const request = requests.at(-1)!;
+    const request = last(requests);
     assert.ok(request.headers.get("anthropic-beta")?.includes("prior-beta"));
     assert.ok(request.headers.get("anthropic-beta")?.includes(bindingBeta));
     assert.deepEqual(request.body.thinking, ADAPTIVE_BOUND);
@@ -91,11 +64,11 @@ async function assertMandatoryThinkingWire(t: TestContext, modelId: string): Pro
   }
   const streamed = await runtime.stream(model, context, { maxRetries: 0 }).result();
   assert.equal(streamed.stopReason, "stop", streamed.errorMessage);
-  assert.deepEqual(requests.at(-1)!.body.thinking, ADAPTIVE_BOUND);
+  assert.deepEqual(last(requests).body.thinking, ADAPTIVE_BOUND);
   const fast = modelSupportsFastMode(modelId);
   await probeModel(model, { anthropic: "sk-offline-test-key" }, AbortSignal.timeout(10_000), fast);
-  assert.equal(requests.at(-1)!.body.speed, fast ? "fast" : undefined);
-  const betas = requests.at(-1)!.headers.get("anthropic-beta")!.split(",");
+  assert.equal(last(requests).body.speed, fast ? "fast" : undefined);
+  const betas = last(requests).headers.get("anthropic-beta")!.split(",");
   assert.equal(betas.filter((beta) => beta === bindingBeta).length, 1);
   assert.equal(betas.includes("fast-mode-2026-02-01"), fast);
   assert.deepEqual(model.headers, { "anthropic-beta": "prior-beta" });
@@ -110,7 +83,7 @@ async function assertMandatoryThinkingWire(t: TestContext, modelId: string): Pro
     },
   );
   await gateway.streamSimple(model, context, { reasoning: "low", maxRetries: 0 }).result();
-  const routed = requests.at(-1)!;
+  const routed = last(requests);
   assert.equal(routed.body.model, "routed-opus");
   assert.equal(routed.headers.get("x-test-key"), "test-gateway-key");
   assert.ok(!routed.headers.get("anthropic-beta")?.includes(bindingBeta));
@@ -119,7 +92,7 @@ async function assertMandatoryThinkingWire(t: TestContext, modelId: string): Pro
   await runtime
     .streamSimple(getRequiredModel("claude-haiku-4-5", false), context, { reasoning: "low", maxRetries: 0 })
     .result();
-  const haiku = requests.at(-1)!;
+  const haiku = last(requests);
   assert.ok(!haiku.headers.get("anthropic-beta")?.includes(bindingBeta));
   assert.ok(haiku.headers.get("anthropic-beta")?.includes("interleaved-thinking"));
 }

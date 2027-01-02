@@ -6,6 +6,7 @@ import { promptEnvelopeWithoutHistory, sanitizeLlmPayload } from "../src/agent/p
 
 const cases: Array<{
   name: string;
+  developer?: true;
   payload: (history: string[], instruction: string, tool: string) => unknown;
 }> = [
   {
@@ -19,6 +20,7 @@ const cases: Array<{
   },
   {
     name: "Chat Completions and Mistral messages",
+    developer: true,
     payload: (history, instruction, tool) => ({
       model: "test-model",
       temperature: 0.5,
@@ -34,6 +36,7 @@ const cases: Array<{
   },
   {
     name: "OpenAI and Azure Responses input",
+    developer: true,
     payload: (history, instruction, tool) => ({
       model: "test-model",
       tools: [{ type: "function", name: tool, parameters: {}, strict: false }],
@@ -87,7 +90,7 @@ const cases: Array<{
   },
 ];
 
-for (const { name, payload } of cases) {
+for (const { name, developer, payload } of cases) {
   test(`${name}: capture hashes ignore history but retain instructions and tools without mutation`, () => {
     const first = payload(["hello"], "be helpful", "lookup");
     const grown = payload(["hello", "another user message", "tool result"], "be helpful", "lookup");
@@ -102,7 +105,7 @@ for (const { name, payload } of cases) {
       assert.match(body.body, /be helpful/);
       assert.match(body.body, /lookup/);
       assert.doesNotMatch(body.body, /hello|another user message|tool result|reasoning|call_1/);
-      if (name.includes("Chat") || name.includes("Azure")) assert.match(body.body, /developer instruction/);
+      if (developer) assert.match(body.body, /developer instruction/);
     }
     assert.equal(sanitizeLlmPayload(grown).truncated, false);
   });

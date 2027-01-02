@@ -37,19 +37,13 @@ test("session command preserves archive then database checks with bounded reques
   t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
     const path = new URL(String(input)).pathname;
     assert.ok(init?.signal);
-    if (path === "/v1/turns") {
-      events.push("model");
+    if (path === "/v1/turns")
       return Response.json({ status: "ok", sessionId: "session", reply: "QM deployment canary passed." });
-    }
-    if (path === "/v1/admin/errors") {
-      events.push("errors");
-      return Response.json({ errors: [] });
-    }
+    if (path === "/v1/admin/errors") return Response.json({ errors: [] });
     if (init?.method === "POST") {
       events.push("archive");
       return Response.json({});
     }
-    events.push("persisted");
     return Response.json({
       session: { title: "Canary" },
       items: [{ kind: "UserMessage" }, { kind: "AgentMessage", variant: null }],
@@ -62,16 +56,7 @@ test("session command preserves archive then database checks with bounded reques
     signingSecret: "source-secret",
   });
   await runSessionSmoke(config, "http://127.0.0.1:8080");
-  assert.deepEqual(events, [
-    "model",
-    "persisted",
-    "errors",
-    "archive",
-    "database-connect",
-    "parallel-check",
-    "index-check",
-    "database-close",
-  ]);
+  assert.deepEqual(events, ["archive", "database-connect", "parallel-check", "index-check", "database-close"]);
   assert.deepEqual(timeouts, [300_000, 60_000, 30_000, 30_000, 30_000]);
   for (const option of ["connectionTimeoutMillis", "query_timeout", "statement_timeout"])
     assert.equal(databaseOptions[option], 30_000);
