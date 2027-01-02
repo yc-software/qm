@@ -703,11 +703,10 @@ export function credentialsCard() {
                               s.picker = true;
                               s.render();
                             }}
-                            @blur=${() =>
-                              setTimeout(() => {
-                                s.picker = false;
-                                s.render();
-                              }, 150)}
+                            @blur=${() => {
+                              s.picker = false;
+                              s.render();
+                            }}
                             placeholder="Search people or channels"
                             autocomplete="off"
                             spellcheck="false"
