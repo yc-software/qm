@@ -23,7 +23,7 @@ import { scopeAuthorized, uploadScope } from "./file-uploads.ts";
 import { audit } from "./shared.ts";
 import type { ApiCtx, Route } from "./route.ts";
 
-const archivesOff = (ctx: Pick<ApiCtx, "res">) =>
+export const archivesOff = (ctx: Pick<ApiCtx, "res">) =>
   sendJson(ctx.res, 404, { error: "session_archives_off", message: "this deployment does not save session logs" });
 
 const createBody = z.strictObject({
