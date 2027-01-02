@@ -67,29 +67,29 @@ A run is one queued agent turn: a row in Postgres table `runs` holding the turn 
 
 ## Files
 
-| File                                      | What it is                                                                                                                                                         |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `src/runs/drain.ts`                       | Deploy-handover gate. `createDrainController` beats the instance registry and stands services down or resumes them. Types `BackgroundServices`, `DrainController`. |
-| `src/runs/instance-registry.ts`           | SQL for `instance_heartbeats`: `createPostgresInstanceRegistry` (`beat`, `retire`) and `createNoopInstanceRegistry`.                                               |
-| `src/runs/instrument.ts`                  | Side-effect module: initializes error reporting for service `worker`.                                                                                              |
-| `src/runs/postgres-run-activity-store.ts` | `createPostgresRunActivityStore`: append and list on `run_activity`, prunes rows past the TTL.                                                                     |
-| `src/runs/postgres-run-signal-store.ts`   | `createPostgresRunSignalStore`: SQL for `run_signals` and a shared LISTEN on `run_signals`. Exports `CHAT_INPUTS`, with recorded stops.                            |
-| `src/runs/run-lineage.ts`                 | SQL for the runs a run came from, shared by Stop records and `RunStore.lineage`.                                                                                   |
-| `src/runs/postgres-run-store.ts`          | `createPostgresRunStore`: enqueue, claim, heartbeat, release, complete, fail, reap, withdraw, `steerQueued`. Also `lockThreadsRuns`, `purgeRunChildren`.           |
-| `src/runs/postgres-session-state-bus.ts`  | `createPostgresSessionStateBus` on channel `session_state`; `encodeWirePayload` fits events under the NOTIFY cap.                                                  |
-| `src/runs/reaper.ts`                      | `createReaper`: leader-leased sweeper over `reapExpired`; records each reap in the error log. `REAPER_LEASE_KEY`.                                                  |
-| `src/runs/run-activity-store.ts`          | Types `RunActivityEntry`, `RunActivityStore`; `RUN_ACTIVITY_TTL_MS`.                                                                                               |
-| `src/runs/run-reads.ts`                   | `createRunReads`: the read-only `RunStore` queries.                                                                                                                |
-| `src/runs/run-returns.ts`                 | `createRunReturns`: delivery state, return bookkeeping for finished subagent runs, `terminalFinished`, `lastFinishedForThreads`.                                   |
-| `src/runs/run-rows.ts`                    | `rowToRun` row mapper; SQL fragments `parked` and `turnOrder`.                                                                                                     |
-| `src/runs/run-signal-store.ts`            | Signal types and the `RunSignalStore` interface; `startSignalPoll`, `waitForClientResult`, `classifySteerResult`.                                                  |
-| `src/runs/run-store.ts`                   | `Run`, `RunStore`, `RunStop` types; `runPriority`, `withTraceCarrier`, idle waits, `stopThreadsRuns`, `countedClaims`, `errorParks`, `leaseLapsed`.                |
-| `src/runs/run-stream-events.ts`           | `RunStreamEvent` union; `emitRunText`, `emitRunReasoning`, `reasoningKey`.                                                                                         |
-| `src/runs/run-watch.ts`                   | `createRunWatch`: `subscribeAvailable` with its availability probe, `watchSession`, `waitFor` over channel `qm_run_available`.                                     |
-| `src/runs/session-state-bus.ts`           | Types `SessionStateEvent`, `UiSignal`, `SessionStateBus`.                                                                                                          |
-| `src/runs/turn-stream.ts`                 | `createTurnStream`: per-run live state in memory (text, first block, reasoning, goal, runtime, persona). `goalView`.                                               |
-| `src/runs/worker-main.ts`                 | Entry script of the standalone worker process.                                                                                                                     |
-| `src/runs/worker.ts`                      | `createWorker` claim loop, `processRun` (one attempt, heartbeat, shutdown hand-back), `createRunPreemption`, shutdown timing constants.                            |
+| File                                      | What it is                                                                                                                                                                    |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/runs/drain.ts`                       | Deploy-handover gate. `createDrainController` beats the instance registry and stands services down or resumes them. Types `BackgroundServices`, `DrainController`.            |
+| `src/runs/instance-registry.ts`           | SQL for `instance_heartbeats`: `createPostgresInstanceRegistry` (`beat`, `retire`) and `createNoopInstanceRegistry`.                                                          |
+| `src/runs/instrument.ts`                  | Side-effect module: initializes error reporting for service `worker`.                                                                                                         |
+| `src/runs/postgres-run-activity-store.ts` | `createPostgresRunActivityStore`: append and list on `run_activity`, prunes rows past the TTL.                                                                                |
+| `src/runs/postgres-run-signal-store.ts`   | `createPostgresRunSignalStore`: SQL for `run_signals` and a shared LISTEN on `run_signals`. Exports `CHAT_INPUTS`, with recorded stops and the submitting turn's own message. |
+| `src/runs/run-lineage.ts`                 | SQL for the runs a run came from, shared by Stop records and `RunStore.lineage`.                                                                                              |
+| `src/runs/postgres-run-store.ts`          | `createPostgresRunStore`: enqueue, claim, heartbeat, release, complete, fail, reap, withdraw, `steerQueued`. Also `lockThreadsRuns`, `purgeRunChildren`.                      |
+| `src/runs/postgres-session-state-bus.ts`  | `createPostgresSessionStateBus` on channel `session_state`; `encodeWirePayload` fits events under the NOTIFY cap.                                                             |
+| `src/runs/reaper.ts`                      | `createReaper`: leader-leased sweeper over `reapExpired`; records each reap in the error log. `REAPER_LEASE_KEY`.                                                             |
+| `src/runs/run-activity-store.ts`          | Types `RunActivityEntry`, `RunActivityStore`; `RUN_ACTIVITY_TTL_MS`.                                                                                                          |
+| `src/runs/run-reads.ts`                   | `createRunReads`: the read-only `RunStore` queries.                                                                                                                           |
+| `src/runs/run-returns.ts`                 | `createRunReturns`: delivery state, return bookkeeping for finished subagent runs, `terminalFinished`, `lastFinishedForThreads`.                                              |
+| `src/runs/run-rows.ts`                    | `rowToRun` row mapper; SQL fragments `parked` and `turnOrder`.                                                                                                                |
+| `src/runs/run-signal-store.ts`            | Signal types and the `RunSignalStore` interface; `startSignalPoll`, `waitForClientResult`, `classifySteerResult`.                                                             |
+| `src/runs/run-store.ts`                   | `Run`, `RunStore`, `RunStop` types; `runPriority`, `withTraceCarrier`, idle waits, `stopThreadsRuns`, `countedClaims`, `errorParks`, `leaseLapsed`.                           |
+| `src/runs/run-stream-events.ts`           | `RunStreamEvent` union; `emitRunText`, `emitRunReasoning`, `reasoningKey`.                                                                                                    |
+| `src/runs/run-watch.ts`                   | `createRunWatch`: `subscribeAvailable` with its availability probe, `watchSession`, `waitFor` over channel `qm_run_available`.                                                |
+| `src/runs/session-state-bus.ts`           | Types `SessionStateEvent`, `UiSignal`, `SessionStateBus`.                                                                                                                     |
+| `src/runs/turn-stream.ts`                 | `createTurnStream`: per-run live state in memory (text, first block, reasoning, goal, runtime, persona). `goalView`.                                                          |
+| `src/runs/worker-main.ts`                 | Entry script of the standalone worker process.                                                                                                                                |
+| `src/runs/worker.ts`                      | `createWorker` claim loop, `processRun` (one attempt, heartbeat, shutdown hand-back), `createRunPreemption`, shutdown timing constants.                                       |
 
 ## Tests
 

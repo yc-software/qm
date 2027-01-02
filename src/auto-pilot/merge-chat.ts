@@ -4,16 +4,18 @@ import { samePerson } from "../directory/person.ts";
 import type { ChatInput, RunSignalStore, UnansweredBoundary } from "../runs/run-signal-store.ts";
 import type { Run } from "../runs/run-store.ts";
 import { isHidden, isOverheard, isUserItem, messageTs, typedBy, type Item } from "../sessions/items.ts";
-import { visibleMessages } from "../sessions/session-share.ts";
+import { messageReader, visibleMessages } from "../sessions/session-share.ts";
 import { PARENT_INTERRUPT } from "../sessions/session-syscalls.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
+import { countTokensUntilOverBudget } from "../util/tokens.ts";
 
 const CHAT_PAGE = 50;
 const speaker = (own: boolean) => (own ? "person" : "someone else");
 const LABEL = { QM: "QM", person: "Person", "someone else": "Someone else" };
 type Said = { from: keyof typeof LABEL; text: string; at: number };
 const quote = (said: Said[]) => said.map(({ from, text }) => `${LABEL[from]}: ${text}`).join("\n\n");
+export const transcript = (messages: Said[]) => messages.map(({ from, text }) => [from, text]);
 const storedText = ({ text, body }: Item, { envelopeWrapped }: { envelopeWrapped?: boolean }) =>
   typedText({ envelopeWrapped, text, displayText: typeof body.display === "string" ? body.display : "" });
 const mixed = ({ origin }: Pick<ChatInput, "origin">) => origin?.kind === "automation" && !!origin.mixedAmbientBatch;
@@ -33,7 +35,13 @@ async function postResults(
   return sessions.getItems(sessionId, { resultsFor, sinceSeq: page[0]!.seq, ...range });
 }
 
-export async function chatBefore(
+const saidBy = (messages: ReturnType<typeof visibleMessages>, person: string | null | undefined) =>
+  messages.map((m) => {
+    const from: Said["from"] = m.role === "assistant" ? "QM" : speaker(samePerson(m.speakerId, person));
+    return { ...m, from, at: m.createdAt };
+  });
+
+export async function recordedMessage(
   sessions: Pick<SessionStore, "getByThread" | "getItems">,
   { sessionId, id, turnUserSeq }: Pick<Run, "sessionId" | "id" | "turnUserSeq">,
 ) {
@@ -42,6 +50,47 @@ export async function chatBefore(
   if (!session) return { why: "the original conversation is unavailable" } as const;
   const [reply] = await sessions.getItems(session.id, { turnId: id, seqs: [turnUserSeq], messagesOnly: true });
   if (!reply || !spoke(reply)) return { why: "the original reply is not a visible personal message" } as const;
+  return { session, reply };
+}
+
+export async function requestChat(
+  sessions: Pick<SessionStore, "getItems">,
+  { session, reply }: { session: { id: string }; reply: Item },
+  room: number,
+  deadline: number,
+) {
+  const { messages, read, openPosts } = messageReader();
+  const unnamed: Item[] = [];
+  let tokens = 0;
+  const limit = CHAT_PAGE * 10;
+  for (let sinceSeq = 0, beforeSeq = reply.seq; sinceSeq < beforeSeq;) {
+    if (Date.now() >= deadline) return { why: "time ran out while reading the conversation before this request" };
+    const window = { sinceSeq, beforeSeq, limit, oldestFirst: true };
+    const page = await sessions.getItems(session.id, { ...window, messagesOnly: "chat" });
+    const range = { sinceSeq, beforeSeq: page.length === limit ? page.at(-1)!.seq + 1 : beforeSeq };
+    sinceSeq = range.beforeSeq;
+    const resultsFor = [...openPosts(), ...page.flatMap((item) => (item.kind === "ToolCall" ? [item.callId] : []))];
+    const results = resultsFor.length ? await sessions.getItems(session.id, { ...range, resultsFor }) : [];
+    const seen = messages.length;
+    read([...page, ...results].sort((a, b) => a.seq - b.seq));
+    unnamed.push(...page.filter((item) => spoke(item) && !typedBy(item)));
+    const added = messages.slice(seen).map(({ text }) => text);
+    tokens += countTokensUntilOverBudget(added.join("\n\n"), room - tokens);
+    if (tokens > room)
+      return { why: `the conversation before this request is longer than the ${room} tokens the judge reads` };
+  }
+  const everyone = saidBy(messages, typedBy(reply));
+  const text = JSON.stringify(transcript(everyone));
+  return { sessionId: session.id, reply, everyone, text, unnamed };
+}
+
+export async function chatBefore(
+  sessions: Pick<SessionStore, "getByThread" | "getItems">,
+  run: Parameters<typeof recordedMessage>[1],
+) {
+  const found = await recordedMessage(sessions, run);
+  if (found.why !== undefined) return { why: found.why };
+  const { session, reply } = found;
   const items: Item[] = [];
   const include = async (page: Item[]) => {
     const results = await postResults(sessions, session.id, page, reply.seq);
@@ -67,10 +116,7 @@ export async function chatBefore(
       const start = shown.findIndex((message) => message.turnId === questionRunId && message.role === "assistant");
       if (start < 0) return { why: "the question disappeared when reading the full turn" } as const;
       const context = shown.slice(start);
-      const everyone = context.map((m) => {
-        const from: Said["from"] = m.role === "assistant" ? "QM" : speaker(samePerson(m.speakerId, typedBy(reply)));
-        return { ...m, from, at: m.createdAt };
-      });
+      const everyone = saidBy(context, typedBy(reply));
       const own = everyone.filter(({ from }) => from !== "someone else");
       const unnamed = items
         .slice(items.findIndex(({ turnId }) => turnId === questionRunId))
@@ -118,7 +164,7 @@ interface Reply {
 
 export async function holdViews(
   sessions: Pick<SessionStore, "getItems">,
-  { reply, text, everyone }: { reply: Item; text: string; everyone: Said[] },
+  { reply, everyone }: { reply: Item; text: string; everyone: Said[] },
   { evidence, userItems }: { evidence: Reply[]; userItems: Item[] },
 ) {
   const earlier = evidence.filter((e) => e.earlier);
@@ -126,7 +172,7 @@ export async function holdViews(
   const own = said.filter(({ from }) => from === "person");
   const shared = earlier.length || [...everyone, ...said].some(({ from }) => from === "someone else");
   const views = [
-    ...(own.length > 1 ? [{ chat: text, said: own }] : []),
+    ...(own.length > 1 ? [{ chat: quote(everyone.filter(({ from }) => from !== "someone else")), said: own }] : []),
     ...(shared ? [{ chat: quote([...everyone, ...earlier].sort((a, b) => a.at - b.at)), said }] : []),
   ];
   if (!views.length) return [];
@@ -147,10 +193,10 @@ export async function holdViews(
   const results = await postResults(sessions, reply.sessionId, answers);
   const posts = visibleMessages([...userItems, ...answers, ...results].sort((a, b) => a.seq - b.seq))
     .filter(({ role }) => role === "assistant")
-    .map(({ text, createdAt }) => ({ from: "QM", text, at: createdAt }));
+    .map(({ text, createdAt }) => ({ from: "QM" as const, text, at: createdAt }));
   return views.map(({ chat, said }) => {
     const seen = [...posts.filter(({ at }) => at <= said.at(-1)!.at), ...said.slice(1)];
-    return { chat, pending: JSON.stringify(seen.sort((a, b) => a.at - b.at).map(({ from, text }) => [from, text])) };
+    return { chat, pending: JSON.stringify(transcript(seen.sort((a, b) => a.at - b.at))) };
   });
 }
 
@@ -230,7 +276,8 @@ export async function followUps(
   );
   const replays = new Map<string, ChatInput>();
   for (const input of received) {
-    const { kind, runId, ts, origin, replayedTo } = input;
+    const { runId, ts, origin, replayedTo } = input;
+    const kind = input.kind === "running" && runId === run.id ? "done" : input.kind;
     const target = active.get(runId);
     if (kind === "abort") {
       if (input.botRunsOnly === true && target?.botActor === true) continue;

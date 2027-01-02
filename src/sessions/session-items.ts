@@ -176,12 +176,13 @@ export function createSessionItems(deps: {
       params.push(opts.turnId);
       sql += ` AND i.turn_id = $${params.length}::uuid`;
     }
-    sql += " ORDER BY i.seq DESC";
+    sql += ` ORDER BY i.seq ${opts?.oldestFirst ? "ASC" : "DESC"}`;
     if (opts?.limit !== undefined) {
       params.push(opts.limit);
       sql += ` LIMIT $${params.length}`;
     }
-    const items = (await q(sql, params)).map(rowToItem).reverse();
+    const items = (await q(sql, params)).map(rowToItem);
+    if (!opts?.oldestFirst) items.reverse();
     const delivered =
       opts?.transcript && opts.sinceSeq !== undefined ? items.flatMap((item) => item.externalId ?? []) : [];
     if (!delivered.length) return items;

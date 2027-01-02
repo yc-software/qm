@@ -55,7 +55,7 @@ const chatInputs = (
              AND NOT ((kind='abort' OR COALESCE(replay_outcome->>'kind'='replayed' AND replay_outcome->>'runId'<>'',false))
                       AND run_id=ANY(ARRAY(SELECT id FROM active WHERE status='earlier')))
            UNION ALL
-           SELECT seq, id, status, CASE WHEN status='done' THEN req->>'text' ELSE COALESCE(req->>'displayText',req->>'text') END, NULL, status IN ('pending','running'), req, req->'origin', true, created_at, NULL, NULL, NULL, NULL, seq::text, NULL FROM active${
+           SELECT seq, id, status, CASE WHEN status='done' OR id=ANY($2::text[]) THEN req->>'text' ELSE COALESCE(req->>'displayText',req->>'text') END, NULL, status IN ('pending','running'), req, req->'origin', true, created_at, NULL, NULL, NULL, NULL, seq::text, NULL FROM active${
              stops
                ? `
            UNION ALL
@@ -79,7 +79,8 @@ export const CHAT_INPUTS = chatInputs(
            UNION ALL
            SELECT id, seq, status, request::jsonb, created_at FROM runs
            JOIN jsonb_each_text($4::jsonb) t ON id=t.key AND turn_user_seq=t.value::bigint
-           WHERE tenant_id=$1 AND session_id=($3::text[])[1] AND status='done' AND NOT (id=ANY($2::text[]))`,
+           WHERE tenant_id=$1 AND session_id=($3::text[])[1] AND id IS DISTINCT FROM ($2::text[])[1]
+             AND (status='done' OR (status='running' AND id=($2::text[])[2]))`,
   "$2::text[] || ARRAY(SELECT id FROM active)",
   true,
 );

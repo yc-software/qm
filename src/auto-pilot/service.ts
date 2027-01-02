@@ -24,11 +24,13 @@ import {
   type Tier,
 } from "./review.ts";
 
-export type AskReviewer = (
+export type AskReviewer = ((
   system: string,
   prompt: string,
   signal?: AbortSignal,
-) => Promise<{ answer: string; model: string } | undefined>;
+) => Promise<{ answer: string; model: string } | undefined>) & {
+  room?: () => Promise<number | undefined>;
+};
 
 export interface AutoPilotTurn {
   store: ReviewStore;
@@ -66,9 +68,12 @@ const ANSWER_ROOM_TOKENS = 16_000;
 
 export class ReviewTooLarge extends Error {}
 
+export const reviewRoom = (contextWindow: number | undefined) =>
+  contextWindow ? Math.max(0, contextWindow - ANSWER_ROOM_TOKENS) : undefined;
+
 export function assertReviewFits(system: string, prompt: string, contextWindow: number | undefined): void {
   if (!contextWindow) return;
-  const budget = contextWindow - ANSWER_ROOM_TOKENS;
+  const budget = reviewRoom(contextWindow)!;
   const systemTokens = countTokensUntilOverBudget(system, budget);
   const remaining = budget - systemTokens;
   const measured = systemTokens + (remaining < 0 ? 0 : countTokensUntilOverBudget(prompt, remaining));

@@ -17,7 +17,13 @@ interface MergeQuestion extends ReviewedTarget {
   disclosure?: string;
 }
 
-type OpenedPull = MergeTarget & { threadRef: string; replyRunId: string; actorId: string; ambiguous?: true };
+export type OpenedPull = MergeTarget & {
+  openedAt?: number;
+  threadRef: string;
+  replyRunId: string;
+  actorId: string;
+  ambiguous?: true;
+};
 
 export const openedKey = (target: Omit<MergeTarget, "sha">) => `chat-pr-opened:${pullIdentity(target)}`;
 
@@ -116,7 +122,7 @@ export function createMergeQuestionStore(pg: PgPool) {
     },
     async claim(
       tenant: Tenant,
-      question: MergeQuestion & { at: number },
+      question: (MergeQuestion & { at: number }) | (OpenedPull & { key: string }),
       live: Run,
       reply: Run,
       { inputs, lastUserItem, completed, boundary }: ChatEvidence,
@@ -152,8 +158,8 @@ export function createMergeQuestionStore(pg: PgPool) {
           live.id,
           live.leaseToken,
           question.key,
-          jsonbStringify(question),
-          question.at,
+          jsonbStringify("at" in question ? question : { ...question, key: undefined }),
+          "at" in question ? question.at : reply.createdAt,
           lastUserItem.sessionId,
           lastUserItem.seq,
           jsonbStringify(inputs),
@@ -169,12 +175,12 @@ export function createMergeQuestionStore(pg: PgPool) {
     async spent(tenant: Tenant, replyId: string, pull: Omit<MergeTarget, "sha">) {
       const rows = await pg
         .forTenant(tenant)
-        .q(`SELECT json ? 'withdrawn' AS withdrawn FROM idempotency WHERE tenant_id=$1 AND id=$2`, [
+        .q(`SELECT json->'withdrawn'->>'reason' AS withdrawn FROM idempotency WHERE tenant_id=$1 AND id=$2`, [
           tenant.id,
           mergeClaimKey(replyId, pull),
         ]);
       if (!rows[0]) return;
-      return rows[0].withdrawn === true ? "withdrawn" : "used";
+      return typeof rows[0].withdrawn === "string" ? { withdrawn: rows[0].withdrawn } : {};
     },
     async withdraw(
       tenant: Tenant,
@@ -199,6 +205,13 @@ export function createMergeQuestionStore(pg: PgPool) {
         [tenant.id, key, jsonbStringify({ key, attempts: [attempt] })],
       );
       return attempt;
+    },
+    async openedBy(tenant: Tenant, pull: Omit<MergeTarget, "sha">) {
+      const key = openedKey(pull);
+      const [row] = await pg
+        .forTenant(tenant)
+        .q(`SELECT json FROM idempotency WHERE tenant_id=$1 AND id=$2`, [tenant.id, key]);
+      return row && { ...(row.json as OpenedPull), key };
     },
     async close(tenant: Tenant, key: string, attempt: string, opened?: OpenedPull): Promise<"linked" | "ambiguous"> {
       return pg.forTenant(tenant).transaction(async (client) => {

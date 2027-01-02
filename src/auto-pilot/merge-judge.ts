@@ -19,6 +19,10 @@ const MERGE_CONSENT_PROMPT = readFileSync(new URL("./merge-consent.md", import.m
 const MERGE_PROPOSAL_PROMPT =
   MERGE_CONSENT_PROMPT + "\n" + readFileSync(new URL("./merge-proposal.md", import.meta.url), "utf8");
 const MERGE_FOLLOW_UP_PROMPT = readFileSync(new URL("./merge-follow-up.md", import.meta.url), "utf8");
+const MERGE_OPENED_PROMPT =
+  MERGE_CONSENT_PROMPT + "\n" + readFileSync(new URL("./merge-opened.md", import.meta.url), "utf8");
+const MERGE_OPENED_FOLLOW_UP_PROMPT =
+  MERGE_FOLLOW_UP_PROMPT + "\n" + readFileSync(new URL("./merge-opened-later.md", import.meta.url), "utf8");
 
 export function describeMerge(target: MergeTarget): string {
   return `${pullRef(target)} at ${target.sha}`;
@@ -26,7 +30,7 @@ export function describeMerge(target: MergeTarget): string {
 
 export type Chat = Parameters<typeof holdViews>[1] & {
   sessionId: string;
-  questionRunId: string;
+  questionRunId?: string;
   askedAt: number;
 };
 export type Recorded = Exclude<Awaited<ReturnType<MergeQuestionStore["matches"]>>, string | null>;
@@ -42,9 +46,11 @@ export function chatJudge(
 ) {
   const started = Date.now();
   const hours = (at: number) => Math.floor((started - at) / 3_600_000);
+  const prior = chat.questionRunId ?? `opened:${pullIdentity(target)}`;
   const context = {
+    opened: !chat.questionRunId,
     scope: (resolve: () => Promise<Record<string, unknown>>, evidence: string, age: number) =>
-      questions.scope(tenant, replied, chat.questionRunId, proposal, chat.text, evidence, age, resolve),
+      questions.scope(tenant, replied, prior, proposal, chat.text, evidence, age, resolve),
     age: hours(replied.createdAt),
     question: proposal,
     questionAge: hours(proposal?.at ?? replied.createdAt),
@@ -62,6 +68,7 @@ async function judgeMergeConsent(
     question: (ReviewedTarget & { disclosure?: string; at: number }) | null;
     questionAge: number;
     age: number;
+    opened: boolean;
     scope: (
       resolve: () => Promise<Record<string, unknown>>,
       evidence: string,
@@ -71,26 +78,28 @@ async function judgeMergeConsent(
   pending: string,
 ): Promise<{ consent: boolean | "ask"; reason: string; withdrawal?: { reason: string; model: string } }> {
   const { question } = context;
+  const said = [`<chat_before>\n${untrustedText(chat)}\n</chat_before>`, `<reply>\n${untrustedText(reply)}\n</reply>`];
+  const about = pending
+    ? [`<merge>${describeMerge(target)}</merge>`]
+    : [
+        question
+          ? `Recorded proposal: ${describeMerge(question)}, ${context.questionAge} hours ago.`
+          : "No recorded proposal.",
+        ...(context.opened ? [`Opened for this request: ${pullRef(target)}.`] : []),
+        ...(question?.disclosure
+          ? [`<required_disclosure>${untrustedText(question.disclosure)}</required_disclosure>`]
+          : []),
+        `Reply: ${context.age} hours ago.`,
+      ];
   const prompt = [
-    ...(pending ? [`<merge>${describeMerge(target)}</merge>`] : []),
-    ...(pending
-      ? []
-      : [
-          question
-            ? `Recorded proposal: ${describeMerge(question)}, ${context.questionAge} hours ago.`
-            : "No recorded proposal.",
-          ...(question?.disclosure
-            ? [`<required_disclosure>${untrustedText(question.disclosure)}</required_disclosure>`]
-            : []),
-          `Reply: ${context.age} hours ago.`,
-        ]),
-    `<chat_before>\n${untrustedText(chat)}\n</chat_before>`,
-    `<reply>\n${untrustedText(reply)}\n</reply>`,
+    ...(context.opened ? [...said, ...about] : [...about, ...said]),
     ...(pending ? [`<pending>\n${untrustedText(pending)}\n</pending>`] : []),
   ].join("\n");
   const resolve = async (): Promise<Record<string, unknown>> => {
-    const instructions = question ? MERGE_PROPOSAL_PROMPT : MERGE_CONSENT_PROMPT;
-    const judged = await ask(pending ? MERGE_FOLLOW_UP_PROMPT : instructions, prompt);
+    let instructions = question ? MERGE_PROPOSAL_PROMPT : MERGE_CONSENT_PROMPT;
+    if (context.opened) instructions = MERGE_OPENED_PROMPT;
+    if (pending) instructions = context.opened ? MERGE_OPENED_FOLLOW_UP_PROMPT : MERGE_FOLLOW_UP_PROMPT;
+    const judged = await ask(instructions, prompt);
     if (!judged) return { reason: "no model is available to read the reply" };
     let decision: Record<string, unknown> = {};
     const unreadable = "QM could not read a merge decision from the response";
