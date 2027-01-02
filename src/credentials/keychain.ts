@@ -1799,6 +1799,11 @@ export function createKeychain(deps: {
   };
 }
 
+export const fileDelivery = (ownerId: string, actorId: string) =>
+  samePerson(ownerId, actorId) ? { writeback: true, use: "files in $HOME" } : { writeback: false, use: "data only" };
+
+export const grantedFilesKey = (credentialId: string) => `QM_GRANTED_FILES_${credentialId}`;
+
 export function fileCredentialEnvironment(files: CredentialFile[], home: string): Record<string, string> {
   const env: Record<string, string> = { HOME: home };
   const pointers: Array<[RegExp, string, boolean?]> = [
@@ -1860,6 +1865,7 @@ export function renderAskNotice(
 }
 
 export interface KeychainManifestInput {
+  actorId: string;
   members: Array<{ id: string; displayName?: string }>;
   entriesByOwner: Map<string, KeychainCredentialMeta[]>;
   connectorsByOwner?: Map<string, ConnectorMeta[]>;
@@ -1875,6 +1881,7 @@ export interface KeychainManifestInput {
 }
 
 interface CredentialLine {
+  dataOnly?: boolean;
   label: string;
   use: string;
   expired: boolean;
@@ -1912,24 +1919,25 @@ export function visibleCredentialLabel(c: KeychainCredentialMeta): string | unde
   return account ? `${service} (${account})` : service;
 }
 
-function credentialLine(c: KeychainCredentialMeta, now: number): CredentialLine {
+function credentialLine(c: KeychainCredentialMeta, now: number, actorId: string): CredentialLine {
   if (c.managed === "connector") {
     const meta = connectorMeta(c, now);
     return connectorLine(meta.host, meta.accountType, meta.needsReconnect, meta.refreshError);
   }
   if (isBackendCredential(c))
     return { label: "Composio backend access", use: "use the composio skill", expired: false };
-  const use =
-    c.kind === "env"
-      ? `env ${(c.fields?.map((f) => f.envKey) ?? [c.envKey])
-          .filter(Boolean)
-          .sort()
-          .map((key) => `\`${key}\``)
-          .join(" + ")}`
-      : "files in $HOME";
+  const delivery = c.kind === "file" ? fileDelivery(c.ownerId, actorId) : undefined;
+  const use = delivery
+    ? delivery.use
+    : `env ${(c.fields?.map((f) => f.envKey) ?? [c.envKey])
+        .filter(Boolean)
+        .sort()
+        .map((key) => `\`${key}\``)
+        .join(" + ")}`;
   const git = personalGitRemote(c);
   return {
     label: visibleCredentialLabel(c) ?? c.service,
+    dataOnly: delivery?.writeback === false,
     use: git ? `${use}; git proxy ${git.host} (github-gitlab skill), never a token in a remote URL` : use,
     expired: c.kind !== "file" && typeof c.expiresAt === "number" && c.expiresAt < now,
   };
@@ -2095,7 +2103,7 @@ export function renderKeychainManifest(
     const label = visibleCredentialLabel(credential);
     rows.set(credential.id, {
       ownerId: credential.ownerId,
-      line: credentialLine(credential, now),
+      line: credentialLine(credential, now, input.actorId),
       ...(label ? { screened: { id: credential.id, ownerId: credential.ownerId, label } } : {}),
     });
   }
@@ -2111,10 +2119,13 @@ export function renderKeychainManifest(
       if (!registered.has(service.toLowerCase()))
         add(member.id, `- ${service} — detected on their computer, NOT registered or grantable`);
   }
+  let hasDataFiles = false;
   for (const [credentialId, { ownerId, line, connector, screened }] of rows) {
     const shown = handles(credentialId);
-    if (shown) add(ownerId, `- ${shown} — ${credentialLineText(line)}`, screened);
-    else if (connector && line.expired && !handleNames.has(connector)) add(ownerId, `- ${credentialLineText(line)}`);
+    if (shown) {
+      if (line.dataOnly) hasDataFiles = true;
+      add(ownerId, `- ${shown} — ${credentialLineText(line)}`, screened);
+    } else if (connector && line.expired && !handleNames.has(connector)) add(ownerId, `- ${credentialLineText(line)}`);
   }
   for (const entry of execution)
     if (!entry.credentialId || !rows.has(entry.credentialId)) {
@@ -2131,6 +2142,7 @@ export function renderKeychainManifest(
     "## Credentials",
     "Select handles in execute.credentials. Send tokens yourself (connectors as `Authorization: Bearer`); proxy handles via the use-shared-credential skill.",
   ];
+  if (hasDataFiles) lines.push(`Data only: for service:id read files under $${grantedFilesKey("<id>")}.`);
   const manifestEntries: KeychainManifestEntry[] = [];
   const owners = [...groups.keys()].sort(
     (a, b) => Number(b === ORGANIZATION_OWNER_KEY) - Number(a === ORGANIZATION_OWNER_KEY) || a.localeCompare(b),
