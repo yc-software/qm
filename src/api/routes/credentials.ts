@@ -9,7 +9,7 @@ import { personalScope, scopeId as makeScopeId } from "../../types.ts";
 import { brokerConnectorCall } from "../connector-broker.ts";
 import { openPull } from "../../auto-pilot/opened-pull.ts";
 import { watchCreatedPull, watchFailure } from "../../auto-pilot/watch-created-pull.ts";
-import { watchSubmissionHold } from "../../auto-pilot/watch-submission.ts";
+import { watchAsker, watchSubmissionHold } from "../../auto-pilot/watch-submission.ts";
 import { fullAutonomyCall } from "../../auto-pilot/full-autonomy.ts";
 import { sendJson } from "../http.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
@@ -19,6 +19,7 @@ import type { BaseCtx } from "./route.ts";
 import { brokerCredentialReader, personalCredentialId } from "../../credentials/personal-git.ts";
 import { readApprovalPolicy } from "../../auto-pilot/approval-policy.ts";
 import { memoryForRequest } from "./memory-access.ts";
+import { cronIdOf } from "../../sessions/session-store.ts";
 import { recordMergeContext } from "../../auto-pilot/merge-context.ts";
 import { chatMergeConsent, refusalStatus, type ConsentCheck } from "../../auto-pilot/merge-consent.ts";
 
@@ -75,7 +76,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       appBorrows: appBorrows(ctx),
       scheduledSubmission: async (id, target, mode) => {
         const watch = await deps.crons.get(id);
-        const decision = await watchSubmissionHold(watch, deps.sessions, capability!, target);
+        const decision = await watchSubmissionHold(watch, deps.sessions, capability!, target, mode);
         if (decision !== true) return decision;
         return (
           (await deps.crons.admitWatchWrite(watch!, mode)) ||
@@ -113,6 +114,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
   if (result.mergeContext) await recordMergeContext(tenantOf(ctx), questions, deps, capability, result.mergeContext);
   const target = result.mergeQuestion ?? result.mergeConsent;
   if (!target) return sendJson(res, result.status, result.json);
+  const cronId = cronIdOf(capability.threadRef);
   const decision = await chatMergeConsent(
     tenantOf(ctx),
     {
@@ -123,6 +125,12 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       changesAt: result.changesAt,
       questionOnly: !!result.mergeQuestion,
       ...(deps.autoPilotAsk ? { ask: deps.autoPilotAsk } : {}),
+      ...(cronId
+        ? {
+            watch: async (run, mode = result.writeMode) =>
+              watchAsker(await deps.crons.get(cronId), deps.sessions, capability, target, run, mode),
+          }
+        : {}),
     },
     capability,
     target,

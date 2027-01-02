@@ -22,7 +22,7 @@ export async function upFrontRequest(
   tenant: Tenant,
   deps: UpFrontDeps,
   run: Run,
-  current: Run,
+  asker: { threadRef: string; actorId: string },
   target: ReviewedTarget,
   deadline: number,
 ) {
@@ -30,10 +30,10 @@ export async function upFrontRequest(
   const recorded = await deps.questions.openedBy(tenant, target);
   if (!recorded) return;
   if (recorded.ambiguous) return no("more than one request may have asked for this PR");
-  if (recorded.threadRef !== current.sessionId || !samePerson(recorded.actorId, current.request.actor.id))
+  if (recorded.threadRef !== asker.threadRef || !samePerson(recorded.actorId, asker.actorId))
     return no("another person or conversation asked for this PR");
   const replied = await deps.runs.get(recorded.replyRunId);
-  if (replied?.sessionId !== recorded.threadRef || !samePerson(replied.request.actor.id, current.request.actor.id))
+  if (replied?.sessionId !== recorded.threadRef || !samePerson(replied.request.actor.id, asker.actorId))
     return no("the request that opened this PR is unavailable");
   const stopsKeptUntil = replied.createdAt + DEFAULT_RETENTION_MS;
   if (stopsKeptUntil < deadline) return no("this PR was asked for too long ago to check whether it was stopped since");
@@ -50,7 +50,7 @@ export async function upFrontRequest(
     return no("a message before this request has no verified sender");
   const chat = { ...found, askedAt: replied.createdAt };
   const initial = await followUps(tenant, deps, chat, run, replied);
-  if ("why" in initial) return no(initial.why);
+  if ("why" in initial) return { ...no(initial.why), held: initial.stopped };
   const judge = chatJudge(tenant, deps.questions, deps.ask, target, chat, replied, null);
   const { consent, reason } = await judge("");
   if (consent !== true) return no(reason);

@@ -1,6 +1,9 @@
 import type { CapabilityClaims } from "../auth/capability-token.ts";
+import { isSessionTurn } from "../core/turn-origin.ts";
 import { hasPendingFire } from "../cron/cron-store.ts";
-import { watchSession } from "../cron/watch.ts";
+import { advanceNextFireAt } from "../cron/schedule.ts";
+import { watchSession, type WatchWrite } from "../cron/watch.ts";
+import type { Run } from "../runs/run-store.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Cron } from "../triggers/types.ts";
 import type { MergeTarget } from "./merge-gate.ts";
@@ -11,6 +14,7 @@ export async function watchSubmissionHold(
   sessions: SessionStore | undefined,
   actor: CapabilityClaims,
   target: MergeTarget,
+  mode?: WatchWrite,
 ): Promise<true | string> {
   if (!cron || !hasPendingFire(cron)) return "The scheduled check is missing or stopped.";
   if (cron.owner !== actor.actorId || cron.ownerScopeId !== actor.scopeId) return "The watch owner or scope changed.";
@@ -24,5 +28,29 @@ export async function watchSubmissionHold(
   const [latest] = await sessions.getItems(session, { messagesOnly: "user", limit: 1 });
   if (!latest) return "The original request is missing.";
   if (cron.schedule.until !== undefined && Date.now() > cron.schedule.until) return "The submission window expired.";
+  if (mode === "queue" && advanceNextFireAt(cron.schedule, Date.now()) === undefined)
+    return "This is the watch's last run, so nothing could follow the merge queue.";
   return latest.createdAt < cron.createdAt || "The original conversation has new instructions. Reassess in live chat.";
+}
+
+export async function watchAsker(
+  cron: Cron | null,
+  sessions: SessionStore | undefined,
+  actor: CapabilityClaims,
+  target: MergeTarget,
+  { request }: Run,
+  mode?: WatchWrite,
+) {
+  const hold = await watchSubmissionHold(cron, sessions, actor, target, mode);
+  if (hold !== true) return hold;
+  const fired =
+    request.surface === "cron" &&
+    request.origin.kind === "automation" &&
+    !request.approval &&
+    !isSessionTurn(request) &&
+    !!cron?.continuesRunId &&
+    request.continuesRunId === cron.continuesRunId;
+  if (!fired || !actor.personAuthority || actor.botActor || actor.externalSlack || actor.ephemeral)
+    return "This turn is not the scheduled check acting for the person.";
+  return { threadRef: cron.sessionRef!, actorId: actor.actorId };
 }
