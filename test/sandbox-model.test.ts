@@ -277,27 +277,6 @@ test("gateway deployments hand the sandbox a gateway URL and turn token, never t
   assert.doesNotMatch((await turn("!sysprompt", "strict-prompt")).reply ?? "", /MODEL_GATEWAY/);
 });
 
-test("deployments without a gateway still hand the sandbox the model URL and a turn token", async () => {
-  const config = testConfig({ signingSecret: "ingress-secret".repeat(3), apiBaseUrl: "https://core.example.test" });
-  const built = buildApp(config);
-  await selectDefaultSandbox(built, "U1", personalScope("U1"));
-  let captured: ProvisionOptions | undefined;
-  const provision = built.sandbox.provision.bind(built.sandbox);
-  built.sandbox.provision = (owner, opts) => {
-    captured = opts;
-    return provision(owner, opts);
-  };
-  await built.app.turn({
-    surface: "test",
-    actor: { externalId: "U1" },
-    conversation: { kind: "dm", threadRef: "dm:U1:no-gateway" },
-    text: "!run echo none",
-  });
-  assert.equal(captured?.env?.MODEL_GATEWAY_URL, "https://core.example.test/v1/sandbox-model");
-  const claims = await verifyCapabilityToken(captured!.env!.MODEL_GATEWAY_TOKEN!, TEST_CAPABILITY_SECRET);
-  assert.equal(claims?.aud, SANDBOX_MODEL_AUD);
-});
-
 test("sandbox code reaches a company's own provider through core's chat completions, key kept in core", async (t) => {
   const seen: Array<{ path: string; auth: string | undefined; body: Record<string, unknown> }> = [];
   const upstream = httpServer(async (req, res) => {

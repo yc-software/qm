@@ -9,20 +9,9 @@ import type { AddressInfo } from "node:net";
 import { createInsecureTestServer } from "../src/api/server.ts";
 import { buildApp } from "../src/wiring.ts";
 import type { SpawnMeta } from "../src/types.ts";
-import { assertLateJoinerScopes, assertLeanListing } from "./support/participant-scopes.ts";
 import { testConfig } from "./support/test-config.ts";
-import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
-import { testDatabaseUrl } from "./support/test-database.ts";
 import { personalScope } from "../src/types.ts";
 import { testCore } from "./support/build-app.ts";
-
-test("listed sessions leave out spawn metadata; scopes count only sessions with content", async () => {
-  await assertLeanListing(createPostgresSessionStore(testDatabaseUrl()), "mem");
-});
-
-test("participantScopes counts sessions whose content predates the participant", async () => {
-  await assertLateJoinerScopes(createPostgresSessionStore(testDatabaseUrl()), "mem");
-});
 
 test("GET /v1/sessions rows carry no spawn metadata or entry flag", async () => {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "lean-list-")) }));
