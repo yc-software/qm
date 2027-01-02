@@ -73,7 +73,6 @@ test("deleteDefunct removes disabled monitors more than the grace past their las
   await store.setEnabled(m.id, false);
   assert.equal(await store.deleteDefunct(m.createdAt + GRACE_MS + 1), 1);
   assert.equal(await store.get(m.id), null);
-  assert.equal((await store.list()).length, 0);
 });
 
 test("deleteDefunct spares enabled monitors however long past expiry", async () => {

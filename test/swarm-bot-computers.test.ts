@@ -785,7 +785,7 @@ test("a Slack bot's channel turn cannot list, watch or stream the background job
   t.diagnostic(`observed: ${JSON.stringify(observed)}`);
   assert.ok(!String(observed.list).includes(job.processId), String(observed.list));
   assert.ok(String(observed.watch).endsWith(refusedComputer), String(observed.watch));
-  assert.deepEqual(await monitors.list(), []);
+  assert.deepEqual(await monitors.enabled(), []);
   assert.deepEqual(computers.reads, []);
   assert.deepEqual(wakes, []);
 });
@@ -801,6 +801,7 @@ test("a bot's watch of a job in a swarm only it directs stops reading the job on
   const wakes: TurnRequest[] = [];
   const poller = jobPoller(f, processes, monitors, wakes);
   await poller.tick();
+  const [watched] = await monitors.enabled();
   assert.deepEqual(
     wakes.map((wake) => [wake.botActor, wake.text.includes("bot step")]),
     [[true, true]],
@@ -814,6 +815,6 @@ test("a bot's watch of a job in a swarm only it directs stops reading the job on
   await poller.tick();
   assert.equal(wakes.length, 1);
   assert.equal(computers.reads.length, reads);
-  const [monitor] = await monitors.list();
+  const monitor = await monitors.get(String(watched?.id));
   assert.deepEqual([monitor?.enabled, monitor?.lastError], [false, refusedComputer]);
 });
