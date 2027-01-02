@@ -81,6 +81,8 @@ test("addVersionFromCommit registers a pushed commit as a new version inheriting
 
   const v2bundle = await s.bundleOf(d.id, pushed);
   assert.ok((v2bundle?.byteLength ?? 0) > 0, "a push-deployed version can be exported as a git bundle");
+  execFileSync("git", ["--git-dir", repo, "update-ref", `refs/deploy-commits/${v1commit}`, pushed]);
+  await assert.rejects(s.bundleOf(d.id, v1commit), /points at/);
 
   assert.equal(await s.addVersionFromCommit(d.id, pushed), null);
   assert.equal((await s.get(d.id))!.versions.length, 2);
