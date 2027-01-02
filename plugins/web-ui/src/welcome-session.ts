@@ -16,6 +16,7 @@ export function welcomeLayout(view: { me: Me | null; threadRef: string | null; e
   const { me, threadRef, empty } = view;
   const variant = me?.welcome ? "seeded" : "generic";
   if (!me) return { show: false, hideSuggestions: false, hideComposer: false, variant };
+  if (me.impersonatedBy) return { show: false, hideSuggestions: true, hideComposer: false, variant };
   const show = isWelcomeThread(me.user, threadRef) && empty;
   return { show, hideSuggestions: show, hideComposer: show && Boolean(me.welcome) && !view.draft, variant };
 }

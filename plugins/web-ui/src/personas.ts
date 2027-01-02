@@ -7,7 +7,7 @@ import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./icons";
 import { listBackLink, listPageTpl } from "./list-page";
-import { appState, personasState } from "./shell-state";
+import { appState, impersonating, personasState } from "./shell-state";
 import { watchBots } from "./bot-watch";
 import { openPersonaChat } from "./bot-chat";
 import { openSession, renderList, sessionsState, sessionTitle, startChatWithDraft } from "./sessions";
@@ -189,7 +189,8 @@ function drawPersonasPage(): void {
     .filter((persona) => !term || `${persona.name} ${persona.description}`.toLowerCase().includes(term))
     .map((persona) => ({ persona, status: statusOf(persona) }))
     .sort((a, b) => (rank.get(a.persona.id) ?? Infinity) - (rank.get(b.persona.id) ?? Infinity));
-  let empty = "No bots yet. Create one to give QM a reusable role you can chat with anywhere.";
+  let empty = "No bots yet.";
+  if (!impersonating()) empty += " Create one to give QM a reusable role you can chat with anywhere.";
   if (loading && !personasState.list.length) empty = "Loading bots…";
   else if (term && personasState.list.length) empty = "No bots match your search.";
   const rows = notice ? [html`<div class="action-notice" role="alert">${notice}</div>`] : [];
@@ -206,17 +207,19 @@ function drawPersonasPage(): void {
   render(
     listPageTpl({
       title: "Bots",
-      action: {
-        label: "New bot",
-        onClick: () =>
-          showNewPersonaForm(paneHost(), {
-            onBack: backToList,
-            onCreated: (created, flash = "") => {
-              setPersonaList([...personasState.list.filter((p) => p.id !== created.id), created]);
-              void openPersona(created.id, flash, { push: true });
-            },
-          }),
-      },
+      action: impersonating()
+        ? undefined
+        : {
+            label: "New bot",
+            onClick: () =>
+              showNewPersonaForm(paneHost(), {
+                onBack: backToList,
+                onCreated: (created, flash = "") => {
+                  setPersonaList([...personasState.list.filter((p) => p.id !== created.id), created]);
+                  void openPersona(created.id, flash, { push: true });
+                },
+              }),
+          },
       search: {
         value: query,
         placeholder: "Search bots",

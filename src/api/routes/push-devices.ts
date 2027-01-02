@@ -12,11 +12,6 @@ const isEnvironment = (value: unknown): value is ApnsEnvironment =>
 async function registerDevice(ctx: ApiCtx): Promise<void> {
   const push = ctx.deps.apns;
   if (!push || !ctx.actor) return sendJson(ctx.res, 404, { error: "not_found" });
-  if (ctx.actor.imp)
-    return sendJson(ctx.res, 403, {
-      error: "forbidden",
-      message: "push notifications can't be turned on while impersonating",
-    });
   const body = isObj(ctx.body) ? ctx.body : {};
   const { token, topic, environment } = body;
   if (!isApnsToken(token) || typeof topic !== "string" || !topic.trim() || !isEnvironment(environment))
@@ -40,7 +35,7 @@ async function unregisterDevice(ctx: ApiCtx): Promise<void> {
 
 async function markWebActive(ctx: ApiCtx): Promise<void> {
   const push = ctx.deps.apns;
-  if (push && ctx.actor && !ctx.actor.imp) await push.markWebActive(ctx.actor.p);
+  if (push && ctx.actor) await push.markWebActive(ctx.actor.p);
   sendJson(ctx.res, 200, { ok: true });
 }
 

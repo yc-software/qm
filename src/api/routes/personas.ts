@@ -512,7 +512,8 @@ async function getPersonaSlack(ctx: ApiCtx): Promise<void> {
   if (!principalId) return;
   const persona = await authorizePersonaSlack(ctx, principalId);
   if (!persona) return;
-  sendJson(ctx.res, 200, await ctx.deps.slackInstallation.appStatus(persona.id, persona.name));
+  const status = await ctx.deps.slackInstallation.appStatus(persona.id, persona.name);
+  sendJson(ctx.res, 200, ctx.actor?.imp ? { ...status, oauthAuthorizeUrl: undefined } : status);
 }
 
 async function createPersonaSlack(ctx: ApiCtx): Promise<void> {

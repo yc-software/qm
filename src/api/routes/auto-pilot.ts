@@ -2,7 +2,7 @@ import { AUTO_PILOT_REVIEW_AUD } from "../../auth/capability-token.ts";
 import { autoPilotMode, fullAutonomyKey } from "../../auto-pilot/full-autonomy.ts";
 import { cleared } from "../../auto-pilot/review.ts";
 import { personalScope } from "../../types.ts";
-import { refuseImpersonated, sendJson } from "../http.ts";
+import { sendJson } from "../http.ts";
 import type { ApiCtx, Route } from "./route.ts";
 import { audit } from "./shared.ts";
 
@@ -20,7 +20,6 @@ async function reviewStatus(ctx: ApiCtx): Promise<void> {
 
 async function fullAutonomySwitch(ctx: ApiCtx): Promise<void> {
   const { res, deps, actor, method, body } = ctx;
-  if (actor!.imp) return refuseImpersonated(res);
   const principalId = actor!.p;
   const mode = await autoPilotMode(deps, principalId);
   if (method === "GET") return sendJson(res, 200, { on: mode === "full" });
@@ -40,7 +39,7 @@ async function fullAutonomySwitch(ctx: ApiCtx): Promise<void> {
 
 const switchRoute = {
   path: "/v1/web/full-autonomy",
-  browser: true,
+  browser: "self",
   actor: "person",
   auth: "source",
   handle: fullAutonomySwitch,

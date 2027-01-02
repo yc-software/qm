@@ -11,10 +11,10 @@ import { createToolContext, type ToolContext } from "../src/tools/primitives.ts"
 import { createDeployStore } from "../src/deploy/deploy-store.ts";
 import { createDeployService, type DeployService } from "../src/deploy/deploy-service.ts";
 import { createAclStore, type AclStore } from "../src/acl/acl-store.ts";
-import { renameApp, archiveApp, restoreApp, getApp, setAppDisplayName } from "../src/api/routes/apps.ts";
+import { appRoutes, renameApp, archiveApp, restoreApp, getApp, setAppDisplayName } from "../src/api/routes/apps.ts";
 import { changeShares as shareApp, readShares as getAppShares } from "../src/api/routes/sharing.ts";
 import { resolveShareTarget as resolveTarget } from "../src/api/artifact-share.ts";
-import type { ApiCtx } from "../src/api/routes/route.ts";
+import { findRoute, type ApiCtx } from "../src/api/routes/route.ts";
 import type { CapabilityClaims } from "../src/auth/capability-token.ts";
 import { liveRunClaims, liveRunStore } from "./support/live-run.ts";
 import { approvedRequest, signOffs } from "./support/signed-off-action.ts";
@@ -180,7 +180,7 @@ test("manage endpoints (rename/display-name/archive): agent capability is owner-
 });
 
 test("app detail is viewer-gated and fixes the permission/gitUrl wire contract", async () => {
-  const { app } = apiHarness();
+  const { app } = apiHarness({ directory: createPostgresDirectoryStore(testDatabaseUrl()) });
   const d = await app.deploy({
     ownerScopeId: scopeId("personal", "U1"),
     createdBy: "U1",
@@ -201,6 +201,17 @@ test("app detail is viewer-gated and fixes the permission/gitUrl wire contract",
   assert.equal(visible.body.app.publicUrl, undefined);
   assert.equal(visible.body.app.webUrl, "https://web.example/d/details/");
   assert.equal((await callDetail(app, cap("U3"), d.id)).status, 404);
+
+  const { handle: listApps } = findRoute(appRoutes, "GET", "/v1/apps")!.route;
+  for (const imp of [undefined, "U-admin"]) {
+    const read = (handle: (ctx: ApiCtx) => Promise<void> | void) =>
+      callManage(async (ctx) => handle({ ...ctx, actor: { p: "U1", imp, exp: 0 } }), app, null, d.id, undefined);
+    const rows = [(await read(getApp)).body.app, (await read(listApps)).body.apps[0]];
+    assert.deepEqual(
+      rows.map((row) => [row.id, "gitUrl" in row]),
+      Array(2).fill([d.id, !imp]),
+    );
+  }
 });
 
 test("app projections omit runtime secrets and local paths", async () => {

@@ -55,8 +55,7 @@ async function sharedTs(
 }
 
 export async function slackReply(ctx: ApiCtx, send: boolean): Promise<void> {
-  if (!ctx.actor || ctx.actor.imp || ctx.capability)
-    return sendJson(ctx.res, 403, { error: "browser_identity_required" });
+  if (!ctx.actor || ctx.capability) return sendJson(ctx.res, 403, { error: "browser_identity_required" });
   ctx.res.setHeader("Cache-Control", "no-store");
   if (!(await activePrincipal(ctx.deps, ctx.actor.p))) return sendJson(ctx.res, 403, { error: "forbidden" });
   const body = ctx.body as {

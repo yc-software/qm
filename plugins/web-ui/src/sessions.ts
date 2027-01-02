@@ -120,6 +120,7 @@ import {
   syncDocumentTitle,
   syncUrlFromState,
 } from "./shell";
+import { impersonating } from "./shell-state";
 import { newChatDraftKey, saveDraft } from "./drafts";
 import { beginNavigation, endNavigation } from "./url-history";
 import { allConversations, isLiveConversation, mainConversation } from "./conversations";
@@ -1159,7 +1160,7 @@ function chatPageRow(s: CoreSession, sharedBy?: string): TemplateResult {
         </span>
       </a>
       ${
-        s.id
+        s.id && !impersonating()
           ? html`<span
               class="chat-row-actions ${sharedBy ? "chat-row-actions-unavailable" : ""}"
               ?inert=${Boolean(sharedBy)}
@@ -1311,7 +1312,8 @@ export function sessionPeek(s: CoreSession): PeekSubject {
 
 export function sessionRow(s: CoreSession, projectChild = false, source = true): TemplateResult {
   const saved = Boolean(s.id);
-  const selectable = saved && !botRailLayout();
+  const editable = saved && !impersonating();
+  const selectable = editable && !botRailLayout();
   const draggable = selectable || (saved && !s.parentSessionId);
   if (saved && sessionsState.renamingId === s.id) return renameRow(s);
   const active = isActiveRow(s);
@@ -1364,7 +1366,9 @@ export function sessionRow(s: CoreSession, projectChild = false, source = true):
         @dragstart=${(e: DragEvent) => onSessionDragStart(e, s)}
         @dragend=${() => endSessionDrag()}
         @pointermove=${(e: PointerEvent) =>
-          peekOnHover(e, () => (selectable && !isActiveRow(s) && !sessionsState.openMenuId ? sessionPeek(s) : null))}
+          peekOnHover(e, () =>
+            saved && !botRailLayout() && !isActiveRow(s) && !sessionsState.openMenuId ? sessionPeek(s) : null,
+          )}
         @pointerleave=${leavePeek}
         @mousedown=${(e: MouseEvent) => {
           if (selectable && e.shiftKey) e.preventDefault();
@@ -1397,12 +1401,12 @@ export function sessionRow(s: CoreSession, projectChild = false, source = true):
           redrawSelection();
         }}
         @dblclick=${(e: Event) => {
-          if (!saved) return;
+          if (!editable) return;
           e.preventDefault();
           startRename(s);
         }}
         @contextmenu=${(e: MouseEvent) => {
-          if (!saved) return;
+          if (!editable) return;
           e.preventDefault();
           e.stopPropagation();
           sessionsState.openMenuId = s.id;
@@ -1414,7 +1418,7 @@ export function sessionRow(s: CoreSession, projectChild = false, source = true):
         ${backgroundChip(s, ind)}${context ? html`<span class="row-context" ${tip(context)}>${context}</span>` : nothing}${liveTimer(ind.working, s.workingSince ?? activityOf(s))}
       </a>
       ${
-        saved
+        editable
           ? html`<div class="session-menu">
               <button
                 class="session-menu-btn session-share-btn"
@@ -1930,6 +1934,7 @@ export function showsUnread(s: CoreSession): boolean {
 }
 
 function markOpenSessionsRead(): void {
+  if (impersonating()) return;
   const open = new Set(openConversationIds());
   const seen = sessionsState.list.filter((s) => s.unread && open.has(s.id) && s.id !== keptUnreadId);
   if (!seen.length) return;
@@ -2561,7 +2566,7 @@ function mountTranscript(
   page: TranscriptPage,
   approvals: Promise<{ approvals: PendingApproval[] } | null> | null,
 ): void {
-  if (s.canContinue === true && !(isLinkedRootConversation(s) && appState.me?.impersonatedBy)) {
+  if (s.canContinue === true && !(isLinkedRootConversation(s) && impersonating())) {
     const split = inheritedTranscript(s, page.items);
     conv.mountContinuable(
       s.threadRef,

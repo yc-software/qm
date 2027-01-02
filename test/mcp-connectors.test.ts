@@ -21,6 +21,7 @@ import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { loopbackFetch, startMcpTestServer } from "./support/mcp-test-server.ts";
 import { mcpKey, testAdvisoryLock, testDatabaseUrl, testMap } from "./support/test-database.ts";
 import { createPostgresAuditLog } from "../src/admin/postgres-audit-log.ts";
+import type { AuditEvent, AuditLog } from "../src/audit/audit-log.ts";
 import { installPrincipalLinks, UnattestableActor } from "../src/directory/person.ts";
 import { personalScope } from "../src/types.ts";
 
@@ -854,6 +855,31 @@ test("connector apps are connected only when the person's tool list includes the
   assert.deepEqual(
     (await status("jörg@example.com")).map(([, , connected]) => connected),
     [false, false, false],
+  );
+});
+
+test("an impersonated look at connector apps never uses the person's own sign-in and records who looked", async (t) => {
+  const mcp = await startMcpTestServer(t, { status: 500 });
+  const events: AuditEvent[] = [];
+  const { store, service } = mcpService(t, {
+    audit: { record: (_tenant: unknown, event: AuditEvent) => void events.push(event) } as unknown as AuditLog,
+    userTokens: {
+      connectorAccessToken: () => Promise.reject(new Error("used the person's sign-in")),
+      connectorTokenStatus: async () => ({ connected: true }),
+    },
+  });
+  const apps = [{ toolkit: "inbox", name: "Inbox", connectUrl: "https://host.example/inbox" }];
+  const own = { credentialScope: "per-user", credentialHost: "host.example" } as const;
+  await store.put(server({ id: "own", url: mcp.url, catalog: true, ...own, apps }));
+  await store.put(server({ id: "shared", url: mcp.url, catalog: true, apps }));
+  const seen = await service.appConnections("alice", await store.list(), "admin");
+  assert.deepEqual(
+    seen.map((app) => [app.connector, app.connected]),
+    [["shared", false]],
+  );
+  assert.deepEqual(
+    events.map((event) => [event.resource, event.impersonatedBy]),
+    [["shared", "admin"]],
   );
 });
 

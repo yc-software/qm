@@ -11,6 +11,7 @@ import { api } from "./core-fetch";
 import { createConversation, disposeConversation, ensureDeliveryStream, escapePane } from "./conversations";
 import { openSession, openSessionInto, refreshSessions, workingMark } from "./sessions";
 import { setWorking } from "./session-list";
+import { impersonating } from "./shell-state";
 import { createSideChatPreviews } from "./side-chat-preview";
 import { fitPanel, inRail, passageLines, placeCards, reserveBelow } from "./side-chat-rail";
 import { liveWorkDuration } from "./live-work-duration";
@@ -386,6 +387,7 @@ export function createSideChatController(ctx: ConvCtx) {
       }
       return;
     }
+    if (impersonating()) return dismissSelection();
     const range = selection.getRangeAt(0);
     const element = range.startContainer.parentElement;
     const row = element?.closest<HTMLElement>(".message-row[data-index]");
@@ -792,7 +794,7 @@ export function createSideChatController(ctx: ConvCtx) {
                   class="icon-btn subtle compact"
                   type="button"
                   @click=${() => void expand()}
-                  ?disabled=${busy || !active}
+                  ?disabled=${busy || !active || (impersonating() && !active.sideChat?.expanded)}
                   aria-busy=${busy}
                   aria-label="Open as session"
                   ${tip("Open as session")}

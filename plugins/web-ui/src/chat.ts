@@ -203,7 +203,7 @@ import { filePreviewKind } from "./file-open";
 import { audioPlayer, dataUrl, mediaFeed, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
 import { checkedReplyStep, createLiveStepLine, currentStep, preStepWork, THINKING_STEP } from "./live-step";
 import { appState, botRailLayout, renderSidebarTop, syncUrlFromState } from "./shell";
-import { DEFAULT_GREETING, freshThreadRef } from "./shell-state";
+import { DEFAULT_GREETING, freshThreadRef, impersonating } from "./shell-state";
 import { contextScope, contextsState, scopeCrumb } from "./contexts";
 import { openContextPage, sessionTopbarTpl } from "./session-scope";
 import { setPaneHeaderExtra } from "./pane-header-extras";
@@ -1876,7 +1876,7 @@ export function createChatSurface(
         <div class="custom-chat-shell">
           ${header}
           ${
-            slackReply
+            slackReply || impersonating()
               ? nothing
               : html`<div class="readonly-banner">
                   This conversation is read-only here.${chatSurface ? ` Reply in ${chatSurface.label}.` : ""}
@@ -1897,9 +1897,7 @@ export function createChatSurface(
               ${ctx.composer.state.error ? html`<div class="composer-error inline">${ctx.composer.state.error}</div>` : nothing}
             </div>
           </section>
-          <div class="chat-bottom-dock">
-            ${goalStrip(agent, { readOnly: true })} ${slackReply ?? nothing} ${scrollBottomButton()}
-          </div>
+          <div class="chat-bottom-dock">${goalStrip(agent)} ${slackReply ?? nothing} ${scrollBottomButton()}</div>
         </div>
       `;
     } else if (ctx.inbox) {
@@ -1910,7 +1908,7 @@ export function createChatSurface(
         ${showStateError(messages, agent.state.errorMessage) ? html`<div class="composer-error inline">${agent.state.errorMessage}</div>` : nothing}`,
         status: liveWorkStatus(agent),
         busy: agent.state.isStreaming,
-        showPrompts: !messages.length,
+        showPrompts: !messages.length && !impersonating(),
         toolbar: html`${goalStrip(agent)} ${ctx.composer.queuedStrip(agent)} ${subagentStrip()}
         ${swarmUi.strip(chatState.sessionId)} ${backgroundActivityStrip()}`,
         composer: ctx.composer.composerForm(agent),
@@ -2125,7 +2123,7 @@ export function createChatSurface(
       ) &&
       (!work || ((work.status === "complete" || work.status === "failed") && !work.pendingApprovals?.length));
     if (!cacheable) return chatMessage(message, index, isStreaming);
-    const forkable = Boolean(!readOnly.active() && chatState.threadRef && chatState.sessionId && chatState.agent);
+    const forkable = Boolean(!viewOnly() && chatState.threadRef && chatState.sessionId && chatState.agent);
     const forking = pendingFork !== null;
     const speaker = speakerLabelFor(message);
     const speakerLabel =
@@ -2411,7 +2409,7 @@ export function createChatSurface(
     const ts = (message as { timestamp?: number }).timestamp;
     if (!text && ts === undefined) return nothing;
     const forkable = Boolean(
-      !readOnly.active() && index >= 0 && chatState.threadRef && chatState.sessionId && chatState.agent,
+      !viewOnly() && index >= 0 && chatState.threadRef && chatState.sessionId && chatState.agent,
     );
     const earlier = versions.earlier.get(message);
     return html`
@@ -2547,6 +2545,10 @@ export function createChatSurface(
     </section>`;
   }
 
+  function viewOnly(): boolean {
+    return readOnly.active() || impersonating();
+  }
+
   function isReadOnlySlackView(): boolean {
     return readOnly.active() && chatState.forkSession?.surface === "slack";
   }
@@ -2613,7 +2615,8 @@ export function createChatSurface(
     return assistantDisplayText(isStreaming && work ? streamedAnswer(text, work) : text);
   }
 
-  function setupCard(card: SetupCard): TemplateResult {
+  function setupCard(card: SetupCard): TemplateResult | typeof nothing {
+    if (impersonating() && card.kind === "add_to_slack") return nothing;
     return html`<qm-onboarding-welcome
       class="inline-setup"
       .me=${appState.me}
@@ -2629,7 +2632,7 @@ export function createChatSurface(
 
   function offersModelConnect(message: AgentMessage): boolean {
     const shown = (workRows.folded.get(message) ?? message) as AssistantWork;
-    if (shown.setupCard !== "model_connect" || readOnly.active()) return false;
+    if (shown.setupCard !== "model_connect" || viewOnly()) return false;
     const latest = chatState.agent?.state.messages.findLast((m) => (m as { role?: string }).role !== "system-note");
     return latest === (workRows.tails.get(message) ?? message);
   }
@@ -2939,6 +2942,20 @@ export function createChatSurface(
       out?.state === "exited"
         ? `exited${out.exitCode !== undefined ? ` (${out.exitCode})` : ""}`
         : timeLeft(j.expiresAt);
+    const head = html`
+      ${icon(Terminal, 13)}
+      ${
+        j.purpose
+          ? html`<span class="bg-row-cmd bg-job-purpose">${j.purpose}</span>`
+          : html`<code class="bg-row-cmd">${j.command}</code>`
+      }
+      <span class="bg-row-meta">started ${relTime(j.startedAt)} · ${status}</span>
+    `;
+    if (impersonating())
+      return html`<div class="bg-row">
+        <div class="bg-row-head static">${head}</div>
+        ${j.purpose ? html`<pre class="bg-row-output">${j.command}</pre>` : nothing}
+      </div>`;
     return html`
       <div class="bg-row ${open ? "open" : ""}">
         <button
@@ -2948,13 +2965,7 @@ export function createChatSurface(
           ${tip(open ? "Hide output" : "Show live output")}
           @click=${() => toggleJobOutput(j.processId)}
         >
-          ${icon(Terminal, 13)}
-          ${
-            j.purpose
-              ? html`<span class="bg-row-cmd bg-job-purpose">${j.purpose}</span>`
-              : html`<code class="bg-row-cmd">${j.command}</code>`
-          }
-          <span class="bg-row-meta">started ${relTime(j.startedAt)} · ${status}</span>
+          ${head}
           <span class="bg-row-toggle">${icon(ChevronRight, 13)}</span>
         </button>
         ${open ? html`<pre class="bg-row-output">${j.purpose ? `${j.command}\n\n` : ""}${out ? out.text || "(no output yet)" : "Loading output…"}</pre>` : nothing}
@@ -3124,13 +3135,13 @@ export function createChatSurface(
         <span class="subagent-row-meta">${row.state === "working" ? elapsed : `${row.state} · ${elapsed}`}</span>
       </button>
       ${
-        row.state === "failed"
+        row.state === "failed" && !impersonating()
           ? html`<button type="button" class="subagent-row-action" @click=${() => acknowledgeSubagent(row)}>
               Dismiss
             </button>`
           : nothing
       }
-      ${subagentStopTpl(rootId, row)}
+      ${impersonating() ? nothing : subagentStopTpl(rootId, row)}
     </div>`;
   }
 
@@ -3215,7 +3226,7 @@ export function createChatSurface(
     }
   }
 
-  function goalStrip(agent: Agent, opts?: { readOnly?: boolean }): TemplateResult | typeof nothing {
+  function goalStrip(agent: Agent): TemplateResult | typeof nothing {
     const messages = visibleMessages(agent);
     const goal = currentGoal();
     if (!goal) return nothing;
@@ -3227,7 +3238,7 @@ export function createChatSurface(
     let title = "Goal";
     if (paused) title = "Goal paused";
     else if (agent.state.isStreaming) title = "Pursuing goal";
-    const readOnly = opts?.readOnly === true;
+    const readOnly = viewOnly();
     return html`
       <section class="goal-strip ${paused ? "paused" : ""}" aria-live="polite" title=${goal.objective}>
         ${
@@ -3649,11 +3660,12 @@ export function createChatSurface(
     const session = sessionsState.list.find((row) => row.id === sessionId);
     const inner = html`<span dir="auto">${session?.title || title}</span>`;
     if (!sessionId) return html`<span class="subagent-chip">${inner}</span>`;
+    const movable = session && !impersonating();
     return html`<button
       class="subagent-chip"
       type="button"
-      title="Open subagent · Drag to the sidebar to make a top-level session"
-      draggable=${session ? "true" : "false"}
+      title=${movable ? "Open subagent · Drag to the sidebar to make a top-level session" : "Open subagent"}
+      draggable=${movable ? "true" : "false"}
       @dragstart=${(e: DragEvent) => {
         if (session) onSessionDragStart(e, session);
         else e.preventDefault();

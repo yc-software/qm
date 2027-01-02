@@ -1,7 +1,7 @@
 import { approvalGrantsOf } from "../../core/orchestrator/approvals.ts";
 import { samePerson } from "../../directory/person.ts";
 import { personalScope } from "../../types.ts";
-import { refuseImpersonated, sendJson } from "../http.ts";
+import { sendJson } from "../http.ts";
 import { audit } from "./shared.ts";
 import type { ApiCtx, Route } from "./route.ts";
 
@@ -33,7 +33,6 @@ async function revokeApprovalGrant(ctx: ApiCtx): Promise<void> {
   const { res, deps } = ctx;
   const user = ctx.actor?.p;
   if (!user) return sendJson(res, 401, { error: "unauthorized" });
-  if (ctx.actor?.imp) return refuseImpersonated(res);
   const id = ctx.params.id!;
   const grant = await deps.approvalGrants.get(id);
   if (!grant || !(await deps.approvalGrants.deleteIf(id, (stored) => samePerson(stored.actorId, user))))

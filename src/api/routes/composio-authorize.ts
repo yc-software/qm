@@ -44,8 +44,11 @@ async function authorize(ctx: ApiCtx, linkSlack: boolean, callbackUrl: unknown):
   if (!access) return;
   const body = (ctx.body ?? {}) as { toolkit?: unknown; replaces?: unknown };
   const toolkit = linkSlack ? "slack" : body.toolkit;
-  if (linkSlack && (!ctx.deps.signingSecret || ctx.actor?.imp))
-    return sendJson(ctx.res, 403, { error: "link_unavailable", message: "Sign in as yourself to connect Slack." });
+  if (linkSlack && !ctx.deps.signingSecret)
+    return sendJson(ctx.res, 403, {
+      error: "link_unavailable",
+      message: "Slack linking isn't set up on this deployment.",
+    });
   if (!isToolkitId(toolkit)) return sendJson(ctx.res, 400, { error: "invalid_toolkit" });
   const external = (await externalApps(ctx)).find((app) => app.toolkit === toolkit);
   if (external)

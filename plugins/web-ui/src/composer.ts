@@ -72,7 +72,7 @@ import { modelSupportsFastMode } from "./pi-models";
 import type { ComposerSurface, ConvCtx, SteeringRun } from "./conv-types";
 import { isLinkedRootConversation } from "./session-list.ts";
 import { bumpSessionActivity, dropPendingSession, refreshSessions, renderList } from "./sessions";
-import { appState, freshThreadRef, personasState } from "./shell-state";
+import { appState, freshThreadRef, impersonating, personasState } from "./shell-state";
 import {
   base64ToBytes,
   base64ToText,
@@ -701,10 +701,18 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   function allowsFileAttachments(): boolean {
-    return !isLinkedRootConversation(ctx.chat.state.forkSession);
+    return !impersonating() && !isLinkedRootConversation(ctx.chat.state.forkSession);
   }
 
   function composerForm(agent: Agent, header: TemplateResult | typeof nothing = nothing): TemplateResult {
+    if (impersonating()) {
+      const approvals = ctx.chat.activePendingApprovals();
+      if (header === nothing && !approvals.length && !composerState.error) return html``;
+      return html`<div class="composer-wrap">
+        ${header} ${approvals.length ? composerApprovalPanel(approvals) : nothing}
+        ${composerState.error ? html`<div class="composer-error inline">${composerState.error}</div>` : nothing}
+      </div>`;
+    }
     const slack = options.slack;
     const activeRuntimeConfig = getRuntimeConfig(scopeKey());
     const selectedModel = currentModelOption();
@@ -1109,55 +1117,60 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
                     >${q.text || (q.hasAttachments ? "(files)" : "")}</span
                   >
                   ${
-                    isLinkedRootConversation(ctx.chat.state.forkSession)
+                    impersonating()
                       ? nothing
-                      : html`<button
-                          type="button"
-                          class="queued-steer"
-                          ?disabled=${!steerable}
-                          ${tip(steerTip())}
-                          @click=${() => void steerQueued(agent, q)}
-                        >
-                          ${icon(CornerDownRight, 13)}<span>Steer</span>
-                        </button>`
+                      : html`${
+                            isLinkedRootConversation(ctx.chat.state.forkSession)
+                              ? nothing
+                              : html`<button
+                                  type="button"
+                                  class="queued-steer"
+                                  ?disabled=${!steerable}
+                                  ${tip(steerTip())}
+                                  @click=${() => void steerQueued(agent, q)}
+                                >
+                                  ${icon(CornerDownRight, 13)}<span>Steer</span>
+                                </button>`
+                          }
+                          <button
+                            type="button"
+                            class="queued-steer"
+                            aria-label="Edit queued message"
+                            @click=${() => {
+                              const edit = (queuedEdit = {
+                                runId: q.runId,
+                                threadRef: ctx.chat.state.threadRef!,
+                                original: q.text,
+                                text: q.text,
+                                saving: false,
+                              });
+                              ctx.chat.drawActiveChat(agent);
+                              requestAnimationFrame(() => {
+                                if (
+                                  queuedEdit !== edit ||
+                                  ctx.chat.state.threadRef !== edit.threadRef ||
+                                  ctx.chat.state.agent !== agent
+                                )
+                                  return;
+                                const input =
+                                  ctx.chat.state.host?.querySelector<HTMLTextAreaElement>(".queued-edit-input");
+                                input?.focus();
+                                input?.setSelectionRange(input.value.length, input.value.length);
+                              });
+                            }}
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            class="chip-x"
+                            aria-label="Remove queued message"
+                            ${tip("Remove")}
+                            @click=${() => void removeQueued(agent, q)}
+                          >
+                            ${icon(X, 13)}
+                          </button>`
                   }
-                  <button
-                    type="button"
-                    class="queued-steer"
-                    aria-label="Edit queued message"
-                    @click=${() => {
-                      const edit = (queuedEdit = {
-                        runId: q.runId,
-                        threadRef: ctx.chat.state.threadRef!,
-                        original: q.text,
-                        text: q.text,
-                        saving: false,
-                      });
-                      ctx.chat.drawActiveChat(agent);
-                      requestAnimationFrame(() => {
-                        if (
-                          queuedEdit !== edit ||
-                          ctx.chat.state.threadRef !== edit.threadRef ||
-                          ctx.chat.state.agent !== agent
-                        )
-                          return;
-                        const input = ctx.chat.state.host?.querySelector<HTMLTextAreaElement>(".queued-edit-input");
-                        input?.focus();
-                        input?.setSelectionRange(input.value.length, input.value.length);
-                      });
-                    }}
-                  >
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    class="chip-x"
-                    aria-label="Remove queued message"
-                    ${tip("Remove")}
-                    @click=${() => void removeQueued(agent, q)}
-                  >
-                    ${icon(X, 13)}
-                  </button>
                 </div>
               `,
         )}
@@ -1243,6 +1256,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const scope = scopeFor(approvals);
     return html`<div class="composer-approval-panel ${docked ? "docked" : ""}">
       ${approvalCard(approvals, {
+        viewOnly: impersonating(),
         docked,
         typing: docked && !!composerState.draft.trim() && declinedByReply(approvals).length > 0,
         busy,
@@ -1572,6 +1586,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   function readyToSend(): boolean {
+    if (impersonating()) return false;
     if (options.slack) return !composerState.processingFiles && !submitting;
     if (!currentModelOption()) return false;
     return (

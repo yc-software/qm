@@ -19,6 +19,7 @@ import { Download, LogOut, Monitor, Moon, Sun, type IconNode } from "lucide";
 import { icon } from "./icons";
 import { switchTrack } from "./switch";
 import { appState, can, signOut } from "./shell";
+import { impersonating } from "./shell-state";
 import { hashTarget, isPlainLeftClick, UI_BASE } from "./deep-link";
 import { brandName, fieldSelect } from "./ui";
 import { reportHandledError } from "./browser-errors";
@@ -562,10 +563,10 @@ function generalPane(): TemplateResult {
       ${titledSection("Chat", html`${openBehaviorRow()} ${pinPromptRow()} ${sendWhileWorkingRow()}`)}
       ${can("voice") ? titledSection("Voice", voiceRow()) : nothing}
       ${titledSection("Sidebar", html`${sidebarSurfaceRow()} ${sidebarGroupingRow()}`)}
-      ${can("auto-pilot") ? titledSection("Auto-pilot", fullAutonomyRow()) : nothing}
+      ${can("auto-pilot") && !impersonating() ? titledSection("Auto-pilot", fullAutonomyRow()) : nothing}
       ${titledSection("Approvals", approvalGrantRows(drawSettings), { id: "approvals" })}
       ${titledSection("Account", accountRow())}
-      <qm-personal-tokens></qm-personal-tokens>
+      ${impersonating() ? nothing : html`<qm-personal-tokens></qm-personal-tokens>`}
     </div>
   `;
 }

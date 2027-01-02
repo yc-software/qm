@@ -73,7 +73,7 @@ export const appPinRoutes: ReadonlyArray<Route<ApiCtx>> = withInternalAudience([
     browser: true,
     actor: "person",
     auth: "either",
-    handle: pinsRoute((ctx, person, pins) => pins.list(person, accessFor(ctx, person))),
+    handle: pinsRoute((ctx, person, pins) => pins.list(person, accessFor(ctx, person), !ctx.actor?.imp)),
   },
   {
     method: "PUT",

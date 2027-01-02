@@ -80,6 +80,8 @@ export function can(key: string): boolean {
   return appState.me?.permissions?.includes(key) === true;
 }
 
+export const impersonating = (): boolean => Boolean(appState.me?.impersonatedBy);
+
 export function canView(view: View): boolean {
   if (view === "loops") return can("loops");
   if (view === "inbox" || view === "calendar") return can("inbox");

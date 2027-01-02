@@ -1764,7 +1764,7 @@ export const surfaceRoutes: ReadonlyArray<Route<ApiCtx>> = [
     {
       method: "GET",
       path: "/v1/sessions/:id/background/:pid/output",
-      browser: true,
+      browser: "self",
       auth: "source",
       handle: getSessionBackgroundOutput,
     },

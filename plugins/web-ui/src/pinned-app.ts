@@ -4,6 +4,7 @@ import { ExternalLink, History, PinOff, RotateCcw } from "lucide";
 import { startGoogleConnect } from "./core-bridge";
 import { api, ApiError } from "./core-fetch";
 import { appState, replacePanePreservingFocus, switchView } from "./shell";
+import { impersonating } from "./shell-state";
 import { icon } from "./icons";
 import { tip } from "./tooltip";
 import { waveLoader } from "./ui";
@@ -94,7 +95,7 @@ async function load(reset: boolean): Promise<void> {
   page.error = "";
   draw();
   try {
-    if (page.seed) {
+    if (page.seed && !impersonating()) {
       const result = await api<{ app: FramedApp; customized?: boolean; updateAvailable?: boolean }>(
         `/api/seeded-apps/${encodeURIComponent(page.seed)}`,
         { method: "POST", body: JSON.stringify(reset ? { reset: true } : {}) },
@@ -113,7 +114,10 @@ async function load(reset: boolean): Promise<void> {
     }
   } catch (cause) {
     if (current !== generation) return;
-    if (cause instanceof ApiError && cause.status === 404 && !page.seed) page.noAccess = true;
+    const missing = cause instanceof ApiError && cause.status === 404;
+    if (missing && !page.seed) page.noAccess = true;
+    else if (missing && impersonating() && pin?.state === "seed_pending")
+      page.error = `${page.title} hasn’t been opened yet.`;
     else page.error = errMessage(cause, `Couldn't open ${page.title}.`);
   } finally {
     if (current === generation) {
@@ -169,7 +173,7 @@ function confirmReplace(question: string): void {
 }
 
 const owns = (app: FramedApp | null): boolean => app?.permission === "write";
-const edits = (app: FramedApp | null): boolean => app?.manage === true;
+const edits = (app: FramedApp | null): boolean => app?.manage === true && !impersonating();
 
 function follow(saved: FramedApp | undefined): void {
   if (!saved || page.app?.id !== saved.id) return;
@@ -308,7 +312,7 @@ function headTpl(app: FramedApp | null, framed: boolean, chats: boolean): Templa
             })
           : nothing
       }
-      ${pinned ? action("Unpin", icon(PinOff, 15), () => void unpinCurrent()) : nothing}
+      ${pinned && !impersonating() ? action("Unpin", icon(PinOff, 15), () => void unpinCurrent()) : nothing}
     </div>
   </div>`;
 }
@@ -340,7 +344,9 @@ function insteadOfApp(): TemplateResult | null {
     return owns(app)
       ? notice(
           `${app.displayName ?? page.title} is archived.`,
-          html`<button class="btn" type="button" @click=${() => void restore(app)}>Restore</button>`,
+          impersonating()
+            ? undefined
+            : html`<button class="btn" type="button" @click=${() => void restore(app)}>Restore</button>`,
         )
       : notice("Its owner archived this app.");
   const pin = findPin(page.target);

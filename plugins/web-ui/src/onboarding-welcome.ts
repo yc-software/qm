@@ -26,7 +26,7 @@ interface ConnectedAccount {
   displayName?: string;
   missingScopes?: string[];
 }
-import type { Me } from "./shell-state";
+import { impersonating, type Me } from "./shell-state";
 import { returnToHost } from "./host-return";
 import type { ActivitySeeds } from "../../chassis/src/suggested-activities.ts";
 import "./onboarding-welcome.css";
@@ -170,7 +170,8 @@ export class OnboardingWelcome extends LitElement {
   }
   protected firstUpdated(): void {
     void this.refreshWorkspace();
-    const returnUrl = this.slackOnly() ? null : takeConnectionReturn(this.connectionUser(), this.returnKey);
+    const returnUrl =
+      this.slackOnly() || impersonating() ? null : takeConnectionReturn(this.connectionUser(), this.returnKey);
     const realParams = returnUrl?.url.searchParams;
     const returning = isConnectionReturn();
     if (realParams) {
@@ -202,6 +203,7 @@ export class OnboardingWelcome extends LitElement {
     if (!this.slackOnly()) void this.loadCatalog().then(() => this.connectRequested());
   }
   private connectRequested(): void {
+    if (impersonating()) return;
     const url = new URL(location.href);
     const service = this.services.find((item) => item.id === url.searchParams.get("connect"));
     if (!service) return;
@@ -297,7 +299,7 @@ export class OnboardingWelcome extends LitElement {
             >${icon(stale ? TriangleAlert : Check, 13)}${stale ? "Needs new permissions" : "Connected"}</span
           >
           ${
-            account.id
+            account.id && !impersonating()
               ? html`<span class="connection-connected-actions"
                   >${connectionActions(
                     service.name,
@@ -551,7 +553,24 @@ export class OnboardingWelcome extends LitElement {
       </p>
       <p class="welcome-beat" style="--welcome-delay:700ms">The easiest way to get up and running:</p>`;
   }
+  private viewOnly(): TemplateResult {
+    if (this.widget === "slack-account")
+      return html`<qm-slack-account .user=${this.connectionUser()}></qm-slack-account>`;
+    const shown = this.connections.filter(({ toolkit }) =>
+      this.toolkit ? toolkit === this.toolkit : toolkit !== "slack",
+    );
+    const name = this.services.find((service) => service.id === this.toolkit)?.name ?? this.toolkit;
+    const empty = name ? `No ${name} connection to show.` : "No other connected apps to show.";
+    let status: TemplateResult | string = empty;
+    if (this.connectionError)
+      status = html`${this.connectionError}
+        <button class="btn" type="button" @click=${() => void this.loadConnections()}>Check again</button>`;
+    else if (!this.connectionsChecked || this.loading) status = "Checking connected apps…";
+    else if (shown.length) return this.accountRows(shown);
+    return html`<div class="welcome-connection-status" role="status">${status}</div>`;
+  }
   protected render() {
+    if (impersonating()) return html`<section class="welcome-content">${this.viewOnly()}</section>`;
     if (this.about)
       return html`<qm-welcome-about .me=${this.me} .onBack=${() => void this.showAbout(false)}></qm-welcome-about>`;
     const name = firstName(this.me?.displayName);

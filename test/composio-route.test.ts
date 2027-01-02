@@ -514,16 +514,15 @@ test("people can disconnect only their own connections, and an agent's disconnec
   assert.equal((await g.invoke("/v1/composio/disconnect", { accountId: "ca_mine" })).status, 404);
 });
 
-test("disconnecting refuses tokens without a person's authority, impersonation and malformed accounts before provider calls", async () => {
-  for (const [body, actor, capability, impersonating, status] of [
-    [{ accountId: "ca_mine" }, null, { ...privateCap, personAuthority: false }, false, 403],
-    [{ accountId: "ca_mine" }, "alice", undefined, true, 403],
-    [{ accountId: "../ca_mine" }, "alice", undefined, false, 400],
-    [{ accountId: "ca_mine" }, null, undefined, false, 401],
+test("disconnecting refuses tokens without a person's authority and malformed accounts before provider calls", async () => {
+  for (const [body, actor, capability, status] of [
+    [{ accountId: "ca_mine" }, null, { ...privateCap, personAuthority: false }, 403],
+    [{ accountId: "../ca_mine" }, "alice", undefined, 400],
+    [{ accountId: "ca_mine" }, null, undefined, 401],
   ] as const) {
     const f = fixture();
     await f.own();
-    assert.equal((await f.invoke("/v1/composio/disconnect", body, actor, capability, impersonating)).status, status);
+    assert.equal((await f.invoke("/v1/composio/disconnect", body, actor, capability)).status, status);
     assert.equal(f.calls.length, 0);
   }
 });
@@ -1234,9 +1233,8 @@ test("Slack replies stop when the personal account cannot access the conversatio
   assert.equal(f.calls.length, 3);
 });
 
-test("Slack replies reject impersonation and agent capabilities", async () => {
+test("Slack replies reject agent capabilities", async () => {
   const f = await slackReplyFixture();
-  assert.equal((await f.invoke("/v1/composio/slack/reply", f.message, "alice", undefined, true)).status, 403);
   assert.equal((await f.invoke("/v1/composio/slack/reply", f.message, "alice", {} as CapabilityClaims)).status, 403);
   assert.equal(f.calls.length, 0);
 });
@@ -1592,6 +1590,51 @@ test("native Slack links without files:write are asked to reconnect", async () =
     f.nativeCalls.some((c) => c.method === "chat.postMessage" || c.method === "files.completeUploadExternal"),
     false,
   );
+});
+
+test("an impersonated look at connections wakes nothing, signs in nowhere and returns no link; the owner's still wakes", async () => {
+  const f = fixture();
+  await f.own();
+  const wakes: unknown[] = [];
+  f.deps.connectionWake = (connection) => wakes.push(connection);
+  f.deps.mcpServers = {
+    list: async () => [
+      { id: "host", enabled: true, apps: [{ toolkit: "crm", name: "CRM", connectUrl: "https://host.example/crm" }] },
+    ],
+  } as unknown as ServerDeps["mcpServers"];
+  const lookedAs: unknown[] = [];
+  f.deps.mcpToolService = {
+    appConnections: async (_person: string, _servers: unknown, impersonatedBy?: string) => {
+      lookedAs.push(impersonatedBy);
+      return [];
+    },
+  } as unknown as ServerDeps["mcpToolService"];
+  const slackHosts: string[] = [];
+  f.deps.connectorTokens = f.deps.keychain;
+  f.deps.slackWebClient = () => ({
+    apiCall: async (method) => {
+      slackHosts.push(method);
+      return { ok: false };
+    },
+  });
+  f.link("ca_first");
+  await f.invoke("/v1/composio/authorize", { toolkit: "gmail", returnTo: "/s/chat", state: STATE });
+  const user = composioUserId(orgId(), "alice");
+  const active = { items: [{ id: "ca_first", user_id: user, status: "ACTIVE", toolkit: { slug: "gmail" } }] };
+  const look = (path: string, imp: boolean) => f.invoke(path, undefined, "alice", undefined, imp);
+  f.replies.push(active);
+  const seen = await look("/v1/composio/connections", true);
+  assert.deepEqual([seen.status, seen.data.items[0].toolkit, wakes, lookedAs], [200, "gmail", [], ["admin"]]);
+  f.replies.push({ items: [{ slug: "gmail", name: "Gmail" }], next_cursor: null });
+  const catalog = await look("/v1/composio/toolkits", true);
+  assert.equal(catalog.status, 200);
+  assert.doesNotMatch(catalog.text, /host\.example/);
+  await f.deps.connectorTokens!.setConnectorToken("slack.com", "alice", { accessToken: "alice-user" }, "default");
+  const slack = await look("/v1/composio/slack", true);
+  assert.deepEqual([slack.status, slack.data.connected, slackHosts], [200, true, []]);
+  f.replies.push(active);
+  await look("/v1/composio/connections", false);
+  assert.equal(wakes.length, 1);
 });
 
 test("each added account wakes the conversation it started from once; reconnects and repeat checks do not", async () => {

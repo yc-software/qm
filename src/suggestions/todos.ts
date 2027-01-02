@@ -108,6 +108,14 @@ export function createTodoService(deps: {
   };
 
   return {
+    async peek(principalId: string): Promise<{ todos: Todo[]; pending: boolean }> {
+      const profile = await deps.store.get(principalId);
+      const cron = profile?.cronId ? await deps.crons.get(profile.cronId) : null;
+      if (!profile || !owned(cron, principalId) || cron.archived) return { todos: [], pending: false };
+      const { runs, result } = await latest(cron, principalId);
+      return { todos: open(result ?? [], profile), pending: runs.some((run) => run.status === "running") };
+    },
+
     async get(principalId: string, timezone = "UTC"): Promise<{ todos: Todo[]; pending: boolean }> {
       let profile = await deps.store.putIfAbsent(principalId, { timezone, lastSeenAt: now() });
       if (!profile.cronId || profile.arming) {

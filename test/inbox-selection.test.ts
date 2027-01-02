@@ -26,7 +26,7 @@ function world(enabled = true) {
     config: testConfigStore("org"),
   };
   const uiState = testMap<PersistedUiState>();
-  const call = async (method = "GET", body: unknown = null, query = "", actor = "alice") => {
+  const call = async (method = "GET", body: unknown = null, query = "", actor = "alice", imp?: string) => {
     let status = 0;
     let data: any;
     await inboxRoutes
@@ -35,7 +35,7 @@ function world(enabled = true) {
         method,
         body,
         url: new URL(`http://local/v1/inbox?${query}`),
-        actor: { p: actor },
+        actor: { p: actor, imp },
         capability: null,
         deps: {
           ...testCore(),
@@ -92,6 +92,32 @@ test("default Loops are distinct, stable, and deliberate empty selections surviv
   assert.equal((await w.deps.store.list()).length, 2);
   assert.equal((await w.call("POST", { loopIds: [] })).status, 200);
   assert.deepEqual((await w.call()).data.selected, []);
+});
+
+test("an impersonated read shows what exists and saves nothing", async () => {
+  const w = world();
+  const view = () => w.call("GET", null, "", "alice", "admin");
+  const saved = () => w.uiState.get(uiStateId("alice", "inbox-loops"));
+  const empty = await view();
+  assert.equal(empty.status, 200);
+  assert.deepEqual([empty.data.selected, empty.data.available, empty.data.items], [[], [], []]);
+  assert.deepEqual([await w.deps.store.list(), await saved()], [[], null]);
+  const [email, slack] = await ensureDefaultInboxLoops(w.deps.store, "alice");
+  await w.deps.items.ingest([{ loopId: email!.id, dedupeKey: "a", source: "gmail", sourcePayload: { snippet: "Hi" } }]);
+  const unsaved = await view();
+  assert.deepEqual(
+    unsaved.data.selected.map((loop: any) => loop.id),
+    [email!.id, slack!.id],
+  );
+  assert.equal(unsaved.data.items.length, 1);
+  assert.equal(await saved(), null);
+  await w.call("POST", { loopIds: [slack!.id] });
+  const before = await saved();
+  assert.deepEqual(
+    (await view()).data.selected.map((loop: any) => loop.id),
+    [slack!.id],
+  );
+  assert.deepEqual(await saved(), before);
 });
 
 test("archived Loops are neither offered nor selectable in the Inbox", async () => {

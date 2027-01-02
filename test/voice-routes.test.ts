@@ -107,7 +107,7 @@ test("dictation checks identity, origin, impersonation and format before provide
   for (const [requestHeaders, expected] of [
     [{}, 401],
     [{ "content-type": "audio/mp4" }, 401],
-    [{ ...headers, ...impersonating }, 404],
+    [{ ...headers, ...impersonating }, 403],
     [{ ...headers, origin: "https://evil.test" }, 403],
     [{ ...headers, origin: "null" }, 403],
     [{ ...identity(), "content-type": "audio/mp4" }, 403],
@@ -364,7 +364,7 @@ test("desktop control requires web_voice and negotiates Realtime without chat co
       headers,
       body: JSON.stringify({ sdp: "v=0\r\no=offer", briefing: "private" }),
     });
-  assert.equal((await connect({ ...voiceHeaders, ...impersonating })).status, 404);
+  assert.equal((await connect({ ...voiceHeaders, ...impersonating })).status, 403);
   const native = { ...voiceHeaders, ...identity("bob"), "x-qm-client": "ios" };
   assert.equal((await connect(native)).status, 404);
   assert.equal((await connect({ ...voiceHeaders, origin: "https://elsewhere.example" })).status, 403);
@@ -435,7 +435,7 @@ test("voice sessions authenticate and refuse foreign origins and impersonation b
   for (const [requestHeaders, expected] of [
     [{ ...voiceHeaders, origin: "https://evil.test" }, 403],
     [{ ...voiceHeaders, origin: "null" }, 403],
-    [{ ...voiceHeaders, ...impersonating }, 404],
+    [{ ...voiceHeaders, ...impersonating }, 403],
   ] as const) {
     const response = await fetch(`${base}/api/voice/sessions`, {
       method: "POST",
@@ -536,7 +536,7 @@ test("a chosen voice is validated, remembered per person, and used for new sessi
     assert.deepEqual([response.status, await response.json()], [400, { error: "invalid_voice" }], JSON.stringify(body));
   }
   assert.equal((await put("carol", { voice: "vesper" }, { origin: "https://evil.test" })).status, 403);
-  assert.equal((await put("carol", { voice: "vesper" }, impersonating)).status, 404);
+  assert.equal((await put("carol", { voice: "vesper" }, impersonating)).status, 403);
   const chosen = await put("carol", { voice: "vesper" });
   assert.deepEqual([chosen.status, await chosen.json()], [200, { voice: "vesper" }]);
   const settings = (await (await fetch(`${base}/api/voice`, { headers: identity("carol") })).json()) as {
