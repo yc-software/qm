@@ -32,8 +32,8 @@ Terms. A tenant is one row of `tenants`. Most tables carry `tenant_id`, defaulti
 - `db/migrations/0040-clear-untracked-environment-deltas.sql#must run inside a transaction` asserts it runs in a transaction. Every concurrent-index file here holds exactly one statement.
 - `db/vector.sql` is applied only when the caller passes `vector: true` (`src/persistence/pg-pool.ts#vector-replaces.txt`; callers under Entry points). `startQm` and the run worker do not.
 - Can't: back a durable map with a table that no file here creates. `src/persistence/durable-map.ts#createPostgresMap` issues no DDL, and the only `CREATE TABLE` for a permanent table in `src`, `plugins`, `cli/src` or `scripts` is the ledger (`src/persistence/pg-pool.ts#CREATE TABLE IF NOT EXISTS`).
-- Can't: apply 0037 when `projects` data fails one of its checks; each raises and the transaction rolls back (`db/migrations/0037-migrate-projects-to-bots.sql#policy snapshot conflict`; the cases are pinned in `test/projects-to-bots-migration.test.ts`).
-- Can't: write to `projects` after 0037, and on a new database. Trigger `projects_read_only` raises SQLSTATE `55000` on any insert, update, delete or truncate (`db/migrations/0037-migrate-projects-to-bots.sql#qm_refuse_project_write`). The function has no bypass setting; the migration test drops the trigger to run 0037 again (`test/projects-to-bots-migration.test.ts#DROP TRIGGER projects_read_only`).
+- Can't: apply 0037 when `projects` data fails one of its checks; each raises and the transaction rolls back (`db/migrations/0037-migrate-projects-to-bots.sql#policy snapshot conflict`).
+- Can't: write to `projects` after 0037, and on a new database. Trigger `projects_read_only` raises SQLSTATE `55000` on any insert, update, delete or truncate (`db/migrations/0037-migrate-projects-to-bots.sql#qm_refuse_project_write`). The function has no bypass setting.
 - Can't: apply 0073 while a `render_deploy_bodies` row has `serviceId` or `environmentId`; it raises listing those apps (`db/migrations/0073-drop-render-app-storage.sql#Stop core and run scripts/render-migrate-apps.ts`), and the transaction rolls back.
 - Data limits these migrations install:
   - `pinned_sessions.scope_id` must be `<kind>:<non-empty>` with kind `personal`, `channel`, `team`, `org`, `group` or `persona` (`db/migrations/0028-pinned-sessions.sql#pinned_sessions_scope_id_check`). `persona_access.grantee_scope_id` takes the same six kinds (`db/migrations/0044-persona-grantees.sql#persona_access_grantee_scope_id_check`).
@@ -166,10 +166,9 @@ Terms. A tenant is one row of `tenants`. Most tables carry `tenant_id`, defaulti
 - A change under `db/` selects every CI suite; the full rule list is in `scripts/INDEX.md` (Can and can't).
 - Tests that pin the migration runner: `src/persistence/INDEX.md` (Tests).
 - Tests that re-run a file through the runner after deleting its ledger row: `test/postgres-hold-bot-loop-ships-migration.test.ts` (0001), `test/trigger-bots.test.ts` (0009), `test/deploy-store-pg.test.ts` (0039), `test/postgres-store.test.ts` (0049).
-- Tests that execute the file text themselves: `test/scope-pins.test.ts` (0028), `test/projects-to-bots-migration.test.ts` (0037 and both `0036-upgrade-project-*` files), `test/web-run-ownership.test.ts` (0038), `test/postgres-items-contract.test.ts` (0040), `test/tenant-handle-migration.test.ts` (0041, twice, on a bare database), `test/fold-soul-history-migration.test.ts` (0064), `test/postgres-migrations.test.ts` (0073, 0082).
-- `test/projects-to-bots-migration.test.ts` pins what 0037 moves where, what stays byte-identical and when it refuses; its pgvector cases run only when the extension is available.
+- Tests that execute the file text themselves: `test/scope-pins.test.ts` (0028), `test/web-run-ownership.test.ts` (0038), `test/tenant-handle-migration.test.ts` (0041, twice, on a bare database), `test/fold-soul-history-migration.test.ts` (0064), `test/postgres-migrations.test.ts` (0073, 0082).
 - `test/scope-pins.test.ts` and `test/web-run-ownership.test.ts` read the migration by a path relative to the working directory, so they need the repo root as working directory.
-- No test names any of the other 62 migration files.
+- No test names any of the other 74 migration files.
 
 ## Traps
 
