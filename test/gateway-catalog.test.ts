@@ -3,7 +3,9 @@ import { runtimeFallback, validateRuntimeChoice, validateWebTurnModelOptions } f
 import { resolveRuntimeChoice } from "../src/agent/runtime-choice.ts";
 import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { clampThinkingLevel } from "@earendil-works/pi-ai";
+import { clampThinkingLevel, type Model } from "@earendil-works/pi-ai";
+import { stream as streamOpenAICompletions } from "@earendil-works/pi-ai/api/openai-completions";
+import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import { createGatewayCatalog } from "../src/model/gateway-catalog.ts";
 import { setGatewayModels } from "../src/model/gateway-models.ts";
 import { modelGatewayRequest } from "../src/model/provider-endpoints.ts";
@@ -420,4 +422,60 @@ test("gateway models send session-affinity headers on every API", async () => {
     );
   }
   assert.deepEqual([...apis].sort(), ["anthropic-messages", "openai-completions", "openai-responses"]);
+});
+
+test("Claude behind the gateway's OpenAI-compatible route sends cache markers and prices cache tokens", async () => {
+  const claude = {
+    providers: ["anthropic", "vertex_ai"],
+    input_cost_per_token: 0.000004,
+    output_cost_per_token: 0.00002,
+  };
+  const f = fixture([group("router/claude-opus-5-6", claude), group("router/claude-next", claude), group()]);
+  await f.catalog.refresh();
+  const opus = resolveModel("gateway/router/claude-opus-5-6") as Model<"openai-completions">;
+  assert.equal(opus.api, "openai-completions");
+  assert.deepEqual(opus.cost, { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 });
+  assert.deepEqual(resolveModel("gateway/router/claude-next")!.cost, {
+    input: 4,
+    output: 20,
+    cacheRead: 0.4,
+    cacheWrite: 5,
+  });
+
+  const usage = {
+    completion_tokens: 18,
+    prompt_tokens: 12024,
+    prompt_tokens_details: { cached_tokens: 12013, cache_write_tokens: 0, cache_creation_tokens: 0 },
+    cache_creation_input_tokens: 0,
+    cache_read_input_tokens: 12013,
+  };
+  const sse = [
+    { choices: [{ index: 0, delta: { role: "assistant", content: "hi" }, finish_reason: null }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+    { choices: [], usage },
+  ]
+    .map(
+      (chunk) =>
+        `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 1, model: "m", ...chunk })}\n\n`,
+    )
+    .join("");
+  const send = async (model: Model<"openai-completions">) => {
+    let body: { messages: Array<{ content: unknown }>; tools?: unknown[] } | undefined;
+    const fetcher: typeof fetch = async (_url, init) => {
+      body = JSON.parse(String(init?.body));
+      return new Response(sse + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+    };
+    const message = await streamOpenAICompletions(
+      model,
+      normalizeContext({ systemPrompt: "system", messages: [{ role: "user", content: "hello", timestamp: 0 }] }),
+      { apiKey: "k", sessionId: "s", fetch: fetcher },
+    ).result();
+    return { marked: JSON.stringify(body).includes('"cache_control":{"type":"ephemeral"}'), message };
+  };
+  const sent = await send(opus);
+  assert.equal(sent.marked, true);
+  assert.equal(sent.message.usage.cacheRead, 12013);
+  assert.equal(sent.message.usage.input, 11);
+  assert.ok(Math.abs(sent.message.usage.cost.total - 0.0028066) < 1e-9);
+  assert.equal((await send(resolveModel("gateway/vendor/new-model") as Model<"openai-completions">)).marked, false);
 });
