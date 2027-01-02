@@ -226,6 +226,7 @@ test("WHAT method allowlist: a read bearer can't mutate", async () => {
 test("WHAT path allowlist: percent-encoded parent traversal never escapes the prefix", async () => {
   const mk = () => reader({ slug: "x-firehose", allowedPathPrefixes: ["/2/tweets/search"] });
   const evil = [
+    "https://api.x.com/2/dm/with/victim",
     "https://api.x.com/2/tweets/search/../secrets",
     "https://api.x.com/2/tweets/search/..%2fsecrets",
     "https://api.x.com/2/tweets/search/%2e%2e/secrets",
