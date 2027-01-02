@@ -119,6 +119,22 @@ export function estimateHistoryTokens(history: Item[]): number {
   return total;
 }
 
+function alignedKeptStart(history: Item[], start: number): number {
+  const calls = new Map<string, number>();
+  for (let i = 0; i < start; i++) {
+    const item = history[i]!;
+    if (item.kind === "ToolCall" && item.callId) calls.set(item.callId, i);
+  }
+  let aligned = start;
+  for (let i = history.length - 1; i >= aligned; i--) {
+    const item = history[i]!;
+    if (item.kind !== "ToolResult" || !item.callId) continue;
+    const call = calls.get(item.callId);
+    if (call !== undefined && call < aligned) aligned = call;
+  }
+  return aligned;
+}
+
 export function recentItemCountWithinBudget(history: Item[], maxTokens: number): number {
   let count = 0;
   let tokens = 0;
@@ -128,7 +144,7 @@ export function recentItemCountWithinBudget(history: Item[], maxTokens: number):
     tokens = next;
     count += 1;
   }
-  return count;
+  return history.length - alignedKeptStart(history, history.length - count);
 }
 
 function entryStamp(createdAt: number): string {

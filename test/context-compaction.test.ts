@@ -13,6 +13,7 @@ import {
   forModelContext,
   overBudgetFraction,
   planCompaction,
+  recentItemCountWithinBudget,
   compactedSinceLastTurn,
 } from "../src/agent/context-compaction.ts";
 import { countTokens } from "../src/util/tokens.ts";
@@ -179,9 +180,10 @@ test("with no agent summarizer, overflow falls back to a plain slice — no summ
 
 test("a tool_call at the summarize/keep boundary whose result is KEPT is not summarized as interrupted", async () => {
   const { agent, compactCalls } = spyAgent();
+  const { wrapped, seen } = captureAgent(agent);
   const call: NewItem = { kind: "ToolCall", callId: "c1", tool: "execute", body: { command: "bash refresh.sh" } };
   const result: NewItem = { kind: "ToolResult", callId: "c1", tool: "execute", text: "wrote inv=89", isError: false };
-  const { orch, sessions } = buildOrchestrator(agent, estimateHistoryTokens([mkItem(4, call), mkItem(5, result)]));
+  const { orch, sessions } = buildOrchestrator(wrapped, estimateHistoryTokens([mkItem(4, call), mkItem(5, result)]));
 
   const sid = await seed(sessions, [user("msg 0"), user("msg 1"), user("msg 2"), user("msg 3"), call, result]);
 
@@ -196,6 +198,7 @@ test("a tool_call at the summarize/keep boundary whose result is KEPT is not sum
   );
   const summaries = await summaryEntries(sessions, sid);
   assert.doesNotMatch(summaries[0]!.text!, /interrupted/, "no false interrupted marker");
+  assert.match(JSON.stringify(reconstructMessagesFromHistory(seen[0]!)), /wrote inv=89/);
 });
 
 test("a genuinely interrupted tool_call (no result anywhere) IS marked interrupted in the summary", async () => {
@@ -320,6 +323,11 @@ test("planCompaction never splits a tool_call from its kept tool_result (no fabr
     mkItem(5, { kind: "ToolResult", callId: "c2", tool: "execute", text: "ok2" }),
     mkItem(6),
   ];
+  assert.equal(
+    recentItemCountWithinBudget(parallel, estimateHistoryTokens(parallel.slice(5))),
+    5,
+    "the budget window also keeps result c1's call c1 once result c1 is kept",
+  );
   const p = planCompaction(
     parallel,
     budgetWhoseKeepWindowFits(estimateHistoryTokens(parallel.slice(5))),
