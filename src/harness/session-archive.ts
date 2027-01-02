@@ -243,7 +243,8 @@ export function createSessionArchives(deps: SessionArchivesDeps) {
       entries.flatMap(([, entry]) => entry.fileIds),
       () => true,
     );
-    if (failed.size) throw new Error(`session archives: could not load ${failed.size} archive files`);
+    if (failed.size)
+      throw new Error(`session archives: could not load ${failed.size} archive files: ${[...failed].join(", ")}`);
     const listed = (artifact: FileArtifact | undefined): ListedArchiveFile | undefined => {
       if (!artifact) return undefined;
       const url = fileWebUrl(deps.webUrl, artifact.id);
