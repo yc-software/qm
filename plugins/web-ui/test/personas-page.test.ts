@@ -188,6 +188,8 @@ const { vite, dom, close } = await browserEnv({
     if (path.startsWith("/api/directory/channels"))
       return json({ channels: [{ scopeId: "channel:C1", channelId: "C1", name: "eng-launch", isPrivate: false }] });
     if (path.startsWith("/api/directory/teams")) return json({ teams });
+    if (path.startsWith("/api/scope-resources"))
+      return json({ files: [], webhooks: [], crons: [], apps: [], skills: [], manageable: false });
     if (path === "/api/contexts")
       return json({ contexts: [{ scopeId: "personal:tester", kind: "personal", name: null, sessionCount: 0 }] });
     if (path === "/api/sessions" && method === "POST")

@@ -42,7 +42,7 @@ test("chat preference rows persist to per-user ui-state", async (t) => {
         },
         load(id) {
           if (id === "\0settings-test:./shell")
-            return 'export { appState, can } from "/src/shell-state.ts"; export const ADMIN_HOME_URL = "/admin"; export function signOut() {}';
+            return 'export { appState, can } from "/src/shell-state.ts"; export function signOut() {}';
           if (id === "\0settings-test:./sessions")
             return "export const sessionsState = { webOnly: false }; export function setWebOnly(value) { sessionsState.webOnly = value; } export const sessionTitle = (session) => session.title;";
         },

@@ -19,32 +19,19 @@ export function saveConnectionAttempt(attempt: ConnectionAttempt): void {
   sessionStorage.setItem(key(attempt.user), JSON.stringify(attempt));
 }
 
-export function readConnectionAttempt(user: string, state: string, path: string): ConnectionAttempt | null {
+function storedAttempt(user: string): ConnectionAttempt | null {
   try {
-    const attempt = JSON.parse(sessionStorage.getItem(key(user)) ?? "null") as ConnectionAttempt | null;
-    if (
-      !attempt ||
-      attempt.user !== user ||
-      attempt.state !== state ||
-      attempt.path !== path ||
-      !Number.isFinite(attempt.expiresAt) ||
-      attempt.expiresAt <= Date.now() ||
-      typeof attempt.accountId !== "string" ||
-      !ACCOUNT_ID.test(attempt.accountId) ||
-      (attempt.replaces !== undefined &&
-        (typeof attempt.replaces !== "string" || !ACCOUNT_ID.test(attempt.replaces))) ||
-      typeof attempt.widget !== "string" ||
-      typeof attempt.service?.id !== "string" ||
-      typeof attempt.service.name !== "string" ||
-      typeof attempt.picker?.query !== "string" ||
-      !Number.isFinite(attempt.scrollTop) ||
-      attempt.scrollTop < 0
-    )
-      return null;
-    return attempt;
+    return JSON.parse(sessionStorage.getItem(key(user)) ?? "null") as ConnectionAttempt | null;
   } catch {
     return null;
   }
+}
+
+export function readConnectionAttempt(user: string, state: string, path: string): ConnectionAttempt | null {
+  const attempt = storedAttempt(user);
+  return attempt?.user === user && attempt.state === state && attempt.path === path && attempt.expiresAt > Date.now()
+    ? attempt
+    : null;
 }
 
 export function clearConnectionAttempt(user: string): void {
@@ -76,14 +63,7 @@ export function takeConnectionReturn(
 ): { url: URL; attempt: ConnectionAttempt | null; verified: boolean } | null {
   if (!isConnectionReturn()) return null;
   if (capturedReturn) return capturedReturn.user === user && capturedReturn.widget === widget ? capturedReturn : null;
-  let owner = "welcome";
-  try {
-    const attempt = JSON.parse(sessionStorage.getItem(key(user)) ?? "null") as ConnectionAttempt | null;
-    if (typeof attempt?.widget === "string") owner = attempt.widget;
-  } catch {
-    owner = "welcome";
-  }
-  if (owner !== widget) return null;
+  if ((storedAttempt(user)?.widget ?? "welcome") !== widget) return null;
   const url = new URL(initialReturnUrl!.href);
   capturedReturn = {
     user,

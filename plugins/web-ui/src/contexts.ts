@@ -695,14 +695,7 @@ async function loadScopeResources(scopeId: string): Promise<void> {
   try {
     const r = await api<ScopeResourcesView>(`/api/scope-resources?scope=${encodeURIComponent(scopeId)}`);
     if (stale()) return;
-    contextsState.resources = {
-      files: r.files ?? [],
-      webhooks: r.webhooks ?? [],
-      crons: r.crons ?? [],
-      apps: r.apps ?? [],
-      skills: r.skills ?? [],
-      manageable: r.manageable === true,
-    };
+    contextsState.resources = r;
   } catch (e) {
     if (stale()) return;
     contextsState.resourcesNotice = errMessage(e, "Failed to load this context's resources.");

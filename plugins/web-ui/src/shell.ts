@@ -229,8 +229,8 @@ setSigninRequiredHandler((detail) => {
 
 onExitCanvas(() => exitSplitIfActive());
 
-export const ADMIN_HOME_URL = `${UI_BASE}/settings/history`;
-const adminHomeUrl = (): string => (can("admin") ? ADMIN_HOME_URL : `${UI_BASE}/settings/governance`);
+const ADMIN_HOME_URL = `${UI_BASE}/settings/history`;
+export const adminHomeUrl = (): string => (can("admin") ? ADMIN_HOME_URL : `${UI_BASE}/settings/governance`);
 
 function viewUrlItem(): string | null {
   if (appState.currentView === "app") return pinnedAppTarget();
