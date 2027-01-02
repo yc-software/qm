@@ -41,9 +41,10 @@ test("itemSearchAuthor only reads user items", () => {
 });
 
 test("searchSnippet clips long text around the first match", () => {
-  const text = `${"a ".repeat(300)}needle in the middle ${"b ".repeat(300)}`;
+  const text = `${"😀 ".repeat(300)}needle in the middle ${"🚀 ".repeat(300)}`;
   const snip = searchSnippet(text, ["needle"]);
   assert.ok(snip.includes("needle"), "match survives the clip");
+  assert.ok(snip.isWellFormed(), "clip keeps emoji whole");
   assert.ok(snip.length <= 244, "snippet is bounded");
   assert.ok(snip.startsWith("…") && snip.endsWith("…"));
   assert.equal(searchSnippet("short text", ["short"]), "short text");

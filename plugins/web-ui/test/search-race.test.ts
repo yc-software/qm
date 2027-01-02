@@ -328,10 +328,10 @@ test("a late title reply cannot replace finished message results", async () => {
 test("a hit row starts its snippet near the match", async () => {
   type("zzq");
   await fire();
-  requests[0]!.resolve({ hits: [{ ...hit("first"), snippet: `${"filler ".repeat(30)}zzq found` }] });
+  requests[0]!.resolve({ hits: [{ ...hit("first"), snippet: `${"😀".repeat(150)} zzq found` }] });
   await settle();
   assert.equal(document.querySelector(".chat-search-snippet mark")!.textContent, "zzq");
-  assert.ok(chatRows()[0]!.startsWith("…") && chatRows()[0]!.indexOf("zzq") < 30);
+  assert.ok(chatRows()[0]!.startsWith("…") && chatRows()[0]!.indexOf("zzq") < 30 && chatRows()[0]!.isWellFormed());
 });
 
 test("resources are capped per kind", async () => {

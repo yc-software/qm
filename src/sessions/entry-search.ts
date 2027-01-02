@@ -1,3 +1,4 @@
+import { headSlice, tailSlice } from "../util/text.ts";
 import { isUserItem, type Item } from "./items.ts";
 
 export const SEARCH_HIT_LIMIT = 40;
@@ -62,6 +63,6 @@ export function searchSnippet(text: string, terms: readonly string[], max = 240)
   }
   if (at < 0) at = 0;
   const start = Math.max(0, Math.min(at - Math.floor(max / 3), oneLine.length - max));
-  const clip = oneLine.slice(start, start + max);
+  const clip = headSlice(tailSlice(oneLine, oneLine.length - start), max);
   return `${start > 0 ? "…" : ""}${clip}${start + max < oneLine.length ? "…" : ""}`;
 }
