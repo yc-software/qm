@@ -615,11 +615,47 @@ test("mid-turn revocation blocks all 3 sources with isError=true, preserves #448
       return (orig as (...x: unknown[]) => unknown).apply(this, a);
     } as typeof orig;
     try {
-      return { value: await fn(), n: (t: string) => sql.filter((q) => q.includes(t)).length };
+      return { value: await fn(), total: sql.length, n: (t: string) => sql.filter((q) => q.includes(t)).length };
     } finally {
       pg.Client.prototype.query = orig;
     }
   };
+  const handles: Resolution["grantedHandles"] = [];
+  let baseline: number | undefined;
+  for (const n of [1, 8, 32]) {
+    while (handles.length < n) {
+      const name = `Batch ${handles.length}`;
+      const made = await personas.create("owner", { name, access: [{ scopeId: alice, role: "read" }] });
+      assert.equal(made.status, "ok");
+      const scope = scopeId("persona", made.value.id);
+      const file = await put(`a${handles.length}`.padStart(32, "0"), scope, name, name);
+      handles.push({ source: "persona", ownerScopeId: scope, fileId: file.id, handlePath: name, permission: "read" });
+    }
+    for (const grantedHandles of [handles.map(() => handles[0]!), handles]) {
+      const ctx = await resolveTurnContext({
+        ...input,
+        resolution: {
+          ...input.resolution,
+          sharingPosture: "isolated",
+          personaScopeId: undefined,
+          grantedHandles: [
+            ...grantedHandles,
+            {
+              source: "persona",
+              ownerScopeId: botScope,
+              fileId: botFile.id,
+              handlePath: "revoked",
+              permission: "read",
+            },
+          ],
+        },
+      });
+      const live = await countSql(() => ctx.liveFiles());
+      assert.deepEqual(live.value, grantedHandles);
+      baseline ??= live.total;
+      assert.equal(live.total, baseline);
+    }
+  }
   const png = Buffer.from(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
     "base64",

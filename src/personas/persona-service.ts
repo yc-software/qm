@@ -130,6 +130,12 @@ export interface PersonaService {
   startOnDefaultModel<S extends Pick<Session, "id" | "runtime" | "scopeId">>(session: S, personaId: string): Promise<S>;
   adopt<S extends Pick<Session, "id" | "runtime" | "scopeId">>(session: S, personaId: string): Promise<S>;
   pinnedIn(scopes: readonly ScopeId[]): Promise<Map<ScopeId, string>>;
+  readableScopes(
+    ids: readonly string[],
+    actorId: string,
+    contextScope: ScopeId,
+    context: { tenant: Tenant } | { tenant: Tenant; via: readonly string[]; scopes: readonly ScopeId[] },
+  ): Promise<Set<ScopeId>>;
   forTurn(
     personaId: string | undefined,
     actorId: string,
@@ -236,7 +242,7 @@ export function createPersonaService(deps: {
     principalId: string,
     contextScope?: ScopeId,
     tenant = ambientTenant(),
-    id?: string,
+    ids?: readonly string[],
     onlyScopes?: readonly ScopeId[],
   ): Promise<ScopeId[]> {
     const activePerson = Boolean(principalId.trim()) && !isSystemActor(principalId) && deps.isActive(principalId);
@@ -250,7 +256,7 @@ export function createPersonaService(deps: {
       ...(activePerson ? personIds(principalId).map((id) => scopeId("personal", id)) : []),
       ...(activePerson ? [deps.orgScope] : []),
       ...teams.map((team) => scopeId("team", team.id)),
-      ...(await deps.memberOf(principalId, await store.sharedGrantees(tenant, id))),
+      ...(await deps.memberOf(principalId, await store.sharedGrantees(tenant, ids))),
       ...(isSharedScope(contextScope) ? [contextScope!] : []),
     ];
   }
@@ -275,7 +281,7 @@ export function createPersonaService(deps: {
     contextScope?: ScopeId,
     onlyScopes?: readonly ScopeId[],
   ): Promise<PersonaRole | null> {
-    const grantees = await granteeScopes(principalId, contextScope, undefined, personaId, onlyScopes);
+    const grantees = await granteeScopes(principalId, contextScope, undefined, [personaId], onlyScopes);
     const held = grantees.length ? ((await store.roles(grantees, personaId)).get(personaId) ?? null) : null;
     if (held) return held;
     return allowedOwnPersonaId(principalId, onlyScopes) === personaId ? "read" : null;
@@ -528,15 +534,28 @@ export function createPersonaService(deps: {
     startOnDefaultModel,
     adopt,
     pinnedIn: (scopes) => store.pinnedIn(scopes),
+    async readableScopes(ids, actorId, contextScope, context) {
+      const readable = await store.readableIds(
+        context.tenant,
+        ids,
+        "via" in context
+          ? { via: context.via, scopes: context.scopes }
+          : { scopes: await granteeScopes(actorId, contextScope, context.tenant, ids), own: ownPersonaId(actorId) },
+      );
+      return new Set(readable.map(personaScope));
+    },
     async forTurn(personaId, actorId, contextScope, consultation) {
       if (consultation) {
         if (!personaId) return "This consultation no longer has a target bot.";
-        let sources = consultation.scopes;
-        for (const id of [...consultation.via, personaId]) {
-          if ((await store.consultation(consultation.tenant, personaScope(id), sources))?.id !== id)
-            return "This conversation no longer has access to the bot.";
-          sources = [personaScope(id)];
-        }
+        if (
+          !(
+            await store.readableIds(consultation.tenant, [personaId], {
+              via: consultation.via,
+              scopes: consultation.scopes,
+            })
+          ).length
+        )
+          return "This conversation no longer has access to the bot.";
       }
       const own = personaId !== undefined && actsAsScope(actorId, personaScope(personaId));
       const pinnedHere = isSharedScope(contextScope)

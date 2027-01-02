@@ -70,7 +70,7 @@ type ContextInput = Omit<Parameters<typeof sharingSourcesForTurn>[0], "posture">
   useMemory: boolean;
   ownScopeBotWork: boolean;
   notebookOnly?: boolean;
-  personas?: Pick<PersonaService, "summaries" | "forTurn">;
+  personas?: Pick<PersonaService, "summaries" | "readableScopes">;
   personaConsultation?: () => Promise<{ tenant: Tenant; via: readonly string[]; scopes: readonly ScopeId[] }>;
   sharedNotebook?: ScopeId;
   memory: MemoryService;
