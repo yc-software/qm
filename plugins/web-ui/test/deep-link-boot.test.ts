@@ -537,6 +537,11 @@ test("/memory/:fact filters to the linked fact and keeps the link across a reloa
     await settle(() => document.querySelectorAll(".memory-fact").length === 1);
     assert.match(h.mainText(), /Prefers oolong tea/);
     assert.equal(location.pathname, "/memory/7");
+    const search = document.querySelector<HTMLInputElement>('[data-focus-key="memory-search"]')!;
+    search.value = "no such fact";
+    search.dispatchEvent(new Event("input"));
+    assert.equal(document.querySelector(".memory-facts"), null);
+    assert.ok(document.querySelector(".empty.compact"));
   } finally {
     await h.close();
   }
