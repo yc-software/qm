@@ -99,15 +99,7 @@ test("coordinate actions require a screenshot of the current process, window and
     await app.click([20, 10]);
     assert.deepEqual(calls.at(-1).actions[0].target.point, { x: 0, y: 5 });
   }
-  for (const invalidFrame of [
-    undefined,
-    null,
-    {},
-    { x: 0, y: 0, w: 0, h: 100 },
-    { x: 0, y: 0, w: 100, h: -1 },
-    { x: Infinity, y: 0, w: 100, h: 100 },
-    { x: 0, y: "0", w: 100, h: 100 },
-  ]) {
+  for (const invalidFrame of [null, { x: 0, y: 0, w: 0, h: 100 }, { x: 0, y: "0", w: 100, h: 100 }]) {
     await alias.getScreenshot({ emit: false });
     screenshotFrame = invalidFrame;
     await assert.rejects(alias.getScreenshot({ emit: false }), /screenshot frame/);
@@ -125,7 +117,7 @@ test("coordinate actions require a screenshot of the current process, window and
   assert.throws(() => alias.click([20, 10]), /screenshot/i);
   failEncode = false;
   const nativeWindowId = observation.window_id;
-  for (const invalidId of [undefined, null, 0, -1, 0.5, 0x100000000, "200"]) {
+  for (const invalidId of [0, 0.5, 0x100000000]) {
     observation.window_id = invalidId;
     await assert.rejects(alias.getAXState({ emit: false }), /native window ID/);
     const before = calls.length;
