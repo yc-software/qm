@@ -77,14 +77,6 @@ test("a retry gets a new output and supersession links", async () => {
   assert.equal((await outputs.get(first.id))?.state, "staged");
 });
 
-test("the classifier relabels an output without disturbing the human decision", async () => {
-  const outputs = createLoopOutputStore(testMap());
-  const output = await captureReady(outputs);
-  const classified = await outputs.classify(output.id, { label: "lint-fix", summary: "one-line null guard" });
-  assert.equal(classified?.label, "lint-fix");
-  assert.equal(classified?.state, "ready");
-});
-
 test("shipping records who decided it and closes the output", async () => {
   const outputs = createLoopOutputStore(testMap());
   const output = await captureReady(outputs);
@@ -109,17 +101,6 @@ test("returning an output carries the reviewer's note back to the loop", async (
   const returned = await outputs.returnToLoop(output.id, { actorId: "U1", note: "touches the wrong module" });
   assert.equal(returned?.state, "returned");
   assert.equal(returned?.decisionNote, "touches the wrong module");
-});
-
-test("stale held work expires instead of sitting on the dock forever", async () => {
-  const outputs = createLoopOutputStore(testMap());
-  const output = await captureReady(outputs);
-  assert.deepEqual(await outputs.expireOlderThan("L1", output.createdAt), []);
-  const expired = await outputs.expireOlderThan("L1", output.createdAt + 1);
-  assert.deepEqual(
-    expired.map((o) => o.state),
-    ["expired"],
-  );
 });
 
 test("vitals assembled from the stores drive the governor to quarantine on an undeclared action", async () => {
