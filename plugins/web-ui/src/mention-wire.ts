@@ -1,15 +1,17 @@
 import { splitOnce, wireTokens } from "./slack-text.ts";
 
+const OPENERS = "([{\"'";
+
 export function mentionToken(value: string, caret: number): { start: number; end: number; query: string } | null {
   let start = caret;
   while (start > 0 && /[\p{L}\p{N}_.-]/u.test(value[start - 1]!)) start--;
   if (value[start - 1] !== "@") return null;
   start--;
-  if (start > 0 && !" \n\t([{\"'".includes(value[start - 1]!)) return null;
+  const before = value[start - 1] ?? " ";
+  if (!` \n\t${OPENERS}`.includes(before)) return null;
   return { start, end: caret, query: value.slice(start + 1, caret) };
 }
 
-const OPENERS = "([{\"'";
 const words = new Intl.Segmenter(undefined, { granularity: "word" });
 const wordChar = (char: string) => char === "_" || [...words.segment(char)][0]?.isWordLike === true;
 
@@ -53,10 +55,15 @@ function wireMentions(text: string): Array<{ at: number; end: number; principalI
   });
 }
 
-export function plainMentions(
-  text: string,
-  name: (principalId: string, label: string) => string = (principalId, label) => label || principalId.split("@")[0]!,
-): string {
+export function emailHandle(principalId: string): string {
+  return principalId.includes("@") ? principalId.slice(0, principalId.indexOf("@")) : "";
+}
+
+export function fallbackMentionName(principalId: string, label: string): string {
+  return label || emailHandle(principalId) || principalId;
+}
+
+export function plainMentions(text: string, name = fallbackMentionName): string {
   let out = "";
   let from = 0;
   for (const { at, end, principalId, label } of wireMentions(text)) {

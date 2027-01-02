@@ -1,6 +1,7 @@
 import { html, nothing, render } from "lit";
 import { UserPlus, Users } from "lucide";
 import { icon } from "./icons";
+import { emailHandle, fallbackMentionName } from "./mention-wire";
 import { avatarTpl } from "./ui";
 
 interface MentionPerson {
@@ -74,7 +75,7 @@ function hover(mention: Element | null): void {
 }
 
 export function mentionName(principalId: string, label: string): string {
-  return people.get(principalId)?.displayName || label || principalId.split("@")[0]!;
+  return people.get(principalId)?.displayName || fallbackMentionName(principalId, label);
 }
 
 function hide(): void {
@@ -102,7 +103,7 @@ function show(person: MentionPerson, shown: Element): void {
   card.className = "mention-card";
   card.setAttribute("role", "tooltip");
   const inChat = mention.getAttribute("data-in-chat");
-  const handle = person.principalId.includes("@") ? person.principalId.split("@")[0] : "";
+  const handle = emailHandle(person.principalId);
   render(
     html`<div class="mention-card-head">
         ${avatarTpl({ key: person.principalId, name: person.displayName, avatarUrl: person.avatarUrl })}
