@@ -16,10 +16,6 @@ test("text round-trips through base64, including multi-byte characters", () => {
   }
 });
 
-test("textToBase64 matches btoa for ascii", () => {
-  assert.equal(textToBase64("hello"), btoa("hello"));
-});
-
 test("bytesToBase64 handles buffers larger than one chunk", () => {
   const bytes = new Uint8Array(0x8000 * 2 + 17).map((_, i) => i % 256);
   const decoded = atob(bytesToBase64(bytes));

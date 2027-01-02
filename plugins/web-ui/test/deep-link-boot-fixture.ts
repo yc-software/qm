@@ -48,7 +48,7 @@ interface HarnessOptions {
   listSessions?: unknown[];
   contexts?: CoreContext[];
   items?: unknown[];
-  savedCanvas?: boolean;
+  savedCanvas?: true | [object, object];
   meetingsEnabled?: boolean;
   welcome?: boolean;
   sentWebMessage?: boolean;
@@ -108,19 +108,20 @@ export async function harness(opts: HarnessOptions): Promise<Harness> {
     },
   });
   const { dom, vite } = env;
-  if (opts.savedCanvas)
+  if (opts.savedCanvas) {
+    const [a, b] =
+      opts.savedCanvas === true
+        ? [{ threadRef: "web:tester:old-a" }, { threadRef: "web:tester:old-b" }]
+        : opts.savedCanvas;
     dom.window.localStorage.setItem(
       "web-ui:split-canvas:v1",
       JSON.stringify({
         v: 1,
         active: true,
-        root: {
-          kind: "split",
-          a: { kind: "leaf", threadRef: "web:tester:old-a" },
-          b: { kind: "leaf", threadRef: "web:tester:old-b" },
-        },
+        root: { kind: "split", a: { kind: "leaf", ...a }, b: { kind: "leaf", ...b } },
       }),
     );
+  }
   if (opts.slackReturn)
     dom.window.sessionStorage.setItem(
       "qm-slack-account",

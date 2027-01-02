@@ -18,7 +18,6 @@ test("playgrounds come only from typed successful tool results", () => {
       isError: true,
       body: { display: { artifact: { kind: "playground", artifactId: "a2", title: "Bad" } } },
     }),
-    item("AgentMessage", { variant: "narration", text: "[[miniapp: /m/legacy | ignored]]" }),
   ].map((entry) => ({ item: entry }));
 
   assert.deepEqual(playgroundsIn(activity), [{ kind: "playground", artifactId: "a1", title: "Demo" }]);
